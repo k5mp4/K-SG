@@ -307,3 +307,119 @@ fn rotating_releases_a_g2_lock_only_when_it_has_to() {
     let j = junctions(&e.eval(id).path);
     assert_eq!(j[0].continuity, Continuity::Smooth);
 }
+
+#[test]
+fn handle_angle_and_length_are_absolute_values() {
+    let (mut e, id) = curve(ARCH);
+    let before = e.doc().clone();
+    let (first, left, right) = (Control(1, false), Control(1, true), Control(2, false));
+    let set = |e: &mut Editor, f, v| e.command(Command::Set(f, v));
+    assert_eq!(e.handle_value(), None);
+    set(&mut e, Field::HandleAngle, 30.);
+    assert_eq!(e.doc(), &before);
+    e.select_handles(vec![left]);
+    assert_eq!(e.handle_value(), Some((180., 100.)));
+    // Entering the shown value, in any form, changes nothing.
+    for v in [180., -180., 540., f64::NAN] {
+        set(&mut e, Field::HandleAngle, v);
+        assert_eq!(e.doc(), &before);
+    }
+    // Not even in the history: one Undo removes the inserted path.
+    e.undo();
+    assert_eq!(e.doc().items().count(), 0);
+    e.redo();
+    e.select_handles(vec![left]);
+    for (typed, shown) in [(-135., -135.), (270., -90.), (12.34, 12.34), (0., 0.)] {
+        set(&mut e, Field::HandleAngle, typed);
+        assert_eq!(e.handle_value(), Some((shown, 100.)));
+        // The smooth side stays opposite and keeps its length.
+        let across = arm(&e, id, right);
+        near(across, arm(&e, id, left) * -1.2);
+        e.undo();
+        assert_eq!(e.doc(), &before);
+        assert_eq!(e.selected_handles(), [left]);
+    }
+    set(&mut e, Field::HandleLength, 62.5);
+    assert_eq!(e.handle_value(), Some((180., 62.5)));
+    near(arm(&e, id, right), Vec2::new(120., 0.));
+    set(&mut e, Field::HandleLength, -5.);
+    assert_eq!(e.handle_value(), Some((180., 0.01)));
+    e.undo();
+    e.undo();
+    assert_eq!(e.doc(), &before);
+
+    // A typed angle applies to all. Two sides of a smooth anchor stay opposite.
+    e.select_handles(vec![left, right, first]);
+    set(&mut e, Field::HandleAngle, 90.);
+    near(arm(&e, id, left), Vec2::new(0., 100.));
+    near(arm(&e, id, right), Vec2::new(0., -120.));
+    near(arm(&e, id, first), Vec2::new(0., 100.));
+    e.undo();
+    set(&mut e, Field::HandleLength, 50.);
+    for t in [first, left, right] {
+        assert!((arm(&e, id, t).hypot() - 50.).abs() < 1e-6)
+    }
+    e.undo();
+    assert_eq!(e.doc(), &before);
+}
+
+#[test]
+fn dragging_the_handle_fields_changes_all_by_the_same_amount() {
+    let (mut e, id) = curve(ARCH);
+    let before = e.doc().clone();
+    let (first, left) = (Control(1, false), Control(1, true));
+    e.select_handles(vec![first, left]);
+    for (f, a, b) in [
+        (
+            Field::HandleAngle,
+            Vec2::new(100., 0.),
+            Vec2::new(0., -100.),
+        ),
+        (
+            Field::HandleLength,
+            Vec2::new(0., -190.),
+            Vec2::new(-190., 0.),
+        ),
+    ] {
+        for finish in [false, true] {
+            e.begin_scrub(f, 0.);
+            e.drag_to(p(700., 0.), false, 0.);
+            e.drag_to(p(90., 0.), false, 0.);
+            near(arm(&e, id, first), a);
+            near(arm(&e, id, left), b);
+            if finish {
+                e.finish();
+                assert_eq!(e.selected_handles(), [first, left]);
+                e.undo()
+            } else {
+                e.cancel()
+            }
+            assert_eq!(e.doc(), &before);
+            assert_eq!(e.selected_handles(), [first, left]);
+        }
+    }
+}
+
+#[test]
+fn handle_values_release_a_g2_lock_only_when_they_have_to() {
+    let (mut e, id) = curve(ARCH);
+    pick(&mut e, p(300., 120.));
+    e.toggle_g2().unwrap();
+    let (left, right) = (Control(1, true), Control(2, false));
+    let old = arm(&e, id, right);
+    e.select_handles(vec![left]);
+    // The other side follows in proportion.
+    e.command(Command::Set(Field::HandleLength, 150.));
+    assert!((arm(&e, id, right).hypot() / old.hypot() - 1.5).abs() < 1e-6);
+    assert!(e.item(id).g2_locks.contains(&1));
+    e.undo();
+    e.select_handles(vec![left, right]);
+    e.command(Command::Set(Field::HandleLength, 150.));
+    assert!((arm(&e, id, right).hypot() - 150.).abs() < 1e-6);
+    assert!(e.item(id).g2_locks.is_empty());
+    e.undo();
+    e.select_handles(vec![left]);
+    e.command(Command::Set(Field::HandleAngle, -160.));
+    assert_eq!(e.handle_value().unwrap().0, -160.);
+    assert!(e.item(id).g2_locks.is_empty());
+}

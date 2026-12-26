@@ -183,6 +183,15 @@ fn straight(path: &BezPath, turn: &TangentDrag, target: CurveTarget) -> bool {
     };
     p.distance(q) < 1e-6 && w.cross(v).atan2(-w.dot(v)).abs() < 2e-3
 }
+/// Direction in degrees and length of a handle. 0 points right, and positive
+/// angles turn clockwise on the screen, up to 180.
+pub fn handle_value(path: &BezPath, target: CurveTarget) -> Option<(f64, f64)> {
+    let (_, v) = arm(path, target)?;
+    // Hide rounding noise, so that a typed value comes back unchanged.
+    let tidy = |x: f64| (x * 1e6).round() / 1e6 + 0.;
+    let angle = tidy(v.atan2().to_degrees());
+    Some((if angle <= -180. { 180. } else { angle }, tidy(v.hypot())))
+}
 /// The point that a handle belongs to.
 pub(crate) fn handle_origin(path: &BezPath, target: CurveTarget) -> Option<Point> {
     arm(path, target).map(|a| a.0)
@@ -228,26 +237,32 @@ pub(crate) fn move_handles(
     result
 }
 /// Change the length of handles and keep their direction. Both sides of a
-/// locked anchor change together, which keeps the curvature on them equal.
+/// locked anchor change together, which keeps the curvature on them equal. The
+/// factor may depend on the length.
 pub(crate) fn stretch_handles(
     path: &BezPath,
     targets: &[CurveTarget],
-    factor: f64,
+    factor: impl Fn(f64) -> f64,
     locks: &std::collections::BTreeSet<usize>,
 ) -> BezPath {
-    let mut all = targets.to_vec();
+    let mut all = Vec::new();
     for &target in targets {
+        let Some((_, v)) = arm(path, target) else {
+            continue;
+        };
+        let factor = factor(v.hypot());
+        all.push((target, factor));
         if let Some(turn) = TangentDrag::begin(path, target, false, 1.)
             && locks.contains(&turn.anchor)
             && let Some(other) = turn.opposite()
             && arm(path, other).is_some()
-            && !all.contains(&other)
+            && !targets.contains(&other)
         {
-            all.push(other)
+            all.push((other, factor))
         }
     }
     let mut result = path.clone();
-    for target in all {
+    for (target, factor) in all {
         let Some((_, v)) = arm(path, target) else {
             continue;
         };
@@ -260,25 +275,34 @@ pub(crate) fn stretch_handles(
     result
 }
 /// Turn handles around their own anchors. A handle straight across an anchor
-/// turns along, so a smooth anchor stays smooth.
-pub(crate) fn turn_handles(path: &BezPath, targets: &[CurveTarget], angle: f64) -> BezPath {
-    let mut all = targets.to_vec();
+/// turns along with the first of the two, so a smooth anchor stays smooth. The
+/// angle in radians may depend on the direction.
+pub(crate) fn turn_handles(
+    path: &BezPath,
+    targets: &[CurveTarget],
+    angle: impl Fn(Vec2) -> f64,
+) -> BezPath {
+    let mut all: Vec<(CurveTarget, f64)> = Vec::new();
     for &target in targets {
+        let Some((_, v)) = arm(path, target).filter(|_| all.iter().all(|a| a.0 != target)) else {
+            continue;
+        };
+        let angle = angle(v);
+        all.push((target, angle));
         if let Some(turn) = TangentDrag::begin(path, target, false, 1.)
             && let Some(other) = turn.opposite()
-            && !all.contains(&other)
+            && all.iter().all(|a| a.0 != other)
             && straight(path, &turn, target)
         {
-            all.push(other)
+            all.push((other, angle))
         }
     }
-    let turn = kurbo::Affine::rotate(angle);
     let mut result = path.clone();
-    for target in all {
+    for (target, angle) in all {
         let Some((_, v)) = arm(path, target) else {
             continue;
         };
-        let delta = (turn * v.to_point()).to_vec2() - v;
+        let delta = (kurbo::Affine::rotate(angle) * v.to_point()).to_vec2() - v;
         if let Some(drag) = TangentDrag::begin(&result, target, true, 1.)
             && let Some(new) = drag.apply(&result, delta, false)
         {
@@ -311,7 +335,7 @@ pub(crate) fn turn_anchors(
             result = crate::path_tools::move_points(&result, &[k], turn * p - p)
         }
     }
-    turn_handles(&result, &handles, angle)
+    turn_handles(&result, &handles, |_| angle)
 }
 /// Turn a handle to the nearest direction that has the relation to the base.
 /// Its length stays. A handle straight across the same anchor turns along.

@@ -37,6 +37,9 @@ pub enum Field {
     Fillet(usize),
     /// Anchors of all selected paths together.
     Points,
+    /// Direction of the selected handles in degrees, as in `handle_value`.
+    HandleAngle,
+    HandleLength,
     Power,
     Count,
     Inner,
@@ -1335,6 +1338,12 @@ impl Editor {
             self.drag = Some(d);
             return;
         }
+        if let Gesture::Scrub(f @ (Field::HandleAngle | Field::HandleLength), _) = d.mode {
+            let delta = p.x - d.start.x;
+            self.change_handles(&d.before, f, |old| old + delta);
+            self.drag = Some(d);
+            return;
+        }
         if matches!(d.mode, Gesture::Build(_) | Gesture::Pivot(_)) {
             self.drag_shape(&mut d, p, shift);
             self.drag = Some(d);
@@ -1602,7 +1611,9 @@ impl Editor {
             self.apply_stroke(stroke);
             return;
         }
-        if matches!(d.mode, Gesture::Scrub(..)) && self.state.doc != d.before.doc {
+        if matches!(d.mode, Gesture::Scrub(f, _) if !matches!(f, Field::HandleAngle | Field::HandleLength))
+            && self.state.doc != d.before.doc
+        {
             self.clear_anchors()
         }
         if let Some(k) = d.toggle_on_click {
@@ -1821,6 +1832,10 @@ impl Editor {
     }
     pub fn command(&mut self, cmd: Command) {
         self.cancel();
+        if let Command::Set(f @ (Field::HandleAngle | Field::HandleLength), v) = cmd {
+            self.set_handles(f, v);
+            return;
+        }
         self.clear_anchors();
         if let Command::Set(Field::Points, v) = cmd {
             if v.is_finite() {

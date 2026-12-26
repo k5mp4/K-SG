@@ -1,0 +1,39 @@
+title Type handle angles and lengths
+open arch.svg
+try Double-click Angle on the right, type 45 and press Enter.
+try Drag Angle or Length sideways. Esc cancels, Ctrl Z undoes.
+try Shift-click more handles. A typed value applies to all of them.
+try Press R and turn. The label also shows the absolute angle.
+click 300 120
+key a
+click 200 120
+demo
+expect angle 180
+shot 1-start
+angle -135
+expect angle -135
+shot 2-angle
+length 160
+shot 3-length
+key ctrl-z
+key ctrl-z
+expect unchanged
+expect handles 1
+hold shift
+click 500 200
+hold none
+angle -90
+shot 4-both
+key ctrl-z
+expect unchanged
+click 200 120
+key r
+move 215 60
+shot 5-rotate
+key escape
+expect unchanged
+key s
+move 150 120
+shot 6-stretch
+key escape
+expect unchanged

@@ -195,6 +195,12 @@ impl Studio {
         let editing = self.number.as_ref().filter(|n| n.field == f);
         let v = if let Some(n) = editing {
             format!("{}│{}", n.text, if n.percent { "%" } else { "" })
+        } else if matches!(f, Field::HandleAngle | Field::HandleLength) {
+            // Up to two decimals, so that a typed value stays recognizable.
+            let text = format!("{value:.2}");
+            let text = text.trim_end_matches('0').trim_end_matches('.');
+            let text = if text == "-0" { "0" } else { text };
+            format!("{text}{}", if f == Field::HandleAngle { "°" } else { "" })
         } else if scale < 0.1 {
             format!("{:.0}%", value * 100.)
         } else if value.fract().abs() < 0.01 {
@@ -438,6 +444,11 @@ impl Studio {
         let t = self.theme();
         let pair = self.handle_pair(self.curve_hover);
         let ready = pair.as_ref().is_some_and(|p| !p.1.is_empty());
+        let values = self.editor.handle_value().map(|(angle, length)| {
+            row()
+                .child(self.field(cx, "Angle", Field::HandleAngle, angle, 1.))
+                .child(self.field(cx, "Length", Field::HandleLength, length, 1.))
+        });
         let mut button = |name, relation| {
             self.text_button(cx, name, Action::Align(relation, None))
                 .flex_1()
@@ -447,6 +458,7 @@ impl Studio {
         };
         col()
             .gap(px(6.))
+            .children(values)
             .child(
                 row()
                     .child(button("Parallel  I", Relation::Parallel))
@@ -455,8 +467,8 @@ impl Studio {
             .child(div().text_size(px(11.5)).text_color(rgb(t.muted)).child(
                 match pair {
                     None => "Click a handle, Shift-click more, or drag a box around them. S stretches, G moves, and R rotates them.",
-                    Some((_, others)) if others.is_empty() => "S stretches, G moves, and R rotates this handle. Point at another handle and press I or T to match its angle.",
-                    Some(_) => "S stretches, G moves, and R rotates these handles. I or T turns the pink ones to match the amber one.",
+                    Some((_, others)) if others.is_empty() => "S stretches, G moves, and R rotates this handle. Double-click Angle or Length to type a value. Point at another handle and press I or T to match its angle.",
+                    Some(_) => "S stretches, G moves, and R rotates these handles. Angle and Length show the amber one, and a typed value applies to all. I or T turns the pink ones to match the amber one.",
                 },
             ))
     }

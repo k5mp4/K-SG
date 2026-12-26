@@ -39,8 +39,10 @@ cargo run --locked -p k-sg -- --review-capture
 | `shot 名前` | 画像を保存 |
 | `expect shapes N` | フレームを除く図形数 |
 | `anchors N` | 選択中のパスの頂点数を変更。右パネルの Count と同じ処理を直接呼ぶ |
+| `angle N` / `length N` | 選択中のハンドルの角度 / 長さを設定。右パネルの Angle、Length と同じ処理を直接呼ぶ |
 | `expect selected N` | 選択中の図形数 |
 | `expect handles N` | 選択中のハンドル数 |
+| `expect angle N` | 基準のハンドルの角度（度） |
 | `expect points N` | 選択中のアンカー数 |
 | `expect anchors N` | 選択したパス全体の頂点数 |
 | `expect unchanged` | 開いた直後と同じドキュメント |

@@ -26,6 +26,9 @@ enum Step {
     Anchors(usize),
     /// Panels cannot be scripted, so set this field directly.
     SetAnchors(f64),
+    SetHandles(Field, f64),
+    /// Direction of the base handle in degrees.
+    Angle(f64),
     Selected(usize),
     Handles(usize),
     Unchanged,
@@ -88,11 +91,21 @@ impl Scene {
                 "click" => steps.extend([Step::Down(at()?), Step::Up]),
                 "shot" if !rest.is_empty() => steps.push(Step::Shot(rest.replace(' ', "-"))),
                 "anchors" => steps.push(Step::SetAnchors(rest.parse().map_err(|_| fail("count"))?)),
+                "angle" | "length" => {
+                    let field = if word == "angle" {
+                        Field::HandleAngle
+                    } else {
+                        Field::HandleLength
+                    };
+                    let value = rest.parse().map_err(|_| fail("value"))?;
+                    steps.push(Step::SetHandles(field, value))
+                }
                 "expect" => steps.push(match rest.split_once(' ') {
                     None if rest == "unchanged" => Step::Unchanged,
                     Some(("shapes", n)) => Step::Shapes(n.parse().map_err(|_| fail("count"))?),
                     Some(("selected", n)) => Step::Selected(n.parse().map_err(|_| fail("count"))?),
                     Some(("handles", n)) => Step::Handles(n.parse().map_err(|_| fail("count"))?),
+                    Some(("angle", n)) => Step::Angle(n.parse().map_err(|_| fail("angle"))?),
                     Some(("points", n)) => Step::Points(n.parse().map_err(|_| fail("count"))?),
                     Some(("anchors", n)) => Step::Anchors(n.parse().map_err(|_| fail("count"))?),
                     _ => return Err(fail("unknown expectation")),
@@ -402,6 +415,15 @@ impl Player<'_> {
                 Step::SetAnchors(n) => {
                     self.read(|s| s.editor.command(Command::Set(Field::Points, n)));
                 }
+                Step::SetHandles(field, n) => {
+                    self.read(|s| s.editor.command(Command::Set(field, n)));
+                }
+                Step::Angle(n) => self.check(|s| {
+                    let found = s.editor.handle_value().map(|v| v.0);
+                    found
+                        .is_none_or(|v| (v - n).abs() > 0.01)
+                        .then(|| format!("expected a handle at {n}°, found {found:?}"))
+                }),
                 Step::Unchanged => self.check(|s| {
                     let r = s.review.as_ref()?;
                     (r.original != *s.editor.doc())

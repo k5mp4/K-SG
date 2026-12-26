@@ -42,6 +42,20 @@ pub struct Transforming {
 /// Handles of one path, as long as its structure stays the same.
 pub(super) struct Kept(Id, usize, Vec<CurveTarget>);
 
+/// Release the locks of these anchors where the curvature no longer matches.
+fn release_locks(
+    locks: &mut BTreeSet<usize>,
+    path: &BezPath,
+    anchors: impl Iterator<Item = usize>,
+) {
+    let changed: BTreeSet<_> = anchors.collect();
+    for j in junctions(path) {
+        if j.continuity != Continuity::Smooth && changed.contains(&j.index) {
+            locks.remove(&j.index);
+        }
+    }
+}
+
 impl Modal {
     pub fn follow(&mut self, p: Point, snap: bool) {
         self.pointer = p;
@@ -110,6 +124,76 @@ impl Editor {
             grips.push(target)
         }
         self.select_handles(grips)
+    }
+    /// Direction and length of the base handle, as in `handle_value`.
+    pub fn handle_value(&self) -> Option<(f64, f64)> {
+        let &base = self.selected_handles().first()?;
+        curve::handle_value(&self.eval(self.curve_id()?).path, base)
+    }
+    /// Give all selected handles the same angle or length.
+    pub(super) fn set_handles(&mut self, f: Field, value: f64) {
+        if !value.is_finite() || self.selected_handles().is_empty() {
+            return;
+        }
+        self.begin_scrub(f, value);
+        if let Some(d) = self.drag.take() {
+            self.change_handles(&d.before, f, |_| value);
+            self.drag = Some(d)
+        }
+        self.finish()
+    }
+    /// Compute new angles or lengths from those at the start of the gesture.
+    pub(super) fn change_handles(&mut self, before: &State, f: Field, new: impl Fn(f64) -> f64) {
+        let Some(id) = self.curve_id() else { return };
+        let original = before.doc.items[self.index.slots[&id]].clone();
+        *self.edit(id) = (*original).clone();
+        self.index.update(&self.state.doc, id);
+        let path = self.eval(id).path.clone();
+        let mut locks = original.g2_locks.clone();
+        let anchors: Vec<_> = self
+            .grips
+            .iter()
+            .filter_map(|&t| curve::handle_anchor(&path, t))
+            .collect();
+        // Ignore rounding noise, so that entering the shown value changes nothing.
+        if f == Field::HandleAngle {
+            let angle = |v: Vec2| {
+                let old = v.atan2().to_degrees();
+                let turn = (new(old) - old) % 360.;
+                if turn.abs() < 1e-6 {
+                    0.
+                } else {
+                    turn.to_radians()
+                }
+            };
+            let result = curve::turn_handles(&path, &self.grips, angle);
+            if result != path {
+                release_locks(&mut locks, &result, anchors.into_iter());
+                self.replace_with_locks(id, &result, locks);
+            }
+        } else {
+            // Never reach zero, because the direction would be lost.
+            let factor = |old: f64| {
+                let new = new(old).max(0.01);
+                if (new - old).abs() < 1e-6 {
+                    1.
+                } else {
+                    new / old
+                }
+            };
+            let result = curve::stretch_handles(&path, &self.grips, factor, &locks);
+            if result != path {
+                // Two selected sides of one anchor may get different factors.
+                let both = anchors
+                    .iter()
+                    .filter(|k| anchors.iter().filter(|a| a == k).count() > 1);
+                release_locks(&mut locks, &result, both.copied());
+                self.store_curve(id, &result, locks);
+            }
+        }
+        if self.in_combination(id) {
+            self.index.refresh_effects(&self.state.doc)
+        }
     }
     pub(super) fn keep_grips(&mut self) -> Option<Kept> {
         let id = self.curve_id().filter(|_| !self.grips.is_empty())?;
@@ -211,28 +295,22 @@ impl Editor {
                 self.grab(id, &m.path, state.delta, locks)
             }
             Transform::Stretch if state.factor != 1. => {
-                let new = curve::stretch_handles(&m.path, &m.targets, state.factor, &locks);
+                let new = curve::stretch_handles(&m.path, &m.targets, |_| state.factor, &locks);
                 self.store_curve(id, &new, locks)
             }
             Transform::Rotate if state.angle != 0. => {
                 let new = if m.targets.is_empty() {
                     curve::turn_anchors(&m.path, &self.points, m.pivot, state.angle)
                 } else {
-                    curve::turn_handles(&m.path, &m.targets, state.angle)
+                    curve::turn_handles(&m.path, &m.targets, |_| state.angle)
                 };
                 // The lock would turn the handles straight back, so release it
                 // where turning alone does not keep the curvature.
-                let turned = |k: usize| {
-                    self.points.contains(&k)
-                        || m.targets
-                            .iter()
-                            .any(|&t| curve::handle_anchor(&m.path, t) == Some(k))
-                };
-                for j in junctions(&new) {
-                    if j.continuity != Continuity::Smooth && turned(j.index) {
-                        locks.remove(&j.index);
-                    }
-                }
+                let anchors = m
+                    .targets
+                    .iter()
+                    .filter_map(|&t| curve::handle_anchor(&m.path, t));
+                release_locks(&mut locks, &new, anchors.chain(self.points.iter().copied()));
                 self.replace_with_locks(id, &new, locks)
             }
             _ => false,

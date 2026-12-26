@@ -821,16 +821,25 @@ impl Studio {
     ) {
         let (at, end) = (map(t.pivot), map(self.cursor));
         let mut line = BezPath::new();
+        let value = self.editor.handle_value();
         let (ink, text) = match (t.kind, t.axis) {
             (Transform::Stretch, _) => {
                 line.move_to(at);
                 line.line_to(end);
-                (0x5a6072, format!("× {:.2}", t.factor))
+                let mut text = format!("× {:.2}", t.factor);
+                if let Some((_, length)) = value {
+                    text += &format!("   L {length:.1}")
+                }
+                (0x5a6072, text)
             }
             (Transform::Rotate, _) => {
                 line.move_to(at);
                 line.line_to(end);
-                (0x5a6072, format!("{:+.1}°", t.angle.to_degrees()))
+                let mut text = format!("{:+.1}°", t.angle.to_degrees());
+                if let Some((angle, _)) = value {
+                    text += &format!("   →   {angle:.1}°")
+                }
+                (0x5a6072, text)
             }
             (_, Some(0)) => {
                 line.move_to((self.view.x0, at.y));
