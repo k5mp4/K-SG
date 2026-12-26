@@ -1,0 +1,23 @@
+title Number of points
+open facets.svg
+try Press Simplify under Points on the right.
+try Drag Count left and right to compare.
+try Double-click Count to type a number.
+click 350 300
+key a
+demo
+expect anchors 256
+shot 1-before
+anchors 40
+expect anchors 40
+shot 2-forty
+anchors 12
+expect anchors 12
+shot 3-twelve
+# The original points are still available.
+anchors 256
+expect anchors 256
+key ctrl-z
+key ctrl-z
+key ctrl-z
+expect unchanged

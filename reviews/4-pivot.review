@@ -1,0 +1,35 @@
+title Turn around a shared point
+open overlap.svg
+try The shape selected last turns. Drag anywhere to turn it around the ringed point.
+try Click the other pink point to move the center.
+try Click the orange square to turn it instead.
+try Hold Shift for 15° steps. Press Esc or Ctrl+Z to go back.
+click 120 140
+hold shift
+click 480 260
+hold none
+key shift-r
+demo
+move 560 200
+shot 1-ready
+down 560 200
+drag 540 420
+shot 2-turning
+key escape
+expect unchanged
+up
+click 300 380
+shot 3-other-center
+down 560 300
+drag 440 520
+up
+expect shapes 2
+expect selected 2
+move 620 120
+shot 4-turned
+key ctrl-z
+expect unchanged
+# The square becomes the turning shape.
+click 120 140
+move 150 200
+shot 5-swapped

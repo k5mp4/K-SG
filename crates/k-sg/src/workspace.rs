@@ -135,9 +135,10 @@ impl Studio {
                     if s.editor.hidden(id) {
                         return;
                     }
-                    let direct = s.tool == Tool::Direct;
+                    // These tools work on the selection, so keep them while choosing it.
+                    let keep = matches!(s.tool, Tool::Direct | Tool::Build | Tool::Pivot);
                     s.act(
-                        Action::Tool(if direct { Tool::Direct } else { Tool::Select }),
+                        Action::Tool(if keep { s.tool } else { Tool::Select }),
                         w,
                         cx,
                     );
@@ -299,6 +300,8 @@ impl Studio {
         for (tool, d, key) in [
             (Tool::Select, POINTER, "V"),
             (Tool::Direct, DIRECT, "A"),
+            (Tool::Build, BUILD, "⇧M"),
+            (Tool::Pivot, PIVOT, "⇧R"),
             (Tool::Pan, HAND, "H"),
             (Tool::Pen, PEN, "P"),
             (Tool::Frame, FRAME, "F"),
@@ -311,11 +314,17 @@ impl Studio {
             bar = bar.child(
                 self.button(cx, tool.name(), Action::Tool(tool))
                     .px_0()
-                    .size(px(36.))
+                    .size(px(32.))
                     .rounded(px(7.))
                     .relative()
                     .when(active, |b| b.bg(rgb(t.accent)))
-                    .child(icon(d, if active { 0xffffff } else { t.ink }, 20.))
+                    // Make room for the longer key names.
+                    .when(key.len() > 1, |b| b.pr(px(5.)).pb(px(6.)))
+                    .child(icon(
+                        d,
+                        if active { 0xffffff } else { t.ink },
+                        if key.len() > 1 { 17. } else { 20. },
+                    ))
                     .child(
                         div()
                             .absolute()
@@ -326,7 +335,8 @@ impl Studio {
                             .child(key),
                     )
                     .tooltip(move |_, cx| {
-                        cx.new(|_| Tip(format!("{}   {key}", tool.name()))).into()
+                        cx.new(|_| Tip(format!("{}   {}", tool.name(), key.replace('⇧', "Shift "))))
+                            .into()
                     }),
             )
         }
@@ -344,7 +354,7 @@ impl Studio {
             bar = bar.child(
                 self.button(cx, label, action)
                     .px_0()
-                    .size(px(32.))
+                    .size(px(28.))
                     .when(active, |b| b.bg(rgb(t.selected)))
                     .child(icon(d, if active { t.accent } else { t.muted }, 17.))
                     .tooltip(move |_, cx| cx.new(|_| Tip(label.into())).into()),
@@ -364,7 +374,7 @@ mod tests {
         for key in [
             DIRECT, PEN, CURVE, EYE, CLOSED, RAISE, LOWER, DUPLICATE, DOWN, UP, NEXT, STACK,
             POINTER, FRAME, RECT, ELLIPSE, RADIAL, SUPER, HAND, UNDO, REDO, EXPORT, THEME, GRID,
-            SNAP, LOGO,
+            SNAP, LOGO, BUILD, PIVOT,
         ]
         .into_iter()
         .chain(PRESETS.map(Tool::name))

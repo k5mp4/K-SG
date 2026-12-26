@@ -235,7 +235,7 @@ fn join_selected_ends_overrides_nearest_pair() {
         close(at(&e, a, k), pt.into());
     }
     e.select_all_anchors();
-    assert!(e.nudge_points(Vec2::new(10., 1.)));
+    assert!(e.nudge_points(Vec2::new(10., 1.), false));
     close(at(&e, a, 0), p(110., 1.));
     e.undo();
     close(at(&e, a, 0), p(100., 0.));

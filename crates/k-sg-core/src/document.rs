@@ -199,9 +199,9 @@ impl Evaluated {
     fn new(i: &Item, offset: Vec2) -> Self {
         let rect = i.rect + offset;
         let path = i.kind.path_with_corners(rect, &i.corner_overrides);
-        let pad = if i.stroke.is_some() { i.width / 2. } else { 0. };
+        let pad = i.line_reach(&path);
         let mut bounds = rect.union(path.bounding_box()).inflate(pad, pad);
-        let stroke_area = i.outlined().then(|| stroke_outline(i, &path));
+        let stroke_area = i.outlined(&path).then(|| stroke_outline(i, &path));
         if let Some(area) = &stroke_area
             && !area.is_empty()
         {
@@ -293,7 +293,7 @@ impl Index {
                 let e = self.cache.get_mut(&id).unwrap();
                 self.tree.remove(&e.entry);
                 e.fill_area = None;
-                e.stroke_area = i.outlined().then(|| stroke_outline(i, &e.path));
+                e.stroke_area = i.outlined(&e.path).then(|| stroke_outline(i, &e.path));
             }
         }
         for fx in &d.combinations {
@@ -321,11 +321,7 @@ impl Index {
         for id in affected {
             let i = &d.items[self.slots[&id]];
             let e = self.cache.get_mut(&id).unwrap();
-            let pad = if i.stroke.is_some() {
-                i.width * 0.5
-            } else {
-                0.
-            };
+            let pad = i.line_reach(&e.path);
             let mut bounds = e.rect.union(e.path.bounding_box()).inflate(pad, pad);
             for area in [&e.fill_area, &e.stroke_area].into_iter().flatten() {
                 if !area.is_empty() {

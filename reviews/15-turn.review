@@ -1,0 +1,46 @@
+title Rotate and draw from the center
+open overlap.svg
+try Click a shape and move just outside a corner. Drag the curved arrow to rotate.
+try Hold Shift while rotating for 15 degree steps.
+try Press R or O and drag. Press or release Alt on the way to draw from the center.
+try Shift-click both shapes and rotate them together.
+click 110 140
+demo
+move 372 88
+shot 1-hover
+down 372 88
+drag 420 150
+shot 2-turning
+hold shift
+drag 440 200
+shot 3-steps
+up
+hold none
+move 600 460
+shot 4-turned
+key ctrl-z
+expect unchanged
+# A click there still selects as usual, here the frame.
+click 376 100
+expect selected 1
+click 110 140
+hold shift
+click 480 300
+hold none
+expect selected 2
+down 542 422
+drag 460 480
+shot 5-both
+up
+key ctrl-z
+expect unchanged
+key r
+hold alt
+down 600 120
+drag 650 150
+shot 6-center
+hold none
+up
+expect shapes 3
+key ctrl-z
+expect unchanged

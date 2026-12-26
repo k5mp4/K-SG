@@ -1,0 +1,61 @@
+title Rotate handles and points
+open arch.svg
+try Click a round handle, press R and circle the pointer around its point.
+try Hold Shift while turning for 15 degree steps.
+try Shift-click handles of other points. Each one turns around its own point.
+try Press Ctrl A, then R, to turn all points and handles together.
+try Click or press Enter to apply. Press Esc or right-click to cancel.
+click 300 120
+key a
+demo
+click 200 120
+expect handles 1
+key r
+move 215 60
+shot 1-rotate
+hold shift
+move 240 40
+shot 2-steps
+hold none
+key escape
+expect unchanged
+move 200 120
+key r
+# Pressing the button and dragging also works, and applies on release.
+down 200 120
+drag 230 50
+up
+expect handles 1
+key ctrl-z
+expect unchanged
+hold shift
+click 500 200
+hold none
+expect handles 2
+move 480 120
+key r
+move 500 230
+shot 3-two
+key escape
+expect unchanged
+# Starting right on a point waits until the pointer has left it.
+click 300 120
+move 300 120
+key r
+move 340 120
+move 330 150
+shot 4-point
+key escape
+expect unchanged
+click 200 120
+expect handles 1
+key ctrl-a
+expect handles 0
+expect points 3
+move 560 120
+key r
+move 540 260
+shot 5-all
+click 540 260
+key ctrl-z
+expect unchanged

@@ -51,7 +51,8 @@ fn base_shape_pull_keeps_vertex_and_undo_restores_parameters() {
         let anchor = e.eval(id).path.elements()[0].end_point().unwrap();
         let v = Vec2::new(16., -21.);
         pull(&mut e, anchor, Vec2::new(0.4, 0.));
-        e.finish();
+        assert_eq!(e.doc(), &before);
+        e.cancel();
         assert_eq!(e.doc(), &before);
         for cancel in [true, false] {
             pull(&mut e, anchor, v * 2.);

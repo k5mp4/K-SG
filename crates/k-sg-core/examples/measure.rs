@@ -63,4 +63,74 @@ fn main() {
     }
     println!("G2 anchor preview {:?}", now.elapsed() / 2000);
     assert_eq!(e.selected_junctions()[0].continuity, Continuity::Smooth);
+
+    // Two shifted 96-lobe shapes cross each other many times.
+    let mut e = Editor::default();
+    let shape = Kind::Radial(Radial {
+        count: 96,
+        ..Radial::default()
+    });
+    for x in [0., 30.] {
+        let rect = Rect::new(x, 0., x + 400., 400.);
+        e.insert(vec![Item::new(shape.clone(), rect, INK)], Vec2::ZERO);
+    }
+    let ids: Vec<_> = e.doc().items().map(|i| i.id).collect();
+    let mut total = std::time::Duration::ZERO;
+    for _ in 0..20 {
+        e.select(None, false);
+        e.refresh_regions();
+        for &id in &ids {
+            e.select(Some(id), true)
+        }
+        let now = Instant::now();
+        e.refresh_regions();
+        total += now.elapsed();
+    }
+    let now = Instant::now();
+    for i in 0..1000 {
+        black_box(e.region_at(Point::new(200. + i as f64 * 0.1, 30.)));
+    }
+    let area = now.elapsed() / 1000;
+    let now = Instant::now();
+    for _ in 0..1000 {
+        black_box(e.pivots());
+    }
+    println!(
+        "{} regions {:?} area lookup {area:?} pivot lookup {:?}",
+        e.regions().len(),
+        total / 20,
+        now.elapsed() / 1000
+    );
+
+    // A curve of 256 short lines, reduced by dragging the point count.
+    let mut facets = BezPath::new();
+    for i in 0..256 {
+        let a = i as f64 * std::f64::consts::TAU / 256.;
+        let f = |v: f64| 0.5 + 0.5 * v.signum() * v.abs().sqrt();
+        let p = Point::new(f(a.cos()), f(a.sin()));
+        if i == 0 {
+            facets.move_to(p)
+        } else {
+            facets.line_to(p)
+        }
+    }
+    facets.close_path();
+    let mut e = Editor::default();
+    let item = Item::new(Kind::Path(facets), Rect::new(0., 0., 400., 300.), INK);
+    e.insert(vec![item], Vec2::ZERO);
+    let now = Instant::now();
+    e.begin_scrub(Field::Points, 256.);
+    let start = now.elapsed();
+    let now = Instant::now();
+    for i in 0..200 {
+        e.drag_to(Point::new(-50. - i as f64, 0.), false, 0.);
+        black_box(e.point_count());
+    }
+    println!("256 points start {start:?} drag {:?}", now.elapsed() / 200);
+    let shape = Kind::Superellipse(4.);
+    let now = Instant::now();
+    for _ in 0..1000 {
+        black_box(black_box(&shape).path(Rect::new(0., 0., 400., 300.)));
+    }
+    println!("superellipse path {:?}", now.elapsed() / 1000);
 }

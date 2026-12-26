@@ -1,0 +1,702 @@
+//! Review scenes: short scripts that prepare artwork, replay input, and take pictures.
+//! Run with `--review [scene]` to try them by hand or `--review-capture [scene]`
+//! to save pictures. Normal editing never reads the scripts.
+use super::*;
+use gpui::{AsyncWindowContext, Keystroke, Modifiers, PlatformInput, WeakEntity, div, point, rgb};
+use std::{path::Path, time::Duration};
+
+const FOLDER: &str = "reviews";
+const OUTPUT: &str = "target/review";
+
+#[derive(Clone, Debug, PartialEq)]
+enum Step {
+    Key(String),
+    /// Modifiers held during the following pointer events.
+    Hold(String),
+    Move(Point),
+    Down(Point),
+    Drag(Point),
+    Up,
+    /// Notches of the mouse wheel. Positive zooms in.
+    Wheel(f64),
+    Shot(String),
+    Shapes(usize),
+    Points(usize),
+    /// Anchors of all selected paths.
+    Anchors(usize),
+    /// Panels cannot be scripted, so set this field directly.
+    SetAnchors(f64),
+    SetField(Field, f64),
+    SetSide(Align),
+    /// Direction of the base handle in degrees.
+    Angle(f64),
+    Selected(usize),
+    Handles(usize),
+    Unchanged,
+}
+#[derive(Clone, Debug, Default)]
+struct Scene {
+    name: String,
+    title: String,
+    art: String,
+    hints: Vec<String>,
+    /// Always runs, so that a reviewer starts with the right tool and selection.
+    setup: Vec<Step>,
+    demo: Vec<Step>,
+}
+impl Scene {
+    fn parse(name: &str, text: &str) -> Result<Self, String> {
+        let mut scene = Self {
+            name: name.into(),
+            ..Self::default()
+        };
+        let mut demo = false;
+        for (i, line) in text.lines().enumerate() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let (word, rest) = line.split_once(' ').unwrap_or((line, ""));
+            let rest = rest.trim();
+            let fail = |why: &str| format!("{name}, line {}: {why}: {line}", i + 1);
+            let at = || {
+                let v: Vec<f64> = rest.split(' ').filter_map(|v| v.parse().ok()).collect();
+                match v[..] {
+                    [x, y] => Ok(Point::new(x, y)),
+                    _ => Err(fail("expected X Y")),
+                }
+            };
+            let steps = if demo {
+                &mut scene.demo
+            } else {
+                &mut scene.setup
+            };
+            match word {
+                "title" => scene.title = rest.into(),
+                "open" => scene.art = rest.into(),
+                "try" => scene.hints.push(rest.into()),
+                "demo" => demo = true,
+                "key" => {
+                    Keystroke::parse(rest).map_err(|_| fail("unknown key"))?;
+                    steps.push(Step::Key(rest.into()))
+                }
+                "hold" => {
+                    modifiers(rest).ok_or_else(|| fail("unknown modifier"))?;
+                    steps.push(Step::Hold(rest.into()))
+                }
+                "move" => steps.push(Step::Move(at()?)),
+                "down" => steps.push(Step::Down(at()?)),
+                "drag" => steps.push(Step::Drag(at()?)),
+                "wheel" => steps.push(Step::Wheel(rest.parse().map_err(|_| fail("notches"))?)),
+                "up" => steps.push(Step::Up),
+                "click" => steps.extend([Step::Down(at()?), Step::Up]),
+                "shot" if !rest.is_empty() => steps.push(Step::Shot(rest.replace(' ', "-"))),
+                "width" => {
+                    let value = rest.parse().map_err(|_| fail("value"))?;
+                    steps.push(Step::SetField(Field::Width, value))
+                }
+                "align" => steps.push(Step::SetSide(match rest {
+                    "inside" => Align::Inside,
+                    "center" => Align::Center,
+                    "outside" => Align::Outside,
+                    _ => return Err(fail("unknown side")),
+                })),
+                "anchors" => steps.push(Step::SetAnchors(rest.parse().map_err(|_| fail("count"))?)),
+                "angle" | "length" => {
+                    let field = if word == "angle" {
+                        Field::HandleAngle
+                    } else {
+                        Field::HandleLength
+                    };
+                    let value = rest.parse().map_err(|_| fail("value"))?;
+                    steps.push(Step::SetField(field, value))
+                }
+                "expect" => steps.push(match rest.split_once(' ') {
+                    None if rest == "unchanged" => Step::Unchanged,
+                    Some(("shapes", n)) => Step::Shapes(n.parse().map_err(|_| fail("count"))?),
+                    Some(("selected", n)) => Step::Selected(n.parse().map_err(|_| fail("count"))?),
+                    Some(("handles", n)) => Step::Handles(n.parse().map_err(|_| fail("count"))?),
+                    Some(("angle", n)) => Step::Angle(n.parse().map_err(|_| fail("angle"))?),
+                    Some(("points", n)) => Step::Points(n.parse().map_err(|_| fail("count"))?),
+                    Some(("anchors", n)) => Step::Anchors(n.parse().map_err(|_| fail("count"))?),
+                    _ => return Err(fail("unknown expectation")),
+                }),
+                _ => return Err(fail("unknown step")),
+            }
+        }
+        if scene.title.is_empty() || scene.art.is_empty() {
+            return Err(format!("{name}: title and open are required"));
+        }
+        Ok(scene)
+    }
+}
+fn modifiers(names: &str) -> Option<Modifiers> {
+    let mut m = Modifiers::default();
+    for name in names.split('-') {
+        match name {
+            "none" => (),
+            "alt" => m.alt = true,
+            "shift" => m.shift = true,
+            "ctrl" => m.control = true,
+            _ => return None,
+        }
+    }
+    Some(m)
+}
+fn read_scenes(folder: &Path) -> Result<Vec<Scene>, String> {
+    let entries = std::fs::read_dir(folder)
+        .map_err(|e| format!("{}: {e}. Run from the repository root", folder.display()))?;
+    let mut files: Vec<_> = entries
+        .filter_map(|e| Some(e.ok()?.path()))
+        .filter(|p| p.extension().is_some_and(|e| e == "review"))
+        .collect();
+    // 10 comes after 9.
+    files.sort_by_key(|p| {
+        let name = p.file_stem().unwrap_or_default().to_string_lossy();
+        let number = name.split('-').next().and_then(|n| n.parse::<u32>().ok());
+        (number, p.clone())
+    });
+    if files.is_empty() {
+        return Err("No review scenes".into());
+    }
+    files
+        .iter()
+        .map(|p| {
+            let text = std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?;
+            Scene::parse(&p.file_stem().unwrap_or_default().to_string_lossy(), &text)
+        })
+        .collect()
+}
+fn read_art(path: &Path) -> Result<Document, String> {
+    let data = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if path.extension().is_some_and(|e| e == "svg") {
+        import_svg(&data)
+    } else {
+        Document::decode(&data)
+    }
+}
+
+pub struct Review {
+    scenes: Vec<Scene>,
+    at: usize,
+    pub capture: bool,
+    /// Real input is ignored while a script runs.
+    playing: bool,
+    injecting: bool,
+    /// A restarted scene makes the previous script stop.
+    run: u64,
+    original: Document,
+    held: Modifiers,
+    pointer: Option<(Point, bool)>,
+    failures: Vec<String>,
+}
+impl Review {
+    pub fn from_args() -> Result<Option<Self>, String> {
+        let args: Vec<_> = std::env::args().collect();
+        let Some(i) = args
+            .iter()
+            .position(|a| matches!(a.as_str(), "--review" | "--review-capture"))
+        else {
+            return Ok(None);
+        };
+        let capture = args[i] == "--review-capture";
+        let mut scenes = read_scenes(Path::new(FOLDER))?;
+        let mut at = 0;
+        if let Some(name) = args.get(i + 1) {
+            at = scenes.iter().position(|s| s.name == *name).ok_or_else(|| {
+                let names: Vec<_> = scenes.iter().map(|s| s.name.as_str()).collect();
+                format!("Unknown scene {name}. Available: {}", names.join(", "))
+            })?;
+            if capture {
+                scenes = vec![scenes.swap_remove(at)];
+                at = 0;
+            }
+        }
+        Ok(Some(Self {
+            scenes,
+            at,
+            capture,
+            playing: false,
+            injecting: false,
+            run: 0,
+            original: Document::default(),
+            held: Modifiers::default(),
+            pointer: None,
+            failures: vec![],
+        }))
+    }
+}
+
+/// A running script and its window.
+struct Player<'a> {
+    studio: &'a WeakEntity<Studio>,
+    cx: &'a mut AsyncWindowContext,
+    run: u64,
+    /// Milliseconds between pointer events and between steps.
+    pace: u64,
+    pause: u64,
+    capture: bool,
+}
+impl Player<'_> {
+    fn read<R>(&mut self, f: impl FnOnce(&mut Studio) -> R) -> Option<R> {
+        self.studio
+            .update(self.cx, |s, cx| {
+                cx.notify();
+                f(s)
+            })
+            .ok()
+    }
+    fn with<R>(&mut self, f: impl FnOnce(&mut Review) -> R) -> Option<R> {
+        self.read(|s| s.review.as_mut().map(f)).flatten()
+    }
+    async fn sleep(&mut self, ms: u64) {
+        self.cx
+            .background_executor()
+            .timer(Duration::from_millis(ms))
+            .await
+    }
+    /// GPUI only lets a program send keys through the window. Pointer events go
+    /// straight to the canvas handlers, so scripts cannot press panel buttons.
+    fn send(&mut self, event: PlatformInput) {
+        let studio = self.studio;
+        let _ = self.cx.update(|w, cx| {
+            let inject = |on, cx: &mut App| {
+                let _ = studio.update(cx, |s, _| {
+                    if let Some(r) = &mut s.review {
+                        r.injecting = on
+                    }
+                });
+            };
+            inject(true, cx);
+            if let PlatformInput::KeyDown(e) = event {
+                w.dispatch_keystroke(e.keystroke, cx);
+            } else {
+                let _ = studio.update(cx, |s, cx| match &event {
+                    PlatformInput::MouseMove(e) => s.motion(e, w, cx),
+                    PlatformInput::MouseDown(e) => s.down(e, w, cx),
+                    PlatformInput::MouseUp(e) => s.up(e, w, cx),
+                    PlatformInput::ScrollWheel(e) => s.wheel(e, w, cx),
+                    _ => (),
+                });
+            }
+            inject(false, cx);
+        });
+    }
+    async fn pointer_to(&mut self, at: Point, pressed: bool) {
+        let Some((from, modifiers)) = self.with(|r| (r.pointer.map_or(at, |p| p.0), r.held)) else {
+            return;
+        };
+        // Several events, because strokes see more than the last position.
+        const STEPS: u32 = 16;
+        for i in 1..=STEPS {
+            let p = from + (at - from) * (f64::from(i) / f64::from(STEPS));
+            self.with(|r| r.pointer = Some((p, pressed)));
+            let Some(position) = self.read(|s| s.window_position(p)) else {
+                return;
+            };
+            self.send(PlatformInput::MouseMove(MouseMoveEvent {
+                position,
+                pressed_button: pressed.then_some(MouseButton::Left),
+                modifiers,
+            }));
+            self.sleep(self.pace).await;
+        }
+    }
+    fn button(&mut self, down: bool) {
+        let state = self.with(|r| {
+            let (p, pressed) = r.pointer.as_mut()?;
+            *pressed = down;
+            Some((*p, r.held))
+        });
+        let Some((p, modifiers)) = state.flatten() else {
+            return;
+        };
+        let Some(position) = self.read(|s| s.window_position(p)) else {
+            return;
+        };
+        let button = MouseButton::Left;
+        self.send(if down {
+            PlatformInput::MouseDown(MouseDownEvent {
+                button,
+                position,
+                modifiers,
+                click_count: 1,
+                first_mouse: false,
+            })
+        } else {
+            PlatformInput::MouseUp(MouseUpEvent {
+                button,
+                position,
+                modifiers,
+                click_count: 1,
+            })
+        })
+    }
+    fn check(&mut self, test: impl FnOnce(&Studio) -> Option<String>) {
+        self.read(|s| {
+            if let Some(message) = test(s) {
+                s.fail(message)
+            }
+        });
+    }
+    async fn shoot(&mut self, label: &str) {
+        // Let the last change reach the screen.
+        self.sleep(150).await;
+        let folder = self.with(|r| Path::new(OUTPUT).join(&r.scenes[r.at].name));
+        let Some(folder) = folder else { return };
+        let out = folder.join(format!("{label}.png"));
+        let result = self
+            .cx
+            .background_executor()
+            .spawn(async move { take_picture(&out) })
+            .await;
+        if let Err(e) = result {
+            self.read(|s| s.fail(format!("{label}: {e}")));
+        }
+    }
+    /// False once the scene was restarted or the window closed.
+    async fn play(&mut self, steps: Vec<Step>) -> bool {
+        for step in steps {
+            if self.with(|r| r.run) != Some(self.run) {
+                return false;
+            }
+            match step {
+                Step::Key(key) => {
+                    if let Ok(keystroke) = Keystroke::parse(&key) {
+                        self.send(PlatformInput::KeyDown(KeyDownEvent {
+                            keystroke,
+                            is_held: false,
+                        }))
+                    }
+                }
+                Step::Hold(names) => {
+                    let modifiers = modifiers(&names).unwrap_or_default();
+                    self.with(|r| r.held = modifiers);
+                }
+                Step::Move(p) => self.pointer_to(p, false).await,
+                Step::Drag(p) => self.pointer_to(p, true).await,
+                Step::Down(p) => {
+                    self.pointer_to(p, false).await;
+                    self.button(true)
+                }
+                Step::Up => self.button(false),
+                Step::Wheel(notches) => {
+                    let at = self
+                        .read(|s| {
+                            let r = s.review.as_ref()?;
+                            Some((s.window_position(r.pointer?.0), r.held))
+                        })
+                        .flatten();
+                    if let Some((position, modifiers)) = at {
+                        self.send(PlatformInput::ScrollWheel(ScrollWheelEvent {
+                            position,
+                            // Windows reports three lines for each notch.
+                            delta: gpui::ScrollDelta::Lines(point(0., notches as f32 * 3.)),
+                            modifiers,
+                            touch_phase: Default::default(),
+                        }))
+                    }
+                }
+                Step::Shot(label) => {
+                    if self.capture {
+                        self.shoot(&label).await
+                    }
+                }
+                Step::Shapes(n) => self.check(|s| {
+                    let shapes = s.editor.doc().items().filter(|i| !i.kind.frame());
+                    let found = shapes.count();
+                    (found != n).then(|| format!("expected {n} shapes, found {found}"))
+                }),
+                Step::Selected(n) => self.check(|s| {
+                    let found = s.editor.selected().len();
+                    (found != n).then(|| format!("expected {n} selected shapes, found {found}"))
+                }),
+                Step::Handles(n) => self.check(|s| {
+                    let found = s.editor.selected_handles().len();
+                    (found != n).then(|| format!("expected {n} selected handles, found {found}"))
+                }),
+                Step::Points(n) => self.check(|s| {
+                    let found = s.editor.anchors().len();
+                    (found != n).then(|| format!("expected {n} selected points, found {found}"))
+                }),
+                Step::Anchors(n) => self.check(|s| {
+                    let found = s.editor.point_count().unwrap_or(0);
+                    (found != n).then(|| format!("expected {n} anchors, found {found}"))
+                }),
+                Step::SetAnchors(n) => {
+                    self.read(|s| s.editor.command(Command::Set(Field::Points, n)));
+                }
+                Step::SetField(field, n) => {
+                    self.read(|s| s.editor.command(Command::Set(field, n)));
+                }
+                Step::SetSide(align) => {
+                    self.read(|s| s.editor.command(Command::LineAlign(align)));
+                }
+                Step::Angle(n) => self.check(|s| {
+                    let found = s.editor.handle_value().map(|v| v.0);
+                    found
+                        .is_none_or(|v| (v - n).abs() > 0.01)
+                        .then(|| format!("expected a handle at {n}°, found {found:?}"))
+                }),
+                Step::Unchanged => self.check(|s| {
+                    let r = s.review.as_ref()?;
+                    (r.original != *s.editor.doc())
+                        .then(|| "the document differs from the start".into())
+                }),
+            }
+            self.sleep(self.pause).await;
+        }
+        true
+    }
+}
+#[cfg(target_os = "windows")]
+fn take_picture(out: &Path) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    const NO_WINDOW: u32 = 0x0800_0000;
+    let result = std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+        .arg(Path::new(FOLDER).join("capture.ps1"))
+        .arg(std::process::id().to_string())
+        .arg(out)
+        .creation_flags(NO_WINDOW)
+        .output()
+        .map_err(|e| e.to_string())?;
+    if result.status.success() && out.exists() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&result.stderr).trim().to_string())
+    }
+}
+#[cfg(not(target_os = "windows"))]
+fn take_picture(_: &Path) -> Result<(), String> {
+    Err("pictures need Windows".into())
+}
+/// Keep the last pictures beside the new ones for comparison.
+fn rotate(name: &str) -> std::io::Result<()> {
+    let folder = Path::new(OUTPUT).join(name);
+    let before = Path::new(OUTPUT).join(format!("{name}-before"));
+    if folder.exists() {
+        if before.exists() {
+            std::fs::remove_dir_all(&before)?
+        }
+        std::fs::rename(&folder, &before)?
+    }
+    std::fs::create_dir_all(&folder)
+}
+
+impl Studio {
+    /// Ignore the real mouse and keyboard while a script is running.
+    pub(crate) fn scripted(&self) -> bool {
+        self.review
+            .as_ref()
+            .is_some_and(|r| r.playing && !r.injecting)
+    }
+    /// Modifiers held on the keyboard, or by the running script.
+    pub(crate) fn held(&self, w: &Window) -> Modifiers {
+        self.review
+            .as_ref()
+            .filter(|r| r.playing)
+            .map_or_else(|| w.modifiers(), |r| r.held)
+    }
+    fn window_position(&self, p: Point) -> gpui::Point<Pixels> {
+        let p = self.view.center() + self.camera.screen(p).to_vec2();
+        point(px(p.x as f32), px(p.y as f32))
+    }
+    fn fail(&mut self, message: String) {
+        if let Some(r) = &mut self.review {
+            r.failures
+                .push(format!("{}: {message}", r.scenes[r.at].name));
+            self.note = format!("Review failed   ·   {message}");
+        }
+    }
+    /// Reload the artwork of a scene and block real input until its script ends.
+    fn stage(&mut self, at: usize) -> Option<(u64, Scene)> {
+        let scene = self.review.as_ref()?.scenes.get(at)?.clone();
+        self.abort();
+        let art = read_art(&Path::new(FOLDER).join(&scene.art));
+        let r = self.review.as_mut()?;
+        r.at = at;
+        r.run += 1;
+        r.playing = true;
+        r.held = Modifiers::default();
+        r.pointer = None;
+        let run = r.run;
+        match art {
+            Ok(doc) => {
+                r.original = doc.clone();
+                self.replace(doc, None);
+                self.title = scene.title.clone();
+            }
+            Err(e) => self.fail(e),
+        }
+        Some((run, scene))
+    }
+    /// Load a scene, then hand it to the reviewer or replay its demo first.
+    fn begin_review(&mut self, at: usize, demo: bool, w: &mut Window, cx: &mut Context<Self>) {
+        let Some((run, scene)) = self.stage(at) else {
+            return;
+        };
+        self.focus.focus(w);
+        cx.notify();
+        cx.spawn_in(w, async move |this, cx| {
+            let mut player = Player {
+                studio: &this,
+                cx,
+                run,
+                pace: 3,
+                pause: 30,
+                capture: false,
+            };
+            player.sleep(80).await;
+            if player.play(scene.setup).await && demo {
+                (player.pace, player.pause) = (28, 550);
+                player.play(scene.demo).await;
+            }
+            player.with(|r| {
+                if r.run == run {
+                    r.playing = false;
+                    r.pointer = None
+                }
+            });
+        })
+        .detach();
+    }
+    pub(crate) fn start_review(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(r) = &self.review else { return };
+        if !r.capture {
+            self.begin_review(r.at, false, w, cx);
+            return;
+        }
+        let count = r.scenes.len();
+        cx.spawn_in(w, async move |this, cx| {
+            let mut player = Player {
+                studio: &this,
+                cx,
+                run: 0,
+                pace: 4,
+                pause: 50,
+                capture: true,
+            };
+            for at in 0..count {
+                let Some((run, scene)) = player.read(|s| s.stage(at)).flatten() else {
+                    break;
+                };
+                player.run = run;
+                if let Err(e) = rotate(&scene.name) {
+                    player.read(|s| s.fail(format!("output folder: {e}")));
+                }
+                player.sleep(200).await;
+                player.play([scene.setup, scene.demo].concat()).await;
+            }
+            let failures = player
+                .with(|r| std::mem::take(&mut r.failures))
+                .unwrap_or_else(|| vec!["window closed early".into()]);
+            let report = if failures.is_empty() {
+                format!("OK. {count} scenes. Pictures: {OUTPUT}")
+            } else {
+                format!("FAILED\n{}", failures.join("\n"))
+            };
+            println!("{report}");
+            let _ = std::fs::write(Path::new(OUTPUT).join("report.txt"), report + "\n");
+            std::process::exit(i32::from(!failures.is_empty()))
+        })
+        .detach();
+    }
+    /// The system pointer does not follow a script, so show where it acts.
+    pub(crate) fn draw_script_pointer(&self, w: &mut Window) {
+        if self.turn_cursor(w).is_some() {
+            return;
+        }
+        let pointer = self.review.as_ref().filter(|r| r.playing);
+        let Some((p, pressed)) = pointer.and_then(|r| r.pointer) else {
+            return;
+        };
+        let p = pt(self.window_position(p));
+        let mut arrow = BezPath::new();
+        arrow.move_to((0., 0.));
+        for v in [
+            (0., 17.),
+            (4.4, 13.),
+            (7.4, 19.5),
+            (10.4, 18.),
+            (7.5, 11.8),
+            (13., 11.),
+        ] {
+            arrow.line_to(v)
+        }
+        arrow.close_path();
+        let map = |v: Point| p + v.to_vec2();
+        paint::path(w, &arrow, map, Some(3.5), 0xffffff);
+        paint::path(w, &arrow, map, None, if pressed { 0xe0218a } else { INK });
+    }
+    pub(crate) fn review_card(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        let r = self.review.as_ref().filter(|r| !r.capture)?;
+        let t = self.theme();
+        let scene = &r.scenes[r.at];
+        let count = r.scenes.len();
+        let mut buttons = div().flex().gap(px(4.)).mt(px(4.));
+        for (name, at, demo) in [
+            ("Prev", (r.at + count - 1) % count, false),
+            ("Next", (r.at + 1) % count, false),
+            ("Reset", r.at, false),
+            ("Demo", r.at, true),
+        ] {
+            buttons = buttons.child(
+                div()
+                    .id(name)
+                    .px(px(9.))
+                    .py(px(4.))
+                    .rounded(px(5.))
+                    .bg(rgb(t.panel))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(rgb(t.field)))
+                    .on_click(cx.listener(move |s, _, w, cx| s.begin_review(at, demo, w, cx)))
+                    .child(name),
+            )
+        }
+        let hints = scene.hints.iter().enumerate();
+        Some(
+            div()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .gap(px(5.))
+                .p(px(16.))
+                .border_b_1()
+                .border_color(rgb(t.edge))
+                .bg(rgb(t.selected))
+                .text_size(px(12.))
+                .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(format!(
+                    "Review {} / {count}   ·   {}",
+                    r.at + 1,
+                    scene.title
+                )))
+                .children(hints.map(|(i, hint)| div().child(format!("{}.  {hint}", i + 1))))
+                .child(buttons),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_scene_has_artwork_hints_and_pictures() {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reviews");
+        for scene in read_scenes(&folder).unwrap() {
+            let doc = read_art(&folder.join(&scene.art)).unwrap();
+            assert!(doc.items().next().is_some(), "{}", scene.name);
+            assert!(!scene.hints.is_empty(), "{}", scene.name);
+            assert!(scene.demo.iter().any(|s| matches!(s, Step::Shot(_))));
+        }
+    }
+    #[test]
+    fn mistakes_name_the_line() {
+        let parse = |line: &str| Scene::parse("x", &format!("title T\nopen a.svg\n{line}"));
+        assert_eq!(parse("click 1 2").unwrap().setup.len(), 2);
+        for bad in ["clik 1 2", "move 1", "expect shapes many", "hold hyper"] {
+            assert!(parse(bad).unwrap_err().contains("line 3"), "{bad}");
+        }
+    }
+}

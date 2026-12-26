@@ -201,20 +201,34 @@ impl Studio {
                     .collect();
                 let step = cam.grid() * z;
                 let origin = map(Point::ZERO) - pt(b.origin);
-                let mut x = origin.x.rem_euclid(step);
-                while x < size.x {
-                    let mut y = origin.y.rem_euclid(step);
-                    while y < size.y {
+                let gliding = self.glide.is_some();
+                let place = |v: f64| if gliding { v } else { v.floor() };
+                // Dots between those of the next coarser grid fade in, because
+                // the spacing itself can only double.
+                let fine = ((step - 16.) / 16.).clamp(0., 1.);
+                let first = Vec2::new((-origin.x / step).ceil(), (-origin.y / step).ceil());
+                let mut i = first.x;
+                while origin.x + i * step < size.x {
+                    let x = origin.x + i * step;
+                    let mut j = first.y;
+                    while origin.y + j * step < size.y {
+                        let y = origin.y + j * step;
+                        let coarse = i % 2. == 0. && j % 2. == 0.;
+                        j += 1.;
+                        let alpha = if coarse { 1. } else { fine };
+                        if alpha < 0.02 {
+                            continue;
+                        }
                         let dot = Rect::from_origin_size(
-                            pt(b.origin) + Vec2::new(x.floor(), y.floor()),
+                            pt(b.origin) + Vec2::new(place(x), place(y)),
                             (1.5, 1.5),
                         );
                         if !covers.iter().any(|r| r.contains(dot.origin())) {
-                            w.paint_quad(fill(bounds(dot), rgb(theme.dot)).corner_radii(px(0.75)));
+                            let ink = rgba((theme.dot << 8) | (alpha * 255.).round() as u32);
+                            w.paint_quad(fill(bounds(dot), ink).corner_radii(px(0.75)));
                         }
-                        y += step;
                     }
-                    x += step;
+                    i += 1.;
                 }
             }
             for id in visible {
@@ -308,12 +322,40 @@ impl Studio {
                 w.paint_quad(fill(box_bounds, rgba((theme.accent << 8) | 28)));
                 w.paint_quad(outline(box_bounds, rgb(theme.accent), BorderStyle::Dashed));
             }
+            if ed.adjusting_points() && self.tool != Tool::Direct {
+                for &id in ed.selected() {
+                    if matches!(ed.item(id).kind, Kind::Path(_)) {
+                        let data = &ed.eval(id).path;
+                        path(w, data, map, Some(1.35), theme.accent);
+                        for h in curve_handles(data).iter().filter(|h| h.origin.is_none()) {
+                            marker(w, map(h.at), false, false, theme.accent)
+                        }
+                    }
+                }
+                return;
+            }
             if self.tool == Tool::Pen {
                 self.draw_pen(w, map, theme.accent);
                 return;
             }
+            if matches!(self.tool, Tool::Build | Tool::Pivot) {
+                for &id in ed.selected() {
+                    if !ed.item(id).kind.frame() {
+                        // A second reserved key keeps this outline apart from the item's stroke.
+                        let ink = rgb(theme.accent);
+                        self.cache
+                            .draw(w, id | (1 << 62), &ed.eval(id).path, map, Some(1.35), ink);
+                    }
+                }
+                if self.tool == Tool::Build {
+                    self.draw_builder(w, map, theme.accent)
+                } else {
+                    self.draw_pivots(w, cx, map, theme.accent)
+                }
+                return;
+            }
             let preview = self.tool == Tool::Select
-                && w.modifiers().alt
+                && self.held(w).alt
                 && !ed.dragging()
                 && self.pan.is_none();
             if (self.tool == Tool::Direct || preview)
@@ -391,6 +433,19 @@ impl Studio {
                     }
                 }
                 let tangent = ed.tangent_drag();
+                // Amber marks the base handle, pink the one that would turn.
+                let transform = ed.transforming();
+                let pair = self
+                    .handle_pair(self.curve_hover.filter(|_| !ed.dragging()))
+                    .filter(|_| !ed.dragging() || transform.is_some() || ed.marquee().is_some());
+                let role = |t: CurveTarget| {
+                    let (base, others) = pair.as_ref()?;
+                    if t == *base {
+                        Some(0xd97e00)
+                    } else {
+                        others.contains(&t).then_some(0xd52f79)
+                    }
+                };
                 for h in handles {
                     let editing = tangent.is_some_and(|(_, target, _)| target == h.target);
                     let active = editing
@@ -403,9 +458,35 @@ impl Studio {
                     {
                         0xda3856
                     } else {
-                        theme.accent
+                        role(h.target).unwrap_or(theme.accent)
                     };
+                    if role(h.target).is_some()
+                        && let Some(origin) = h.origin
+                    {
+                        let mut line = BezPath::new();
+                        line.move_to(map(origin));
+                        line.line_to(map(h.at));
+                        path(w, &line, |p| p, Some(2.), ink);
+                    }
+                    let active = active || role(h.target).is_some();
                     marker(w, map(h.at), h.origin.is_some(), active, ink);
+                    if !ed.dragging()
+                        && let Some((base, others)) = &pair
+                        && others.contains(&h.target)
+                        && let Some(angle) = handle_angle(data, *base, h.target)
+                    {
+                        let text = if angle < 0.05 {
+                            "Parallel".into()
+                        } else {
+                            format!("{angle:.1}°")
+                        };
+                        let pos = map(h.at) + Vec2::new(14., -32.);
+                        w.paint_quad(
+                            fill(bounds(Rect::from_origin_size(pos, (66., 24.))), rgb(ink))
+                                .corner_radii(px(5.)),
+                        );
+                        label(w, cx, pos + Vec2::new(9., 2.), text, 0xffffff);
+                    }
                     if editing && let Some(origin) = h.origin {
                         let vector = h.at - origin;
                         let pos = map(h.at) + Vec2::new(14., -32.);
@@ -447,6 +528,9 @@ impl Studio {
                             0xffffff,
                         );
                     }
+                }
+                if let Some(t) = transform {
+                    self.draw_transform(w, cx, map, t)
                 }
                 if !preview && let Some(g) = ed.round_grip() {
                     let center = map(g.position(z));
@@ -505,6 +589,20 @@ impl Studio {
                     path(w, &ed.eval(id).path, map, Some(1.15), theme.accent);
                 }
             }
+            if let Some((at, angle)) = ed.pivoting() {
+                if let Some(r) = ed.original() {
+                    let turn = Affine::rotate_about(angle.to_radians(), at);
+                    let mut frame = BezPath::new();
+                    frame.move_to(r.origin());
+                    frame.line_to((r.x1, r.y0));
+                    frame.line_to((r.x1, r.y1));
+                    frame.line_to((r.x0, r.y1));
+                    frame.close_path();
+                    path(w, &(turn * frame), map, Some(1.2), theme.accent)
+                }
+                self.draw_turn(w, cx, map);
+                return;
+            }
             if let Some(r) = ed.original() {
                 w.paint_quad(outline(
                     bounds(screen(r)),
@@ -524,7 +622,12 @@ impl Studio {
                         ))
                     }
                 }
-                for (handle, p) in ed.handles(z) {
+                let handles = if ed.marquee().is_some() {
+                    vec![]
+                } else {
+                    ed.handles(z)
+                };
+                for (handle, p) in handles {
                     let p = map(p);
                     let selected =
                         matches!(handle, Handle::Round(k) if ed.radial_corner() == Some(k));
@@ -583,7 +686,7 @@ impl Studio {
                         BorderStyle::Solid,
                     ));
                 }
-                if ed.dragging() {
+                if ed.dragging() && ed.marquee().is_none() {
                     let p = Point::new(sr.center().x - 48., sr.y1 + 12.);
                     w.paint_quad(
                         fill(
@@ -620,7 +723,186 @@ fn marker(w: &mut Window, p: Point, round: bool, active: bool, accent: u32) {
         BorderStyle::Solid,
     ))
 }
+/// A pale tint and a white rim stay visible on artwork of the same color.
+fn emphasize(w: &mut Window, data: &BezPath, map: impl Fn(Point) -> Point + Copy, ink: u32) {
+    let pale = (ink & 0xfefefe) / 2 + 0x7f7f7f;
+    if let Some(area) = build(data, map, None) {
+        w.paint_path(area, rgba((pale << 8) | 0xa0))
+    }
+    path(w, data, map, Some(5.), 0xffffff);
+    path(w, data, map, Some(2.2), ink);
+}
 impl Studio {
+    /// No highlight once the pointer has left the canvas.
+    pub(crate) fn pointing(&self) -> bool {
+        self.pan.is_none()
+            && self
+                .view
+                .contains(self.view.center() + self.camera.screen(self.cursor).to_vec2())
+    }
+    fn draw_builder(&self, w: &mut Window, map: impl Fn(Point) -> Point + Copy, accent: u32) {
+        let hovered = self
+            .editor
+            .region_at(self.cursor)
+            .filter(|_| self.pointing() && !self.held(w).shift);
+        let (chosen, erase) = match self.editor.building() {
+            Some((chosen, erase)) => (chosen.to_vec(), erase),
+            None => (hovered.into_iter().collect(), self.held(w).alt),
+        };
+        let ink = if erase { 0xe5344d } else { accent };
+        for k in chosen {
+            emphasize(w, &self.editor.regions()[k].path, map, ink)
+        }
+    }
+    fn draw_pivots(
+        &self,
+        w: &mut Window,
+        cx: &mut App,
+        map: impl Fn(Point) -> Point + Copy,
+        accent: u32,
+    ) {
+        let ed = &self.editor;
+        let drag = ed.pivoting();
+        let active = drag.map(|t| t.0).or(self.center);
+        // The shape that turns stands out even before the pointer reaches it.
+        for id in ed.turning() {
+            let data = &ed.eval(id).path;
+            path(w, data, map, Some(5.5), 0xffffff);
+            path(w, data, map, Some(2.6), accent);
+        }
+        if drag.is_none()
+            && self.pointing()
+            && self.pivot_marker().is_none()
+            && let Some(at) = active
+            && let Some(part) = ed.pivot_at(self.cursor, self.camera.zoom, at)
+        {
+            emphasize(w, &part.outline, map, accent);
+        }
+        let hot = self.pivot_marker().filter(|_| drag.is_none());
+        let marks = if drag.is_some() {
+            active.into_iter().collect()
+        } else {
+            ed.pivots()
+        };
+        for p in marks {
+            let on = active == Some(p);
+            let d = if on || hot == Some(p) { 13. } else { 11. };
+            w.paint_quad(quad(
+                bounds(Rect::from_center_size(map(p), (d, d))),
+                px(7.),
+                rgb(if on { 0xef408c } else { 0xffffff }),
+                px(2.),
+                rgb(if on { 0xffffff } else { 0xef408c }),
+                BorderStyle::Solid,
+            ));
+            if on {
+                w.paint_quad(quad(
+                    bounds(Rect::from_center_size(map(p), (21., 21.))),
+                    px(11.),
+                    rgba(0),
+                    px(2.),
+                    rgb(0xef408c),
+                    BorderStyle::Solid,
+                ));
+            }
+        }
+        self.draw_turn(w, cx, map)
+    }
+    /// The current angle of a turning drag.
+    fn draw_turn(&self, w: &mut Window, cx: &mut App, map: impl Fn(Point) -> Point + Copy) {
+        let moved = self.editor.pivot_moved();
+        if let Some((at, angle)) = self.editor.pivoting().filter(|_| moved) {
+            let end = map(self.cursor);
+            let mut arm = BezPath::new();
+            arm.move_to(map(at));
+            arm.line_to(end);
+            path(w, &arm, |p| p, Some(1.2), 0xef408c);
+            let p = end + Vec2::new(14., -32.);
+            w.paint_quad(
+                fill(bounds(Rect::from_origin_size(p, (68., 24.))), rgb(0xd52f79))
+                    .corner_radii(px(5.)),
+            );
+            label(
+                w,
+                cx,
+                p + Vec2::new(9., 2.),
+                format!("{angle:.1}°"),
+                0xffffff,
+            );
+        }
+    }
+    /// A curved arrow in place of the pointer, bent around the center.
+    pub(crate) fn draw_turn_cursor(&self, w: &mut Window) {
+        let Some(v) = self.turn_cursor(w) else { return };
+        let at = self.view.center() + self.camera.screen(self.cursor).to_vec2();
+        let turn = Affine::translate(at.to_vec2()) * Affine::rotate(v.atan2());
+        // Drawn for a center on the left, and symmetric.
+        let mut arc = BezPath::new();
+        arc.move_to((-4.5, -8.));
+        arc.quad_to((5.5, 0.), (-4.5, 8.));
+        for s in [-1., 1.] {
+            arc.move_to((-4., 3. * s));
+            arc.line_to((-5., 8.5 * s));
+            arc.line_to((0.5, 9. * s));
+        }
+        let arc = turn * arc;
+        path(w, &arc, |p| p, Some(5.), 0xffffff);
+        path(w, &arc, |p| p, Some(2.), 0x17191f)
+    }
+    fn draw_transform(
+        &self,
+        w: &mut Window,
+        cx: &mut App,
+        map: impl Fn(Point) -> Point + Copy,
+        t: Transforming,
+    ) {
+        let (at, end) = (map(t.pivot), map(self.cursor));
+        let mut line = BezPath::new();
+        let value = self.editor.handle_value();
+        let (ink, text) = match (t.kind, t.axis) {
+            (Transform::Stretch, _) => {
+                line.move_to(at);
+                line.line_to(end);
+                let mut text = format!("× {:.2}", t.factor);
+                if let Some((_, length)) = value {
+                    text += &format!("   L {length:.1}")
+                }
+                (0x5a6072, text)
+            }
+            (Transform::Rotate, _) => {
+                line.move_to(at);
+                line.line_to(end);
+                let mut text = format!("{:+.1}°", t.angle.to_degrees());
+                if let Some((angle, _)) = value {
+                    text += &format!("   →   {angle:.1}°")
+                }
+                (0x5a6072, text)
+            }
+            (_, Some(0)) => {
+                line.move_to((self.view.x0, at.y));
+                line.line_to((self.view.x1, at.y));
+                (0xe0384f, format!("X  {:+.1}", t.delta.x))
+            }
+            (_, Some(_)) => {
+                line.move_to((at.x, self.view.y0));
+                line.line_to((at.x, self.view.y1));
+                (0x3f8f2f, format!("Y  {:+.1}", t.delta.y))
+            }
+            _ => (
+                0x5a6072,
+                format!("X  {:+.1}   Y  {:+.1}", t.delta.x, t.delta.y),
+            ),
+        };
+        if !line.elements().is_empty() {
+            path(w, &line, |p| p, Some(1.2), ink)
+        }
+        let p = end + Vec2::new(16., 14.);
+        let width = 22. + text.chars().count() as f64 * 6.6;
+        w.paint_quad(
+            fill(bounds(Rect::from_origin_size(p, (width, 24.))), rgb(ink)).corner_radii(px(5.)),
+        );
+        label(w, cx, p + Vec2::new(9., 2.), text, 0xffffff);
+    }
     fn draw_pen(&self, w: &mut Window, map: impl Fn(Point) -> Point + Copy, accent: u32) {
         let pen = &self.pen;
         if !pen.active() {

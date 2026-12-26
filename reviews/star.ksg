@@ -1,0 +1,51 @@
+{
+  "version": 1,
+  "next": 3,
+  "items": [
+    {
+      "id": 1,
+      "name": "Band",
+      "parent": null,
+      "group": null,
+      "rect": {
+        "x0": 0.0,
+        "y0": 170.0,
+        "x1": 600.0,
+        "y1": 325.0
+      },
+      "kind": {
+        "Superellipse": 4.0
+      },
+      "fill": 4278251,
+      "stroke": null,
+      "width": 2.0
+    },
+    {
+      "id": 2,
+      "name": "Star",
+      "parent": null,
+      "group": null,
+      "rect": {
+        "x0": 100.0,
+        "y0": 50.0,
+        "x1": 500.0,
+        "y1": 450.0
+      },
+      "kind": {
+        "Radial": {
+          "count": 5,
+          "outer": 1.0,
+          "inner": 0.42,
+          "outer_tension": 0.8,
+          "inner_tension": 0.4,
+          "roundness": 0.0,
+          "twist": 0.0,
+          "rotation": 0.0
+        }
+      },
+      "fill": 4278251,
+      "stroke": null,
+      "width": 2.0
+    }
+  ]
+}

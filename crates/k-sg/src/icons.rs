@@ -24,6 +24,9 @@ pub const EXPORT: &str = "M4 14V20H20V14M12 15V3M6 9L12 3L18 9";
 pub const THEME: &str = "M19 16A9 9 0 0 1 8 4A9 9 0 1 0 19 16Z";
 pub const GRID: &str = "M4 4H8V8H4ZM16 4H20V8H16ZM4 16H8V20H4ZM16 16H20V20H16Z";
 pub const SNAP: &str = "M4 4V13C4 23 20 23 20 13V4H15V13C15 17 9 17 9 13V4ZM4 9H9M15 9H20";
+pub const BUILD: &str = "M9 3A6 6 0 1 0 9.1 3M15 9A6 6 0 1 0 15.1 9M19 2V7M16.5 4.5H21.5";
+pub const PIVOT: &str =
+    "M12 15C3 8 2 24 12 15C22 8 22 24 12 15M5 8A8 8 0 0 1 18 6M18.5 1.5V6.5H13.5";
 pub const LOGO: &str = "M2 2H8V22H2ZM9 12L16 2H23L16 12L23 22H16Z";
 /// GPUI rasterizes these static glyphs once per size and DPI into its sprite atlas.
 pub struct Icons;

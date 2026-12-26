@@ -1,5 +1,10 @@
 use super::*;
 use document::Index;
+mod modal;
+mod outline;
+mod points;
+pub use modal::{Transform, Transforming};
+mod shape;
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
@@ -31,6 +36,11 @@ pub enum Field {
     Radius,
     CornerRound(u32),
     Fillet(usize),
+    /// Anchors of all selected paths together.
+    Points,
+    /// Direction of the selected handles in degrees, as in `handle_value`.
+    HandleAngle,
+    HandleLength,
     Power,
     Count,
     Inner,
@@ -55,6 +65,7 @@ pub enum Command {
     Fill(Option<u32>),
     LineCap(Cap),
     LineJoin(Join),
+    LineAlign(Align),
     Stroke(Option<u32>),
     Set(Field, f64),
     Preset(Radial),
@@ -154,24 +165,60 @@ impl Item {
         }
     }
 }
+/// Whether an outline crosses a rectangle, or its fill covers it.
+fn meets(path: &BezPath, r: Rect, filled: bool) -> bool {
+    use kurbo::{ParamCurve, Shape};
+    let corners = [
+        r.origin(),
+        Point::new(r.x1, r.y0),
+        Point::new(r.x1, r.y1),
+        Point::new(r.x0, r.y1),
+        r.origin(),
+    ];
+    path.segments().any(|s| {
+        r.contains(s.start())
+            || s.bounding_box().overlaps(r)
+                && corners
+                    .windows(2)
+                    .any(|w| !s.intersect_line(kurbo::Line::new(w[0], w[1])).is_empty())
+    }) || filled && path.winding(r.center()) % 2 != 0
+}
 enum Gesture {
     Curve(CurveTarget, BezPath),
     Tangent(TangentDrag, BezPath),
-    BoxSelect(Rect, Vec<usize>),
+    BoxSelect(Rect, Vec<usize>, Vec<CurveTarget>),
+    Modal(modal::Modal),
+    Marquee(Marquee),
     Round(RoundGrip),
-    Create(Id),
+    /// The flag keeps the center, instead of a corner, at the start.
+    Create(Id, bool),
     Move,
     Handle(Handle, f64),
     Scrub(Field, f64),
+    Build(shape::Stroke),
+    Pivot(shape::Pivot),
+}
+/// Selecting objects with a rectangle. Until it moves, the press is a click.
+struct Marquee {
+    rect: Option<Rect>,
+    baseline: Vec<Id>,
+    frame: Option<Id>,
+    extend: bool,
+    clear: f64,
 }
 struct Drag {
     before: State,
+    /// The state without the copies, when this drag moves copies.
+    origin: Option<State>,
     start: Point,
     mode: Gesture,
     bounds: Rect,
     magnets: snap::Magnets,
     previous_points: Vec<usize>,
+    previous_grips: Vec<CurveTarget>,
     toggle_on_click: Option<usize>,
+    /// Anchors that lose their handles if this press stays a click.
+    retract: Option<Vec<usize>>,
     fillet: Option<(usize, f64)>,
 }
 #[derive(Default)]
@@ -182,14 +229,22 @@ pub struct Editor {
     redo: Vec<State>,
     drag: Option<Drag>,
     counter: u64,
+    /// Revision made by the last arrow key.
+    nudged: Option<u64>,
     saved: u64,
     clipboard: (Vec<Item>, Vec<Combination>),
     pub snap: bool,
     pub smart: bool,
     pub guide_view: Option<Rect>,
     points: Vec<usize>,
+    /// Selected Bézier handles, the base first. Never together with points.
+    grips: Vec<CurveTarget>,
     other_end: Option<(Id, usize)>,
     radial_corner: Option<(Id, u32)>,
+    regions: shape::Cache,
+    built: Option<Id>,
+    detail: Option<crate::simplify::Ladder>,
+    origins: HashMap<Id, points::Origin>,
 }
 impl Editor {
     pub fn new(doc: Document) -> Self {
@@ -437,6 +492,7 @@ impl Editor {
     }
     pub fn clear_anchors(&mut self) {
         self.points.clear();
+        self.grips.clear();
         self.other_end = None
     }
     pub fn join_target(&self) -> Option<(Id, Point)> {
@@ -452,8 +508,70 @@ impl Editor {
                 .end_point()?,
         ))
     }
-    pub fn nudge_points(&mut self, delta: Vec2) -> bool {
-        if self.points.is_empty()
+    /// Move the selected objects. A held key keeps extending one history entry.
+    pub fn nudge(&mut self, delta: Vec2, held: bool) -> bool {
+        if self.dragging() || self.selected().is_empty() || !delta.is_finite() {
+            return false;
+        }
+        let rev = self.state.rev;
+        self.begin(Point::ZERO, Gesture::Move, self.state.clone());
+        self.drag_with_modifiers(delta.to_point(), false, 0., true);
+        self.finish();
+        self.merge_nudge(rev, held);
+        self.state.rev != rev
+    }
+    fn merge_nudge(&mut self, old: u64, held: bool) {
+        if self.state.rev == old {
+            return;
+        }
+        if held && self.nudged == Some(old) {
+            self.undo.pop();
+        }
+        self.nudged = Some(self.state.rev)
+    }
+    /// Turn one handle of the edited path so that it matches another.
+    pub fn align_handles(
+        &mut self,
+        base: CurveTarget,
+        targets: &[CurveTarget],
+        relation: Relation,
+    ) -> Result<(), &'static str> {
+        self.cancel();
+        let id = self.curve_id().ok_or("Select one path first")?;
+        let mut path = self.eval(id).path.clone();
+        let goal = if relation == Relation::Parallel {
+            0.
+        } else {
+            90.
+        };
+        let before = self.state.clone();
+        let mut locks = self.item(id).g2_locks.clone();
+        let mut changed = false;
+        for &target in targets.iter().filter(|&&t| t != base) {
+            let angle =
+                handle_angle(&path, base, target).ok_or("Choose two handles of one path")?;
+            if (angle - goal).abs() < 1e-6 {
+                continue;
+            }
+            let (new, anchor) = curve::align_handle(&path, base, target, relation)
+                .ok_or("Unable to turn this handle")?;
+            path = new;
+            // A G2 projection would turn the handle away again.
+            locks.remove(&anchor);
+            changed = true;
+        }
+        if !changed {
+            return Err("These handles already match");
+        }
+        if !self.store_curve(id, &path, locks) {
+            return Err("Unable to turn this handle");
+        }
+        self.commit(before);
+        self.index.refresh_effects(&self.state.doc);
+        Ok(())
+    }
+    pub fn nudge_points(&mut self, delta: Vec2, held: bool) -> bool {
+        if (self.points.is_empty() && self.grips.is_empty())
             || self.dragging()
             || !delta.is_finite()
             || self.other_end.is_some()
@@ -464,19 +582,22 @@ impl Editor {
             return false;
         };
         let before = self.state.clone();
-        let path = path_tools::move_points(&self.eval(id).path, &self.points, delta);
-        if !self.replace_curve(id, &path) {
+        let path = self.eval(id).path.clone();
+        let locks = self.item(id).g2_locks.clone();
+        if !self.grab(id, &path, delta, locks) {
             return false;
         }
+        let rev = before.rev;
         self.commit(before);
+        self.merge_nudge(rev, held);
         self.index.refresh_effects(&self.state.doc);
         true
     }
     pub fn marquee(&self) -> Option<Rect> {
-        if let Gesture::BoxSelect(r, _) = self.drag.as_ref()?.mode {
-            Some(r)
-        } else {
-            None
+        match &self.drag.as_ref()?.mode {
+            Gesture::BoxSelect(r, ..) => Some(*r),
+            Gesture::Marquee(m) => m.rect,
+            _ => None,
         }
     }
     pub fn guides(&self) -> &[Guide] {
@@ -485,7 +606,7 @@ impl Editor {
             .map_or(&[], |d| d.magnets.guides.as_slice())
     }
     pub fn select_all_anchors(&mut self) {
-        self.other_end = None;
+        self.clear_anchors();
         if let Some(id) = self.curve_id() {
             self.points = curve_handles(&self.eval(id).path)
                 .into_iter()
@@ -603,6 +724,7 @@ impl Editor {
         let before = self.state.clone();
         self.other_end = None;
         let previous = self.points.clone();
+        let grips = self.grips.clone();
         let mut hit = self.curve_at(p, z);
         if hit.is_none() {
             let id = self.hit(p, z).filter(|&id| !self.item(id).kind.frame());
@@ -633,10 +755,17 @@ impl Editor {
                 let baseline = if extend { previous.clone() } else { vec![] };
                 self.begin(
                     p,
-                    Gesture::BoxSelect(Rect::from_points(p, p), baseline.clone()),
+                    Gesture::BoxSelect(
+                        Rect::from_points(p, p),
+                        baseline.clone(),
+                        if extend { grips } else { vec![] },
+                    ),
                     before,
                 );
                 self.points = baseline;
+                if !extend {
+                    self.grips.clear()
+                }
                 return None;
             }
             self.clear_anchors();
@@ -654,15 +783,25 @@ impl Editor {
             self.commit(before);
             self.index.refresh_effects(&self.state.doc);
             self.points = vec![i];
+            self.grips.clear();
             return Some(CurveTarget::Anchor(i));
         }
         if let Some(t) = TangentDrag::begin(&path, target, independent, z) {
             self.begin(p, Gesture::Tangent(t, path), before);
             self.points.clear();
-            if let CurveTarget::Anchor(i) = target {
-                self.points.push(i)
+            self.grips.clear();
+            match target {
+                CurveTarget::Anchor(i) => self.points.push(i),
+                _ => self.grips.push(target),
             }
             if let Some(d) = self.drag.as_mut() {
+                if let CurveTarget::Anchor(i) = target {
+                    d.retract = Some(if previous.contains(&i) {
+                        previous.clone()
+                    } else {
+                        vec![i]
+                    })
+                }
                 d.previous_points = previous;
             }
             return Some(target);
@@ -694,6 +833,7 @@ impl Editor {
             d.previous_points = previous;
             d.toggle_on_click = toggle
         }
+        self.grips.clear();
         Some(target)
     }
     pub fn doc(&self) -> &Document {
@@ -754,19 +894,23 @@ impl Editor {
     }
     pub fn undo(&mut self) {
         self.cancel();
+        let grips = self.keep_grips();
         self.clear_anchors();
         if let Some(prev) = self.undo.pop() {
             self.redo.push(std::mem::replace(&mut self.state, prev));
             self.rebuild()
         }
+        self.restore_grips(grips)
     }
     pub fn redo(&mut self) {
         self.cancel();
+        let grips = self.keep_grips();
         self.clear_anchors();
         if let Some(next) = self.redo.pop() {
             self.undo.push(std::mem::replace(&mut self.state, next));
             self.rebuild()
         }
+        self.restore_grips(grips)
     }
     pub fn visible(&self, r: Rect) -> Vec<Id> {
         self.index.visible(self.doc(), r)
@@ -915,25 +1059,33 @@ impl Editor {
         self.drag.is_some()
     }
     pub fn original(&self) -> Option<Rect> {
-        self.drag
-            .as_ref()
-            .and_then(|d| (!matches!(d.mode, Gesture::Create(_))).then_some(d.bounds))
+        self.drag.as_ref().and_then(|d| {
+            (!matches!(d.mode, Gesture::Create(..) | Gesture::Marquee(_))).then_some(d.bounds)
+        })
     }
     fn begin(&mut self, start: Point, mode: Gesture, before: State) {
-        if let Some(bounds) = self.bounds(true) {
+        // Only a marquee may start without a selection.
+        let empty = matches!(mode, Gesture::Marquee(_)).then(|| Rect::from_points(start, start));
+        if let Some(bounds) = self.bounds(true).or(empty) {
             self.drag = Some(Drag {
                 start,
                 mode,
                 fillet: None,
                 previous_points: self.points.clone(),
+                previous_grips: self.grips.clone(),
                 toggle_on_click: None,
+                retract: None,
                 magnets: Default::default(),
                 before,
+                origin: None,
                 bounds,
             })
         }
     }
     pub fn begin_scrub(&mut self, f: Field, v: f64) {
+        if f == Field::Points {
+            self.begin_points()
+        }
         self.begin(Point::ZERO, Gesture::Scrub(f, v), self.state.clone())
     }
     pub fn in_combination(&self, id: Id) -> bool {
@@ -951,17 +1103,56 @@ impl Editor {
             }
             let i = self.item(id);
             let path = &self.eval(id).path;
-            let tolerance = 4. / z
-                + if i.stroke.is_some() {
-                    i.width * 0.5
-                } else {
-                    0.
-                };
+            let tolerance = 4. / z + i.line_reach(path);
             (i.fill.is_some() && path.winding(p).abs() % 2 == 1)
                 || path
                     .segments()
                     .any(|s| s.nearest(p, 0.01).distance_sq <= tolerance * tolerance)
         })
+    }
+    /// Like a press, but the blank area of a frame takes the frame. Follow with
+    /// drag_copy to move copies.
+    pub fn press_copy(&mut self, p: Point, z: f64) {
+        self.cancel();
+        if self.handle_at(p, z).is_none()
+            && self.selected_source_at(p, z).is_none()
+            && let Some(id) = self.hit(p, z)
+            && self.item(id).kind.frame()
+            && !self.selected().contains(&id)
+        {
+            self.select(Some(id), false)
+        }
+        self.press(p, z, false)
+    }
+    /// Continue moving the selection as copies and leave the originals in place.
+    /// True while the pointer has not moved far enough to be a drag.
+    pub fn drag_copy(&mut self, p: Point, z: f64) -> bool {
+        let Some(d) = &self.drag else { return false };
+        if !matches!(d.mode, Gesture::Move) || d.origin.is_some() {
+            return false;
+        }
+        if p.distance(d.start) * z < 3. {
+            return true;
+        }
+        let mut d = self.drag.take().unwrap();
+        // The press itself may have chosen what to copy.
+        let chosen = std::mem::take(&mut self.state.selection);
+        self.state = d.before.clone();
+        self.state.selection = chosen;
+        self.rebuild();
+        if self.place_copy(self.copied(), Vec2::ZERO) {
+            d.origin = Some(std::mem::replace(&mut d.before, self.state.clone()));
+        }
+        self.drag = Some(d);
+        let magnets = snap::Magnets::collect(self, z, false);
+        if let Some(d) = &mut self.drag {
+            d.magnets = magnets
+        }
+        false
+    }
+    /// Whether the current drag moves copies.
+    pub fn copying(&self) -> bool {
+        self.drag.as_ref().is_some_and(|d| d.origin.is_some())
     }
     pub fn press(&mut self, p: Point, z: f64, shift: bool) {
         self.cancel();
@@ -985,7 +1176,26 @@ impl Editor {
         } else {
             self.selected_source_at(p, z).or_else(|| self.hit(p, z))
         };
-        if shift || hit.is_none_or(|id| !self.selected().contains(&id)) {
+        // The blank area of a frame starts a marquee, unless the frame is selected.
+        let blank = hit.is_none_or(|id| {
+            self.item(id).kind.frame() && (shift || !self.selected().contains(&id))
+        });
+        if blank {
+            if !shift {
+                self.select(None, false)
+            }
+            self.radial_corner = None;
+            let marquee = Marquee {
+                rect: None,
+                baseline: self.state.selection.clone(),
+                frame: hit,
+                extend: shift,
+                clear: 3. / z,
+            };
+            self.begin(p, Gesture::Marquee(marquee), before);
+            return;
+        }
+        if shift || hit.is_some_and(|id| !self.selected().contains(&id)) {
             self.select(hit, shift)
         }
         if !shift && hit.is_some() {
@@ -995,6 +1205,29 @@ impl Editor {
                 d.magnets = targets
             }
         }
+    }
+    /// Visible artwork, except frames, whose paint or outline meets a rectangle.
+    fn touched(&self, r: Rect) -> Vec<Id> {
+        self.visible(r)
+            .into_iter()
+            .filter(|&id| {
+                let item = self.item(id);
+                let mut area = r;
+                if let Some(clip) = self.clip(id) {
+                    area = r.intersect(clip);
+                    if r.x0.max(clip.x0) > r.x1.min(clip.x1)
+                        || r.y0.max(clip.y0) > r.y1.min(clip.y1)
+                    {
+                        return false;
+                    }
+                }
+                let e = self.eval(id);
+                let pad = item.line_reach(&e.path);
+                !item.kind.frame()
+                    && (meets(&e.path, area.inflate(pad, pad), item.fill.is_some())
+                        || e.stroke_area.as_ref().is_some_and(|a| meets(a, area, true)))
+            })
+            .collect()
     }
     pub fn create(&mut self, p: Point, kind: Kind, color: u32) {
         self.create_at(p, kind, color, 1.);
@@ -1017,10 +1250,24 @@ impl Editor {
         let id = self.state.doc.push(item);
         self.state.selection = vec![id];
         self.rebuild();
-        self.begin(p, Gesture::Create(id), before);
+        self.begin(p, Gesture::Create(id, false), before);
         let targets = snap::Magnets::collect(self, zoom, false);
         if let Some(d) = &mut self.drag {
             d.magnets = targets
+        }
+    }
+    pub fn creating(&self) -> bool {
+        matches!(&self.drag, Some(d) if matches!(d.mode, Gesture::Create(..)))
+    }
+    /// Grow a new shape around the start instead of away from it. Takes effect
+    /// with the next movement.
+    pub fn create_from_center(&mut self, on: bool) {
+        if let Some(Drag {
+            mode: Gesture::Create(_, center),
+            ..
+        }) = &mut self.drag
+        {
+            *center = on
         }
     }
     pub fn drag_to(&mut self, p: Point, shift: bool, grid: f64) {
@@ -1038,11 +1285,24 @@ impl Editor {
         if delta.hypot() > 1e-8 {
             d.toggle_on_click = None
         }
-        if let Gesture::BoxSelect(ref mut marquee, ref baseline) = d.mode {
+        if let Gesture::Tangent(t, _) = &d.mode
+            && !t.still(delta)
+        {
+            d.retract = None
+        }
+        if let Gesture::Modal(modal) = &mut d.mode {
+            modal.follow(p, shift);
+            self.drag_modal(&mut d);
+            self.drag = Some(d);
+            return;
+        }
+        if let Gesture::BoxSelect(ref mut marquee, ref baseline, ref grips) = d.mode {
             *marquee = Rect::from_points(d.start, p);
             self.points = baseline.clone();
+            self.grips = grips.clone();
             if let Some(id) = self.curve_id() {
-                for h in curve_handles(&self.eval(id).path) {
+                let handles = curve_handles(&self.eval(id).path);
+                for h in handles.iter().filter(|_| grips.is_empty()) {
                     if let CurveTarget::Anchor(k) = h.target
                         && marquee.contains(h.at)
                     {
@@ -1051,7 +1311,62 @@ impl Editor {
                 }
                 self.points.sort_unstable();
                 self.points.dedup();
+                // Anchors carry their handles, so handles count only without them.
+                if self.points.is_empty() {
+                    for h in handles.iter().filter(|h| h.origin.is_some()) {
+                        if marquee.contains(h.at) && !self.grips.contains(&h.target) {
+                            self.grips.push(h.target)
+                        }
+                    }
+                }
             }
+            self.drag = Some(d);
+            return;
+        }
+        if let Gesture::Marquee(m) = &mut d.mode {
+            if m.rect.is_some() || delta.hypot() >= m.clear {
+                let rect = Rect::from_points(d.start, p);
+                m.rect = Some(rect);
+                self.state.selection = m.baseline.clone();
+                // A frame is only ever selected alone.
+                if m.baseline.iter().any(|&id| self.item(id).kind.frame()) {
+                    self.state.selection.clear()
+                }
+                let touched = self.touched(rect);
+                let groups: HashSet<_> = touched
+                    .iter()
+                    .filter_map(|&id| self.item(id).group)
+                    .collect();
+                let hits: HashSet<_> = touched.into_iter().collect();
+                let added: Vec<_> = self
+                    .doc()
+                    .items()
+                    .filter(|i| {
+                        !self.selected().contains(&i.id)
+                            && (hits.contains(&i.id)
+                                || i.group.is_some_and(|g| groups.contains(&g))
+                                    && !self.hidden(i.id))
+                    })
+                    .map(|i| i.id)
+                    .collect();
+                self.state.selection.extend(added);
+            }
+            self.drag = Some(d);
+            return;
+        }
+        if let Gesture::Scrub(Field::Points, v) = d.mode {
+            self.drag_points(&d.before, v, p.x - d.start.x);
+            self.drag = Some(d);
+            return;
+        }
+        if let Gesture::Scrub(f @ (Field::HandleAngle | Field::HandleLength), _) = d.mode {
+            let delta = p.x - d.start.x;
+            self.change_handles(&d.before, f, |old| old + delta);
+            self.drag = Some(d);
+            return;
+        }
+        if matches!(d.mode, Gesture::Build(_) | Gesture::Pivot(_)) {
+            self.drag_shape(&mut d, p, shift);
             self.drag = Some(d);
             return;
         }
@@ -1101,7 +1416,7 @@ impl Editor {
             next = Rect::from_points(a, a + size);
         }
         for id in self.state.selection.clone() {
-            let source = if matches!(d.mode, Gesture::Create(_)) {
+            let source = if matches!(d.mode, Gesture::Create(..)) {
                 self.doc()
             } else {
                 &d.before.doc
@@ -1110,7 +1425,11 @@ impl Editor {
             let offset = self.index.offset(self.doc(), i.parent);
             let old = i.rect + offset;
             match d.mode {
-                Gesture::BoxSelect(..) => unreachable!(),
+                Gesture::BoxSelect(..)
+                | Gesture::Modal(_)
+                | Gesture::Marquee(_)
+                | Gesture::Build(_)
+                | Gesture::Pivot(_) => unreachable!(),
                 Gesture::Tangent(ref t, ref path) => {
                     if let Some(new) = t.apply(path, delta, shift) {
                         let mut locks = i.g2_locks.clone();
@@ -1169,7 +1488,7 @@ impl Editor {
                     }
                 }
                 Gesture::Move => i.rect = i.rect + delta,
-                Gesture::Create(_) => {
+                Gesture::Create(_, center) => {
                     let mut v = d.magnets.adjust(
                         &[d.start],
                         delta,
@@ -1181,7 +1500,8 @@ impl Editor {
                         let s = v.x.abs().max(v.y.abs());
                         v = Vec2::new(s * v.x.signum(), s * v.y.signum())
                     }
-                    i.rect = Rect::from_points(d.start, d.start + v) - offset;
+                    let from = if center { d.start - v } else { d.start };
+                    i.rect = Rect::from_points(from, d.start + v) - offset;
                 }
                 Gesture::Handle(h, zoom) => match h {
                     Handle::Corner(_) => {
@@ -1253,7 +1573,9 @@ impl Editor {
                 if i.kind.frame()
                     && !matches!(
                         d.mode,
-                        Gesture::Move | Gesture::Create(_) | Gesture::Scrub(Field::X | Field::Y, _)
+                        Gesture::Move
+                            | Gesture::Create(..)
+                            | Gesture::Scrub(Field::X | Field::Y, _)
                     )
                 {
                     for child in self.index.children(id).to_vec() {
@@ -1279,21 +1601,66 @@ impl Editor {
         self.drag = Some(d);
     }
     pub fn cancel(&mut self) {
+        self.detail = None;
         if let Some(d) = self.drag.take() {
-            self.state = d.before;
+            self.state = d.origin.unwrap_or(d.before);
             self.points = d.previous_points;
+            self.grips = d.previous_grips;
             self.rebuild()
         }
     }
     pub fn finish(&mut self) {
-        let Some(d) = self.drag.take() else { return };
-        if matches!(d.mode, Gesture::Scrub(..)) && self.state.doc != d.before.doc {
+        let Some(mut d) = self.drag.take() else {
+            return;
+        };
+        let origin = d.origin.take();
+        if let Some(origin) = &origin
+            && self.state.doc == d.before.doc
+        {
+            // The copies came back to the start, exactly on top of the originals.
+            self.state = origin.clone();
+            self.rebuild();
+            return;
+        }
+        if matches!(d.mode, Gesture::Scrub(Field::Points, _)) {
+            self.finish_points(&d.before)
+        }
+        if let Gesture::Marquee(m) = d.mode {
+            if m.rect.is_none() && m.frame.is_some() {
+                self.select(m.frame, m.extend)
+            }
+            return;
+        }
+        if let Gesture::Build(stroke) = d.mode {
+            self.apply_stroke(stroke);
+            return;
+        }
+        if matches!(d.mode, Gesture::Scrub(f, _) if !matches!(f, Field::HandleAngle | Field::HandleLength))
+            && self.state.doc != d.before.doc
+        {
             self.clear_anchors()
         }
         if let Some(k) = d.toggle_on_click {
             self.points.retain(|&v| v != k)
         }
-        if let Gesture::Create(id) = d.mode {
+        if let Some(anchors) = d.retract.take()
+            && self.state.doc == d.before.doc
+            && let Gesture::Tangent(_, path) = &d.mode
+            && let Some(id) = self.curve_id()
+        {
+            let new = curve::retract_handles(path, &anchors);
+            if new != *path {
+                // A corner has no tangent that a lock could keep.
+                let mut locks = self.item(id).g2_locks.clone();
+                locks.retain(|k| !anchors.contains(k));
+                self.replace_with_locks(id, &new, locks);
+                if self.in_combination(id) {
+                    self.index.refresh_effects(&self.state.doc)
+                }
+            }
+            self.points = anchors
+        }
+        if let Gesture::Create(id, _) = d.mode {
             let r = self.eval(id).rect;
             if r.width() < 1.01 || r.height() < 1.01 {
                 self.state = d.before;
@@ -1331,7 +1698,7 @@ impl Editor {
                 self.rebuild()
             }
         }
-        self.commit(d.before);
+        self.commit(origin.unwrap_or(d.before));
     }
     fn expanded(&self) -> HashSet<Id> {
         let mut ids = HashSet::new();
@@ -1445,12 +1812,19 @@ impl Editor {
     pub fn insert(&mut self, items: Vec<Item>, delta: Vec2) {
         self.insert_copy((items, vec![]), delta)
     }
-    fn insert_copy(&mut self, (items, effects): (Vec<Item>, Vec<Combination>), delta: Vec2) {
+    fn insert_copy(&mut self, copied: (Vec<Item>, Vec<Combination>), delta: Vec2) {
+        let before = self.state.clone();
+        if self.place_copy(copied, delta) {
+            self.commit(before);
+            self.rebuild()
+        }
+    }
+    /// Add and select copies without touching the history.
+    fn place_copy(&mut self, (items, effects): (Vec<Item>, Vec<Combination>), delta: Vec2) -> bool {
         if items.is_empty() || items.iter().any(|i| !i.valid()) {
-            return;
+            return false;
         }
         self.clear_anchors();
-        let before = self.state.clone();
         let mut ids = HashMap::new();
         for i in &items {
             ids.insert(i.id, self.state.doc.alloc());
@@ -1494,12 +1868,22 @@ impl Editor {
                 self.state.doc.combinations.push(fx)
             }
         }
-        self.commit(before);
-        self.rebuild()
+        self.rebuild();
+        true
     }
     pub fn command(&mut self, cmd: Command) {
         self.cancel();
+        if let Command::Set(f @ (Field::HandleAngle | Field::HandleLength), v) = cmd {
+            self.set_handles(f, v);
+            return;
+        }
         self.clear_anchors();
+        if let Command::Set(Field::Points, v) = cmd {
+            if v.is_finite() {
+                self.set_points(v)
+            }
+            return;
+        }
         let Some(id) = self.primary() else { return };
         let before = self.state.clone();
         use Command::*;
@@ -1578,6 +1962,7 @@ impl Editor {
                     match cmd {
                         LineCap(cap) => i.appearance.cap = cap,
                         LineJoin(join) => i.appearance.join = join,
+                        LineAlign(align) => i.appearance.align = align,
                         Fill(v) => i.fill = v,
                         Stroke(v) => i.stroke = v,
                         Set(f, v) if v.is_finite() => i.change(f, v),

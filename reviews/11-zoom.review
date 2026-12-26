@@ -1,0 +1,13 @@
+title Smooth zoom
+open star.ksg
+try Turn the wheel over a shape. The view glides, and the spot under the pointer stays.
+try Press 1, 2, 0, + and -. These glide as well.
+demo
+move 20 250
+wheel 3
+shot 1-closer
+wheel -6
+shot 2-farther
+key 1
+shot 3-all
+expect unchanged

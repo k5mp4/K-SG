@@ -26,6 +26,15 @@ A で直接選択し、Shift＋クリックや範囲選択で複数の点をま�
 
 図形を複数選択すると右の Pathfinder で塗りと線を独立して演算できます。元の図形は左の Layers に残ります。演算を取り外すには Release を押します。再編集には .ksg を保存してください。
 
+## 先端・交点の編集
+
+- **先端にアンカーを追加**　A で図形を選び、カーブにポインターを重ねて E を押します。輪郭を変えずに、曲がりが最もきつい位置へ点を追加します。
+- **シェイプ形成（Shift+M）**　線が交わる位置で図形を分けます。クリックで切り離し、ドラッグで合体、Alt で消去、Enter ですべて分割します。
+- **頂点数の調整**　右パネルの Points で、Count をドラッグして頂点を増減します。Simplify は見た目を保ったまま減らします。
+- **交点を中心に回転（Shift+R）**　図形同士が接する点を中心に、最後に選択した図形をドラッグして回します。
+
+詳しくは[操作ガイド](docs/INTERACTION.md#先端にアンカーを追加)を参照してください。
+
 ## 角ごとの調整
 
 矩形は四隅の丸い点を個別にドラッグできます。Shift を押すと四隅がそろいます。星や花では右の Edit corners を押して、山や谷を左右にドラッグします。ペンで描いた直線同士の角は A で選択して Round corner を調整します。
@@ -47,6 +56,8 @@ cargo clippy --workspace --all-targets
 cargo test --workspace
 cargo run --release -p k-sg-core --example measure
 ```
+
+操作レビューの場面は `cargo run --locked -p k-sg -- --review` で開けます。[操作レビュー](docs/REVIEW.md) を参照してください。
 
 初回は GPUI と Windows 関連の依存関係のビルドに時間がかかります。ビルド済みの開発版は target/debug/k-sg.exe です。描画環境を必要としないテストは cargo test -p k-sg-core で実行できます。
 

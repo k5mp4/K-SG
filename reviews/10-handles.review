@@ -1,0 +1,29 @@
+title Match the angle of handles
+open arch.svg
+try Click a round handle to make it the base. It turns amber.
+try Point at another handle and press I for parallel or T for a right angle.
+try Or Shift-click other handles, then use the buttons on the right.
+try Press Ctrl+Z to go back.
+click 300 120
+key a
+demo
+click 100 200
+move 500 200
+shot 1-base
+key i
+shot 2-parallel
+key t
+shot 3-right-angle
+key ctrl-z
+key ctrl-z
+expect unchanged
+click 100 200
+hold shift
+click 200 120
+hold none
+move 60 60
+shot 4-paired
+key i
+shot 5-smooth-point
+key ctrl-z
+expect unchanged

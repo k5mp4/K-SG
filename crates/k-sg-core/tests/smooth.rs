@@ -100,13 +100,13 @@ fn local_lock_survives_drag_nudge_save_and_release() {
     assert_eq!(*ed.doc(), before);
     ed.redo();
     select(&mut ed, a);
-    assert!(ed.nudge_points(Vec2::new(3., 10.)));
+    assert!(ed.nudge_points(Vec2::new(3., 10.), false));
     assert_eq!(ed.selected_junctions()[0].continuity, Continuity::Smooth);
     let locked_path = ed.eval(id).path.clone();
     ed.toggle_g2().unwrap();
     assert!(!ed.selection_locked());
     assert_eq!(locked_path, ed.eval(id).path);
-    ed.nudge_points(Vec2::new(6., 12.));
+    ed.nudge_points(Vec2::new(6., 12.), false);
     assert_eq!(ed.selected_junctions()[0].continuity, Continuity::Tangent);
 }
 #[test]
@@ -119,7 +119,7 @@ fn closure_and_multiple_locks() {
     assert_eq!(ed.item(id).g2_locks.len(), 4);
     ed.clear_anchors();
     select(&mut ed, p(0., 40.));
-    ed.nudge_points(Vec2::new(9., -7.));
+    ed.nudge_points(Vec2::new(9., -7.), false);
     let js = junctions(&ed.eval(id).path);
     assert!(
         js.iter().all(|j| j.continuity == Continuity::Smooth),

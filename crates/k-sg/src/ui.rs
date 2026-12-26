@@ -195,6 +195,12 @@ impl Studio {
         let editing = self.number.as_ref().filter(|n| n.field == f);
         let v = if let Some(n) = editing {
             format!("{}│{}", n.text, if n.percent { "%" } else { "" })
+        } else if matches!(f, Field::HandleAngle | Field::HandleLength) {
+            // Up to two decimals, so that a typed value stays recognizable.
+            let text = format!("{value:.2}");
+            let text = text.trim_end_matches('0').trim_end_matches('.');
+            let text = if text == "-0" { "0" } else { text };
+            format!("{text}{}", if f == Field::HandleAngle { "°" } else { "" })
         } else if scale < 0.1 {
             format!("{:.0}%", value * 100.)
         } else if value.fract().abs() < 0.01 {
@@ -390,6 +396,36 @@ impl Studio {
         if !is_fill {
             section =
                 section.child(row().child(self.field(cx, "Width", Field::Width, item.width, 0.2)));
+            let closed = all_closed(&self.editor.eval(item.id).path);
+            let mut sides = row()
+                .gap(px(3.))
+                .child(div().w(px(36.)).text_color(rgb(t.muted)).child("Align"));
+            for align in [Align::Inside, Align::Center, Align::Outside] {
+                let selected = item.appearance.align == align;
+                sides = sides.child(
+                    self.button(
+                        cx,
+                        format!("align-{align:?}"),
+                        Action::Edit(Command::LineAlign(align)),
+                    )
+                    .flex_1()
+                    .px_0()
+                    .h(px(26.))
+                    .text_size(px(11.5))
+                    .bg(rgb(if selected { t.selected } else { t.field }))
+                    .text_color(rgb(if selected { t.accent } else { t.ink }))
+                    .child(format!("{align:?}")),
+                );
+            }
+            section = section.child(sides);
+            if !closed && item.appearance.align != Align::Center {
+                section = section.child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(rgb(t.muted))
+                        .child("Open paths always use the center."),
+                );
+            }
             let mut caps = row()
                 .gap(px(3.))
                 .child(div().w(px(36.)).text_color(rgb(t.muted)).child("Cap"));
@@ -431,8 +467,46 @@ impl Studio {
                 );
             }
             section = section.child(caps).child(joins);
+            if item.stroke.is_some() && !item.kind.frame() {
+                section = section.child(
+                    self.text_button(cx, "Outline line    Ctrl Shift O", Action::Outline)
+                        .bg(rgb(t.field)),
+                );
+            }
         }
         section
+    }
+    fn handle_controls(&self, cx: &mut Context<Self>) -> Div {
+        let t = self.theme();
+        let pair = self.handle_pair(self.curve_hover);
+        let ready = pair.as_ref().is_some_and(|p| !p.1.is_empty());
+        let values = self.editor.handle_value().map(|(angle, length)| {
+            row()
+                .child(self.field(cx, "Angle", Field::HandleAngle, angle, 1.))
+                .child(self.field(cx, "Length", Field::HandleLength, length, 1.))
+        });
+        let mut button = |name, relation| {
+            self.text_button(cx, name, Action::Align(relation, None))
+                .flex_1()
+                .text_size(px(12.))
+                .bg(rgb(t.field))
+                .when(!ready, |b| b.text_color(rgb(t.muted)))
+        };
+        col()
+            .gap(px(6.))
+            .children(values)
+            .child(
+                row()
+                    .child(button("Parallel  I", Relation::Parallel))
+                    .child(button("90°  T", Relation::Perpendicular)),
+            )
+            .child(div().text_size(px(11.5)).text_color(rgb(t.muted)).child(
+                match pair {
+                    None => "Click a handle, Shift-click more, or drag a box around them. S stretches, G moves, and R rotates them.",
+                    Some((_, others)) if others.is_empty() => "S stretches, G moves, and R rotates this handle. Double-click Angle or Length to type a value. Point at another handle and press I or T to match its angle.",
+                    Some(_) => "S stretches, G moves, and R rotates these handles. Angle and Length show the amber one, and a typed value applies to all. I or T turns the pink ones to match the amber one.",
+                },
+            ))
     }
     fn continuity_controls(&self, cx: &mut Context<Self>) -> Div {
         let t = self.theme();
@@ -558,6 +632,51 @@ impl Studio {
                     }),
             );
         }
+        if self.tool == Tool::Build {
+            let areas = self.editor.regions().len();
+            panel = panel.child(
+                self.section("Shape builder")
+                    .child(if areas == 0 {
+                        "Select overlapping or self-crossing shapes".to_string()
+                    } else {
+                        format!("{areas} area{}", if areas == 1 { "" } else { "s" })
+                    })
+                    .child(
+                        self.text_button(cx, "Divide all   ·   Enter", Action::Divide)
+                            .bg(rgb(t.field)),
+                    )
+                    .child(div().text_size(px(11.5)).text_color(rgb(t.muted)).child(
+                        "Click an area to split it off. Drag across areas to merge them. Hold Alt to erase. Shift-click adds a shape to the selection.",
+                    )),
+            );
+        }
+        if self.tool == Tool::Pivot {
+            let n = self.editor.pivots().len();
+            let turning = self.editor.turning();
+            let several = !turning.is_empty();
+            let name = match turning[..] {
+                [] => None,
+                [id] => Some(self.editor.item(id).name.clone()),
+                _ => Some(format!("Group of {}", turning.len())),
+            };
+            panel = panel.child(
+                self.section("Pivot rotate")
+                    .children(name.map(|name| format!("Turning: {name}")))
+                    .child(match n {
+                        0 if several => "The turning shape touches no other selected shape".to_string(),
+                        0 => "Select two shapes that touch".into(),
+                        1 => "1 crossing".into(),
+                        _ => format!("{n} crossings"),
+                    })
+                    .child(div().text_size(px(11.5)).text_color(rgb(t.muted)).child(
+                        if several {
+                            "The shape selected last turns around the ringed point. Drag anywhere. Click another point to move the center, or another selected shape to turn that one."
+                        } else {
+                            "Shift-click another shape to turn it around a shared point. On a shape that crosses itself, drag one side."
+                        },
+                    )),
+            );
+        }
         if self.tool == Tool::Direct {
             let parametric = self
                 .editor
@@ -571,6 +690,7 @@ impl Studio {
                             .child(format!(
                                 "{} selected",
                                 self.editor.anchors().len()
+                                    + self.editor.selected_handles().len()
                                     + usize::from(self.editor.join_target().is_some())
                             ))
                             .child(
@@ -594,9 +714,14 @@ impl Studio {
                             t.field
                         })),
                     )
+                    .child(
+                        self.text_button(cx, "Add tip points     E", Action::Tips(None))
+                            .bg(rgb(t.field)),
+                    )
                     .child(self.continuity_controls(cx))
+                    .child(self.handle_controls(cx))
                     .child(div().text_size(px(11.5)).text_color(rgb(t.muted)).child(
-                        "Alt-drag a point to pull handles or a handle to bend one side. Drag the gold ring to round a corner.",
+                        "Alt-drag a point to pull handles, or Alt-click it to remove them. Alt-drag a handle to bend one side. Drag the gold ring to round a corner.",
                     ))
                     .when_some(
                         self.target.and_then(|target| {
@@ -652,6 +777,8 @@ impl Studio {
                             ("Select", "V"),
                             ("Direct selection", "A"),
                             ("Pen", "P"),
+                            ("Shape builder", "Shift M"),
+                            ("Pivot rotate", "Shift R"),
                             ("Frame", "F"),
                             ("Rectangle", "R"),
                             ("Ellipse", "O"),
@@ -709,6 +836,32 @@ impl Studio {
                     )
                 }),
         );
+        if let Some(points) = self.editor.point_count() {
+            panel = panel.child(
+                self.section("Points")
+                    .child(
+                        row()
+                            .child(self.field(
+                                cx,
+                                "Count",
+                                Field::Points,
+                                points as f64,
+                                // Cross the whole range in a few hundred pixels.
+                                (points as f64 / 300.).clamp(0.12, 4.),
+                            ))
+                            .child(
+                                self.text_button(cx, "Simplify", Action::Simplify)
+                                    .bg(rgb(t.field)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(rgb(t.muted))
+                            .child("Drag left for fewer points. Corners and G2 locks stay."),
+                    ),
+            );
+        }
         if count == 2
             && self.tool != Tool::Direct
             && self
@@ -992,6 +1145,14 @@ impl Render for Studio {
             self.fit(false);
             self.initial = false
         }
+        if self.glide.is_some() {
+            self.step_glide();
+            let weak = cx.weak_entity();
+            w.on_next_frame(move |_, cx| {
+                let _ = weak.update(cx, |_, cx| cx.notify());
+            });
+        }
+        self.sync_crossings();
         if let Some(probe) = self.probe.as_mut() {
             if let Some(result) = probe.step(&mut self.camera, &mut self.editor) {
                 if std::env::args().any(|v| v == "--measure-report") {
@@ -1019,7 +1180,7 @@ impl Render for Studio {
         }
         let entity = cx.entity().clone();
         let preview = self.tool == Tool::Select
-            && w.modifiers().alt
+            && self.held(w).alt
             && !self.editor.dragging()
             && self.editor.curve_id().is_some();
         let cursor = if self.pan.is_some() {
@@ -1034,8 +1195,31 @@ impl Render for Studio {
                 }))
         {
             CursorStyle::PointingHand
+        } else if self.tool == Tool::Pivot {
+            if self.editor.pivoting().is_some() {
+                CursorStyle::ClosedHand
+            } else if self.pivot_marker().is_some() {
+                CursorStyle::PointingHand
+            } else if self.center.is_some_and(|at| {
+                !self.editor.turning().is_empty()
+                    || self
+                        .editor
+                        .pivot_at(self.cursor, self.camera.zoom, at)
+                        .is_some()
+            }) {
+                CursorStyle::OpenHand
+            } else {
+                CursorStyle::Arrow
+            }
         } else if self.tool != Tool::Select {
             CursorStyle::Crosshair
+        } else if self.turn_cursor(w).is_some() {
+            // The canvas draws a curved arrow at the pointer.
+            CursorStyle::None
+        } else if self.editor.copying()
+            || (self.held(w).alt && !self.editor.dragging() && self.curve_hover.is_none())
+        {
+            CursorStyle::DragCopy
         } else if self.hot.is_some() {
             CursorStyle::PointingHand
         } else {
@@ -1060,7 +1244,11 @@ impl Render for Studio {
                         up(e, w, cx)
                     }
                 });
-                entity.update(cx, |s, cx| s.draw(w, cx, b))
+                entity.update(cx, |s, cx| {
+                    s.draw(w, cx, b);
+                    s.draw_turn_cursor(w);
+                    s.draw_script_pointer(w)
+                })
             },
         )
         .size_full();
@@ -1071,6 +1259,7 @@ impl Render for Studio {
             .cursor(cursor)
             .on_mouse_down(MouseButton::Left, cx.listener(Self::down))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::cancel_transform))
             .on_scroll_wheel(cx.listener(Self::wheel))
             .child(surface);
         let tabs = row()
@@ -1094,6 +1283,7 @@ impl Render for Studio {
             .border_l_1()
             .border_color(rgb(t.edge))
             .child(tabs)
+            .children(self.review_card(cx))
             .child(self.panel(cx));
         let hint = if !self.note.is_empty() {
             self.note.as_str()
@@ -1122,21 +1312,67 @@ impl Render for Studio {
                 }
             }
         } else if preview {
-            "Drag a point to pull handles   ·   Drag a handle to bend one side"
+            "Drag the shape to duplicate   ·   Drag a point or handle to bend"
         } else if self.tool == Tool::Direct && (self.editor.rounding() || self.over_round()) {
             "Drag the gold ring away from the corner to increase radius   ·   Esc to cancel"
+        } else if let Some(t) = self.editor.transforming() {
+            match t.kind {
+                Transform::Grab => {
+                    "X or Y keeps one axis   ·   Click or Enter to apply   ·   Esc or right-click to cancel"
+                }
+                Transform::Rotate => {
+                    "Shift for 15° steps   ·   Click or Enter to apply   ·   Esc or right-click to cancel"
+                }
+                Transform::Stretch => {
+                    "Move away from the point to lengthen   ·   Click or Enter to apply   ·   Esc or right-click to cancel"
+                }
+            }
         } else if self.editor.marquee().is_some() {
-            "Release to select anchors   ·   Esc to cancel"
+            if self.tool == Tool::Direct {
+                "Release to select points or handles   ·   Esc to cancel"
+            } else {
+                "Release to select   ·   Esc to cancel"
+            }
+        } else if self.editor.copying() {
+            "Release to place the copy   ·   Shift locks an axis   ·   Esc to cancel"
         } else if self.editor.dragging() && self.tool == Tool::Direct {
             "Shift locks an axis   ·   Ctrl bypasses snapping   ·   Esc to cancel"
+        } else if let Some((_, erase)) = self.editor.building() {
+            if erase {
+                "Drag across areas to erase them   ·   Esc to cancel"
+            } else {
+                "Drag across areas to merge them   ·   Esc to cancel"
+            }
+        } else if self.editor.pivoting().is_some() {
+            "Shift for 15° steps   ·   Esc to cancel"
+        } else if self.editor.creating() {
+            "Alt draws from the center   ·   Shift for equal sides   ·   Esc to cancel"
         } else if self.editor.dragging() {
             "Release to apply   ·   Esc to cancel"
+        } else if self.tool == Tool::Build {
+            "Click to split   ·   Drag to merge   ·   Alt to erase   ·   Enter divides all"
+        } else if self.tool == Tool::Pivot {
+            if self.center.is_none() {
+                "Select shapes that touch   ·   Shift + click to add"
+            } else if self.editor.turning().is_empty() {
+                "Drag one side to turn it   ·   Shift for 15° steps"
+            } else {
+                "Drag to turn   ·   Click a point to move the center   ·   Shift for 15° steps"
+            }
         } else if self.tool == Tool::Pen {
             "Click or drag   ·   Enter to finish   ·   Esc to cancel"
+        } else if self.tool == Tool::Direct && !self.editor.selected_handles().is_empty() {
+            if self.editor.selected_handles().len() > 1 {
+                "S to stretch   ·   G to move   ·   R to rotate   ·   I for parallel   ·   T for 90°"
+            } else {
+                "S to stretch   ·   G to move   ·   R to rotate   ·   Shift + click to add handles"
+            }
         } else if self.tool == Tool::Direct {
-            "Alt-drag a point to pull handles   ·   Alt-drag a handle to bend one side"
+            "A selects all   ·   Alt-drag a point pulls handles, Alt-click removes them   ·   E adds a tip point"
         } else if self.tool.shape().is_some() {
-            "Drag to draw   ·   Shift for equal sides   ·   Esc to cancel"
+            "Drag to draw   ·   Alt from the center   ·   Shift for equal sides   ·   Esc to cancel"
+        } else if self.turn_cursor(w).is_some() {
+            "Drag to rotate   ·   Shift for 15° steps"
         } else if let Some(h) = self.hot {
             match h {
                 Handle::Inner => "Drag to change inner radius",
@@ -1157,7 +1393,7 @@ impl Render for Studio {
                 "Drag the gold point to reshape   ·   Double-click a value to type"
             }
         } else {
-            "Space + drag to pan   ·   Wheel to zoom   ·   Shift + click to add"
+            "Drag to select   ·   Alt + drag to duplicate   ·   Arrows to move   ·   Space + drag to pan"
         };
         let footer = row()
             .h(px(BOTTOM as f32))
@@ -1208,12 +1444,7 @@ impl Render for Studio {
             .bg(rgb(t.panel))
             .text_color(rgb(t.ink))
             .track_focus(&self.focus)
-            .on_modifiers_changed(cx.listener(|s, _, _, cx| {
-                if s.tool == Tool::Select && !s.editor.dragging() {
-                    s.curve_hover = None;
-                    cx.notify()
-                }
-            }))
+            .on_modifiers_changed(cx.listener(Self::modifiers))
             .on_key_down(cx.listener(Self::key))
             .on_key_up(cx.listener(|s, e: &KeyUpEvent, _, cx| {
                 if e.keystroke.key == "space" {

@@ -66,8 +66,8 @@ impl Editor {
                 .items()
                 .filter(|i| self.selected().contains(&i.id) && !self.hidden(i.id))
             {
-                let pad = if i.stroke.is_some() { i.width / 2. } else { 0. };
                 let e = self.eval(i.id);
+                let pad = i.line_reach(&e.path);
                 let rect = if e.fill_area.is_some() || e.stroke_area.is_some() {
                     e.extent()
                 } else {
@@ -100,7 +100,13 @@ impl Editor {
                     && fx.sources.contains(&id)
                     && !self.hidden(fx.sources[0])
             });
-            let raw_stroke = if stroke_fx { None } else { i.stroke };
+            // SVG lines are always centered, so write the others as areas.
+            let one_sided = !stroke_fx && i.line_side(&e.path) != Align::Center;
+            let raw_stroke = if stroke_fx || one_sided {
+                None
+            } else {
+                i.stroke
+            };
             let fill = e
                 .fill_area
                 .as_ref()
@@ -120,6 +126,9 @@ impl Editor {
             }
             if stroke_fx && let Some(area) = &e.stroke_area {
                 emit(area, i.stroke, a.stroke_alpha, None);
+            }
+            if one_sided && i.stroke.is_some() {
+                emit(&stroke_shape(i, &e.path), i.stroke, a.stroke_alpha, None);
             }
         }
         out.push_str("\n</svg>\n");

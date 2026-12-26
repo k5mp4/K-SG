@@ -157,6 +157,246 @@ pub struct CurveHandle {
     pub origin: Option<Point>,
 }
 
+/// How a handle is turned to match another one.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Relation {
+    Parallel,
+    Perpendicular,
+}
+fn arm(path: &BezPath, target: CurveTarget) -> Option<(Point, Vec2)> {
+    let h = curve_handles(path)
+        .into_iter()
+        .find(|h| h.target == target)?;
+    let origin = h.origin?;
+    Some((origin, h.at - origin))
+}
+/// Angle between the lines of two handles, from 0 to 90 degrees.
+pub fn handle_angle(path: &BezPath, a: CurveTarget, b: CurveTarget) -> Option<f64> {
+    let (u, v) = (arm(path, a)?.1, arm(path, b)?.1);
+    Some(u.cross(v).abs().atan2(u.dot(v).abs()).to_degrees())
+}
+/// Whether the other handle of the same anchor points exactly the other way.
+fn straight(path: &BezPath, turn: &TangentDrag, target: CurveTarget) -> bool {
+    let other = turn.opposite().and_then(|o| arm(path, o));
+    let (Some((p, v)), Some((q, w))) = (arm(path, target), other) else {
+        return false;
+    };
+    p.distance(q) < 1e-6 && w.cross(v).atan2(-w.dot(v)).abs() < 2e-3
+}
+/// Direction in degrees and length of a handle. 0 points right, and positive
+/// angles turn clockwise on the screen, up to 180.
+pub fn handle_value(path: &BezPath, target: CurveTarget) -> Option<(f64, f64)> {
+    let (_, v) = arm(path, target)?;
+    // Hide rounding noise, so that a typed value comes back unchanged.
+    let tidy = |x: f64| (x * 1e6).round() / 1e6 + 0.;
+    let angle = tidy(v.atan2().to_degrees());
+    Some((if angle <= -180. { 180. } else { angle }, tidy(v.hypot())))
+}
+/// The point that a handle belongs to.
+pub(crate) fn handle_origin(path: &BezPath, target: CurveTarget) -> Option<Point> {
+    arm(path, target).map(|a| a.0)
+}
+/// The index of the anchor that a handle belongs to.
+pub(crate) fn handle_anchor(path: &BezPath, target: CurveTarget) -> Option<usize> {
+    arm(path, target)?;
+    TangentDrag::begin(path, target, false, 1.).map(|t| t.anchor)
+}
+/// All handles of the given anchors.
+pub(crate) fn handles_of(path: &BezPath, anchors: &[usize]) -> Vec<CurveTarget> {
+    curve_handles(path)
+        .into_iter()
+        .filter(|h| h.origin.is_some())
+        .map(|h| h.target)
+        .filter(|&t| handle_anchor(path, t).is_some_and(|k| anchors.contains(&k)))
+        .collect()
+}
+/// Move handles by the same distance. A handle straight across an anchor turns
+/// along unless it moves by itself. Then its anchor also leaves the locks.
+pub(crate) fn move_handles(
+    path: &BezPath,
+    targets: &[CurveTarget],
+    delta: Vec2,
+    locks: &mut std::collections::BTreeSet<usize>,
+) -> BezPath {
+    let mut result = path.clone();
+    for &target in targets {
+        let Some(mut turn) = TangentDrag::begin(path, target, false, 1.) else {
+            continue;
+        };
+        let both = turn.opposite().is_some_and(|o| targets.contains(&o));
+        if both {
+            locks.remove(&turn.anchor);
+        }
+        if both || !straight(path, &turn, target) {
+            turn.mode = TangentMode::Independent
+        }
+        if let Some(new) = turn.apply(&result, delta, false) {
+            result = new
+        }
+    }
+    result
+}
+/// Change the length of handles and keep their direction. Both sides of a
+/// locked anchor change together, which keeps the curvature on them equal. The
+/// factor may depend on the length.
+pub(crate) fn stretch_handles(
+    path: &BezPath,
+    targets: &[CurveTarget],
+    factor: impl Fn(f64) -> f64,
+    locks: &std::collections::BTreeSet<usize>,
+) -> BezPath {
+    let mut all = Vec::new();
+    for &target in targets {
+        let Some((_, v)) = arm(path, target) else {
+            continue;
+        };
+        let factor = factor(v.hypot());
+        all.push((target, factor));
+        if let Some(turn) = TangentDrag::begin(path, target, false, 1.)
+            && locks.contains(&turn.anchor)
+            && let Some(other) = turn.opposite()
+            && arm(path, other).is_some()
+            && !targets.contains(&other)
+        {
+            all.push((other, factor))
+        }
+    }
+    let mut result = path.clone();
+    for (target, factor) in all {
+        let Some((_, v)) = arm(path, target) else {
+            continue;
+        };
+        if let Some(turn) = TangentDrag::begin(path, target, true, 1.)
+            && let Some(new) = turn.apply(&result, v * (factor - 1.), false)
+        {
+            result = new
+        }
+    }
+    result
+}
+/// Turn handles around their own anchors. A handle straight across an anchor
+/// turns along with the first of the two, so a smooth anchor stays smooth. The
+/// angle in radians may depend on the direction.
+pub(crate) fn turn_handles(
+    path: &BezPath,
+    targets: &[CurveTarget],
+    angle: impl Fn(Vec2) -> f64,
+) -> BezPath {
+    let mut all: Vec<(CurveTarget, f64)> = Vec::new();
+    for &target in targets {
+        let Some((_, v)) = arm(path, target).filter(|_| all.iter().all(|a| a.0 != target)) else {
+            continue;
+        };
+        let angle = angle(v);
+        all.push((target, angle));
+        if let Some(turn) = TangentDrag::begin(path, target, false, 1.)
+            && let Some(other) = turn.opposite()
+            && all.iter().all(|a| a.0 != other)
+            && straight(path, &turn, target)
+        {
+            all.push((other, angle))
+        }
+    }
+    let mut result = path.clone();
+    for (target, angle) in all {
+        let Some((_, v)) = arm(path, target) else {
+            continue;
+        };
+        let delta = (kurbo::Affine::rotate(angle) * v.to_point()).to_vec2() - v;
+        if let Some(drag) = TangentDrag::begin(&result, target, true, 1.)
+            && let Some(new) = drag.apply(&result, delta, false)
+        {
+            result = new
+        }
+    }
+    result
+}
+/// Pull all handles of these anchors into them. A curve without handles on
+/// both ends becomes a line.
+pub(crate) fn retract_handles(path: &BezPath, anchors: &[usize]) -> BezPath {
+    let mut result = path.clone();
+    for target in handles_of(path, anchors) {
+        let CurveTarget::Control(i, second) = target else {
+            continue;
+        };
+        let Some(start) = path.elements()[i - 1].end_point() else {
+            continue;
+        };
+        let e = &mut result.elements_mut()[i];
+        if let QuadTo(q, end) = *e {
+            *e = CurveTo(start.lerp(q, 2. / 3.), end.lerp(q, 2. / 3.), end)
+        }
+        if let CurveTo(a, b, end) = *e {
+            let (a, b) = if second { (a, end) } else { (start, b) };
+            *e = if a.distance(start) < 1e-8 && b.distance(end) < 1e-8 {
+                LineTo(end)
+            } else {
+                CurveTo(a, b, end)
+            }
+        }
+    }
+    result
+}
+/// Turn anchors around a common center together with their handles.
+pub(crate) fn turn_anchors(
+    path: &BezPath,
+    anchors: &[usize],
+    center: Point,
+    angle: f64,
+) -> BezPath {
+    let turn = kurbo::Affine::rotate_about(angle, center);
+    let handles = handles_of(path, anchors);
+    let mut result = path.clone();
+    // The two handles of a quadratic share a point. Make them independent.
+    for &target in &handles {
+        if let CurveTarget::Control(i, _) = target
+            && let QuadTo(q, end) = path.elements()[i]
+            && let Some(start) = path.elements()[i - 1].end_point()
+        {
+            result.elements_mut()[i] = CurveTo(start.lerp(q, 2. / 3.), end.lerp(q, 2. / 3.), end)
+        }
+    }
+    for &k in anchors {
+        if let Some(p) = path.elements()[k].end_point() {
+            result = crate::path_tools::move_points(&result, &[k], turn * p - p)
+        }
+    }
+    turn_handles(&result, &handles, |_| angle)
+}
+/// Turn a handle to the nearest direction that has the relation to the base.
+/// Its length stays. A handle straight across the same anchor turns along.
+/// Also returns the anchor.
+pub(crate) fn align_handle(
+    path: &BezPath,
+    base: CurveTarget,
+    target: CurveTarget,
+    relation: Relation,
+) -> Option<(BezPath, usize)> {
+    let (_, u) = arm(path, base)?;
+    let (origin, v) = arm(path, target)?;
+    let mut u = u.normalize();
+    if relation == Relation::Perpendicular {
+        u = Vec2::new(-u.y, u.x)
+    }
+    // Between two equally near directions, take the one toward the far end.
+    let mut side = u.dot(v) / v.hypot();
+    if side.abs() < 1e-6
+        && let CurveTarget::Control(i, second) = target
+    {
+        let far = path.elements()[if second { i - 1 } else { i }].end_point()?;
+        side = u.dot(far - origin)
+    }
+    if side < 0. {
+        u = -u
+    }
+    let mut turn = TangentDrag::begin(path, target, false, 1.)?;
+    if turn.opposite() == Some(base) || !straight(path, &turn, target) {
+        turn.mode = TangentMode::Independent
+    }
+    let new = turn.apply(path, u * v.hypot() - v, false)?;
+    Some((new, turn.anchor))
+}
+
 fn contour(el: &[PathEl], i: usize) -> (usize, usize, bool) {
     let start = el[..=i]
         .iter()
@@ -314,8 +554,18 @@ impl TangentDrag {
         })
     }
 
+    /// Whether this movement is still a click.
+    pub fn still(&self, delta: Vec2) -> bool {
+        delta.hypot() < self.threshold
+    }
+
     pub fn handle(&self) -> CurveTarget {
         CurveTarget::Control(self.sides[self.active].unwrap(), self.active == 1)
+    }
+
+    fn opposite(&self) -> Option<CurveTarget> {
+        let side = 1 - self.active;
+        Some(CurveTarget::Control(self.sides[side]?, side == 1))
     }
 
     fn control<'a>(&self, el: &'a mut [PathEl], side: usize) -> Option<&'a mut Point> {

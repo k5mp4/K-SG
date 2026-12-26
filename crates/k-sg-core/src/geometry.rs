@@ -38,6 +38,26 @@ impl Camera {
             .min((viewport.y - 128.).max(40.) / r.height())
             .clamp(0.01, 8.);
     }
+    /// Go a fraction of the way to another view. The one point that both views
+    /// show at the same place stays there, so zooming keeps its anchor.
+    pub fn toward(self, goal: Self, t: f64) -> Self {
+        let zoom = (self.zoom.ln() + (goal.zoom / self.zoom).ln() * t).exp();
+        let span = goal.zoom.recip() - self.zoom.recip();
+        let part = if span.abs() * self.zoom > 1e-6 {
+            (zoom.recip() - self.zoom.recip()) / span
+        } else {
+            t
+        };
+        Self {
+            center: self.center.lerp(goal.center, part),
+            zoom,
+        }
+    }
+    /// No visible difference remains.
+    pub fn reached(self, goal: Self) -> bool {
+        (goal.zoom / self.zoom).ln().abs() < 2e-4
+            && self.center.distance(goal.center) * goal.zoom < 0.1
+    }
     pub fn grid(self) -> f64 {
         2_f64.powf((16. / self.zoom).log2().ceil())
     }
@@ -211,24 +231,7 @@ impl Kind {
                     * Affine::scale_non_uniform(r.width(), r.height())
                     * p
             }
-            Self::Superellipse(n) => {
-                let mut p = BezPath::new();
-                let power = |t: f64| {
-                    if t.abs() < 1e-14 {
-                        0.
-                    } else {
-                        t.signum() * t.abs().powf(2. / n)
-                    }
-                };
-                for i in 0..256 {
-                    let a = i as f64 * TAU / 256.;
-                    let v = r.center()
-                        + Vec2::new(power(a.cos()) * r.width(), power(a.sin()) * r.height()) * 0.5;
-                    if i == 0 { p.move_to(v) } else { p.line_to(v) }
-                }
-                p.close_path();
-                p
-            }
+            Self::Superellipse(n) => crate::simplify::superellipse(*n, r),
         }
     }
 }

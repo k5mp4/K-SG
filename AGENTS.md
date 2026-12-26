@@ -17,6 +17,14 @@ cargo test --locked --workspace
 - ウィンドウを開くテストは `#[ignore]` にしてあり、上のコマンドでは実行されない。ポインター入力を変えたら `cargo test --locked -p k-sg captured_motion_outside_window -- --ignored --nocapture` も実行する。
 - 合成イベントのテストは実機確認の代わりにならない。実機で試していない操作は未確認と報告する。
 
+## 操作レビュー
+
+キャンバスの操作や表示を追加・変更したら、完了前に次を行う。書き方は `docs/REVIEW.md` を参照。
+
+1. `reviews/` に場面を追加するか、既存の場面を更新する。
+2. `cargo run --locked -p k-sg -- --review-capture <場面>` を成功させ、`target/review/` の画像を実際に見て、見つけた問題を直す。
+3. 報告に主要な画像と、ユーザーが同じ場面を操作できる `cargo run --locked -p k-sg -- --review <場面>` を載せる。最後はユーザーが実際に操作してレビューする。
+
 ## 設計の制約
 
 - `k-sg` から `k-sg-core` への一方向依存を保つ。ワールド座標の演算、履歴、永続化は core に置き、GPUI に依存させない。
@@ -43,5 +51,6 @@ cargo test --locked --workspace
 - `docs/ARCHITECTURE.md`: 責務の境界、データ構造、計算方法。曲線、拘束、描画キャッシュを触る前に読む。
 - `docs/DECISIONS.md`: 技術選定とその理由。
 - `docs/INTERACTION.md`: 操作方法とショートカット。
+- `docs/REVIEW.md`: 操作レビューの実行方法と台本の書き方。
 - `docs/ROADMAP.md`: 実装状況、未対応範囲、未検証の項目。
 - `docs/PERFORMANCE.md`: 計測値。日付、機種、ビルド種別、計測に含まない処理も書く。

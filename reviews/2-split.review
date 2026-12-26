@@ -1,0 +1,29 @@
+title Split at a crossing
+open lobes.svg
+try Click the upper side to split it off.
+try Hold Alt and click a side to erase it.
+try Press Ctrl+Z, then Enter to divide everything.
+click 660 570
+key shift-m
+demo
+move 260 350
+shot 1-hover
+click 260 350
+expect shapes 2
+move 660 570
+shot 2-split
+key ctrl-z
+expect unchanged
+key enter
+expect shapes 2
+key ctrl-z
+expect unchanged
+hold alt
+move 260 350
+shot 3-erase-preview
+click 260 350
+expect shapes 1
+hold none
+shot 4-erased
+key ctrl-z
+expect unchanged

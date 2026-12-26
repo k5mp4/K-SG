@@ -37,6 +37,7 @@ fn local_coordinates_and_frame_variants() {
     assert_eq!(e.item(k).rect.origin(), p(50., 50.));
     assert_eq!(e.hit(p(151., 151.), 1.), Some(f));
     assert_eq!(e.hit(p(200., 200.), 1.), Some(k));
+    e.select(Some(f), false);
     e.press(p(110., 110.), 1., false);
     e.drag_to(p(130., 170.), false, 1.);
     e.finish();
