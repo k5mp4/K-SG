@@ -17,6 +17,8 @@ enum Step {
     Down(Point),
     Drag(Point),
     Up,
+    /// Notches of the mouse wheel. Positive zooms in.
+    Wheel(f64),
     Shot(String),
     Shapes(usize),
     Points(usize),
@@ -80,6 +82,7 @@ impl Scene {
                 "move" => steps.push(Step::Move(at()?)),
                 "down" => steps.push(Step::Down(at()?)),
                 "drag" => steps.push(Step::Drag(at()?)),
+                "wheel" => steps.push(Step::Wheel(rest.parse().map_err(|_| fail("notches"))?)),
                 "up" => steps.push(Step::Up),
                 "click" => steps.extend([Step::Down(at()?), Step::Up]),
                 "shot" if !rest.is_empty() => steps.push(Step::Shot(rest.replace(' ', "-"))),
@@ -121,7 +124,12 @@ fn read_scenes(folder: &Path) -> Result<Vec<Scene>, String> {
         .filter_map(|e| Some(e.ok()?.path()))
         .filter(|p| p.extension().is_some_and(|e| e == "review"))
         .collect();
-    files.sort();
+    // 10 comes after 9.
+    files.sort_by_key(|p| {
+        let name = p.file_stem().unwrap_or_default().to_string_lossy();
+        let number = name.split('-').next().and_then(|n| n.parse::<u32>().ok());
+        (number, p.clone())
+    });
     if files.is_empty() {
         return Err("No review scenes".into());
     }
@@ -241,6 +249,7 @@ impl Player<'_> {
                     PlatformInput::MouseMove(e) => s.motion(e, w, cx),
                     PlatformInput::MouseDown(e) => s.down(e, w, cx),
                     PlatformInput::MouseUp(e) => s.up(e, w, cx),
+                    PlatformInput::ScrollWheel(e) => s.wheel(e, w, cx),
                     _ => (),
                 });
             }
@@ -345,6 +354,23 @@ impl Player<'_> {
                     self.button(true)
                 }
                 Step::Up => self.button(false),
+                Step::Wheel(notches) => {
+                    let at = self
+                        .read(|s| {
+                            let r = s.review.as_ref()?;
+                            Some((s.window_position(r.pointer?.0), r.held))
+                        })
+                        .flatten();
+                    if let Some((position, modifiers)) = at {
+                        self.send(PlatformInput::ScrollWheel(ScrollWheelEvent {
+                            position,
+                            // Windows reports three lines for each notch.
+                            delta: gpui::ScrollDelta::Lines(point(0., notches as f32 * 3.)),
+                            modifiers,
+                            touch_phase: Default::default(),
+                        }))
+                    }
+                }
                 Step::Shot(label) => {
                     if self.capture {
                         self.shoot(&label).await

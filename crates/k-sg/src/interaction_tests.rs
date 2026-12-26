@@ -50,6 +50,37 @@ fn scrub_events(view: &gpui::Entity<Studio>, w: &mut Window, cx: &mut App) {
     assert_eq!(value(cx), base);
 }
 
+/// The view reaches its goal over several frames and keeps the pointed spot.
+fn glide_events(view: &gpui::Entity<Studio>, w: &mut Window, cx: &mut App) {
+    let at = view.read(cx).view.center() + Vec2::new(120., 60.);
+    let spot = view.read(cx).world(at);
+    let start = view.read(cx).camera;
+    view.update(cx, |s, cx| {
+        s.wheel(
+            &ScrollWheelEvent {
+                position: point(px(at.x as f32), px(at.y as f32)),
+                delta: gpui::ScrollDelta::Lines(point(0., 3.)),
+                modifiers: Default::default(),
+                touch_phase: Default::default(),
+            },
+            w,
+            cx,
+        );
+        assert_eq!(s.camera, start, "no jump");
+        let mut last = start.zoom;
+        let mut steps = 0;
+        while s.glide.is_some() {
+            std::thread::sleep(std::time::Duration::from_millis(8));
+            s.step_glide();
+            assert!(s.camera.zoom > last && s.world(at).distance(spot) < 1e-3);
+            last = s.camera.zoom;
+            steps += 1
+        }
+        assert!(steps > 5, "{steps}");
+        s.camera = start;
+    });
+}
+
 fn canvas_events(view: &gpui::Entity<Studio>, w: &mut Window, cx: &mut App) {
     let example = include_str!("../../../examples/continuity.ksg");
     let mut e = Editor::new(Document::decode(example).unwrap());
@@ -356,6 +387,7 @@ fn captured_motion_outside_window() {
             w.on_next_frame(move |w, _| {
                 w.on_next_frame(move |w, cx| {
                     scrub_events(&test, w, cx);
+                    glide_events(&test, w, cx);
                     canvas_events(&test, w, cx);
                     crossing_events(&test, w, cx);
                     passed.store(true, Ordering::Relaxed);

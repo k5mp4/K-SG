@@ -434,6 +434,32 @@ impl Studio {
         }
         section
     }
+    fn handle_controls(&self, cx: &mut Context<Self>) -> Div {
+        let t = self.theme();
+        let pair = self.handle_pair();
+        let ready = matches!(pair, Some((_, Some(_))));
+        let mut button = |name, relation| {
+            self.text_button(cx, name, Action::Align(relation, None))
+                .flex_1()
+                .text_size(px(12.))
+                .bg(rgb(t.field))
+                .when(!ready, |b| b.text_color(rgb(t.muted)))
+        };
+        col()
+            .gap(px(6.))
+            .child(
+                row()
+                    .child(button("Parallel  I", Relation::Parallel))
+                    .child(button("90°  T", Relation::Perpendicular)),
+            )
+            .child(div().text_size(px(11.5)).text_color(rgb(t.muted)).child(
+                match pair {
+                    None => "Match handles: click a base handle, then point at another and press I or T.",
+                    Some((_, None)) => "Base set. Point at another handle and press I or T, or Shift-click it.",
+                    Some(_) => "The pink handle turns to match the amber one.",
+                },
+            ))
+    }
     fn continuity_controls(&self, cx: &mut Context<Self>) -> Div {
         let t = self.theme();
         let selected = self.editor.selected_junctions();
@@ -644,6 +670,7 @@ impl Studio {
                             .bg(rgb(t.field)),
                     )
                     .child(self.continuity_controls(cx))
+                    .child(self.handle_controls(cx))
                     .child(div().text_size(px(11.5)).text_color(rgb(t.muted)).child(
                         "Alt-drag a point to pull handles or a handle to bend one side. Drag the gold ring to round a corner.",
                     ))
@@ -1069,6 +1096,13 @@ impl Render for Studio {
             self.fit(false);
             self.initial = false
         }
+        if self.glide.is_some() {
+            self.step_glide();
+            let weak = cx.weak_entity();
+            w.on_next_frame(move |_, cx| {
+                let _ = weak.update(cx, |_, cx| cx.notify());
+            });
+        }
         self.sync_crossings();
         if let Some(probe) = self.probe.as_mut() {
             if let Some(result) = probe.step(&mut self.camera, &mut self.editor) {
@@ -1130,6 +1164,10 @@ impl Render for Studio {
             }
         } else if self.tool != Tool::Select {
             CursorStyle::Crosshair
+        } else if self.editor.copying()
+            || (self.held(w).alt && !self.editor.dragging() && self.curve_hover.is_none())
+        {
+            CursorStyle::DragCopy
         } else if self.hot.is_some() {
             CursorStyle::PointingHand
         } else {
@@ -1220,7 +1258,7 @@ impl Render for Studio {
                 }
             }
         } else if preview {
-            "Drag a point to pull handles   ·   Drag a handle to bend one side"
+            "Drag the shape to duplicate   ·   Drag a point or handle to bend"
         } else if self.tool == Tool::Direct && (self.editor.rounding() || self.over_round()) {
             "Drag the gold ring away from the corner to increase radius   ·   Esc to cancel"
         } else if self.editor.marquee().is_some() {
@@ -1229,6 +1267,8 @@ impl Render for Studio {
             } else {
                 "Release to select   ·   Esc to cancel"
             }
+        } else if self.editor.copying() {
+            "Release to place the copy   ·   Shift locks an axis   ·   Esc to cancel"
         } else if self.editor.dragging() && self.tool == Tool::Direct {
             "Shift locks an axis   ·   Ctrl bypasses snapping   ·   Esc to cancel"
         } else if let Some((_, erase)) = self.editor.building() {
@@ -1253,6 +1293,12 @@ impl Render for Studio {
             }
         } else if self.tool == Tool::Pen {
             "Click or drag   ·   Enter to finish   ·   Esc to cancel"
+        } else if let Some((_, other)) = self.handle_pair() {
+            if other.is_some() {
+                "I makes the handles parallel   ·   T makes a right angle"
+            } else {
+                "Point at another handle, then press I for parallel or T for 90°"
+            }
         } else if self.tool == Tool::Direct {
             "Alt-drag a point to pull handles   ·   E adds a point at the tip of a curve"
         } else if self.tool.shape().is_some() {
@@ -1277,7 +1323,7 @@ impl Render for Studio {
                 "Drag the gold point to reshape   ·   Double-click a value to type"
             }
         } else {
-            "Drag to select   ·   Space + drag to pan   ·   Wheel to zoom   ·   Shift + click to add"
+            "Drag to select   ·   Alt + drag to duplicate   ·   Arrows to move   ·   Space + drag to pan"
         };
         let footer = row()
             .h(px(BOTTOM as f32))

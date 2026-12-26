@@ -201,20 +201,34 @@ impl Studio {
                     .collect();
                 let step = cam.grid() * z;
                 let origin = map(Point::ZERO) - pt(b.origin);
-                let mut x = origin.x.rem_euclid(step);
-                while x < size.x {
-                    let mut y = origin.y.rem_euclid(step);
-                    while y < size.y {
+                let gliding = self.glide.is_some();
+                let place = |v: f64| if gliding { v } else { v.floor() };
+                // Dots between those of the next coarser grid fade in, because
+                // the spacing itself can only double.
+                let fine = ((step - 16.) / 16.).clamp(0., 1.);
+                let first = Vec2::new((-origin.x / step).ceil(), (-origin.y / step).ceil());
+                let mut i = first.x;
+                while origin.x + i * step < size.x {
+                    let x = origin.x + i * step;
+                    let mut j = first.y;
+                    while origin.y + j * step < size.y {
+                        let y = origin.y + j * step;
+                        let coarse = i % 2. == 0. && j % 2. == 0.;
+                        j += 1.;
+                        let alpha = if coarse { 1. } else { fine };
+                        if alpha < 0.02 {
+                            continue;
+                        }
                         let dot = Rect::from_origin_size(
-                            pt(b.origin) + Vec2::new(x.floor(), y.floor()),
+                            pt(b.origin) + Vec2::new(place(x), place(y)),
                             (1.5, 1.5),
                         );
                         if !covers.iter().any(|r| r.contains(dot.origin())) {
-                            w.paint_quad(fill(bounds(dot), rgb(theme.dot)).corner_radii(px(0.75)));
+                            let ink = rgba((theme.dot << 8) | (alpha * 255.).round() as u32);
+                            w.paint_quad(fill(bounds(dot), ink).corner_radii(px(0.75)));
                         }
-                        y += step;
                     }
-                    x += step;
+                    i += 1.;
                 }
             }
             for id in visible {
@@ -419,6 +433,16 @@ impl Studio {
                     }
                 }
                 let tangent = ed.tangent_drag();
+                // Amber marks the base handle, pink the one that would turn.
+                let pair = self.handle_pair().filter(|_| !ed.dragging());
+                let role = |t: CurveTarget| {
+                    let (base, other) = pair?;
+                    if t == base {
+                        Some(0xd97e00)
+                    } else {
+                        (other == Some(t)).then_some(0xd52f79)
+                    }
+                };
                 for h in handles {
                     let editing = tangent.is_some_and(|(_, target, _)| target == h.target);
                     let active = editing
@@ -431,9 +455,34 @@ impl Studio {
                     {
                         0xda3856
                     } else {
-                        theme.accent
+                        role(h.target).unwrap_or(theme.accent)
                     };
+                    if role(h.target).is_some()
+                        && let Some(origin) = h.origin
+                    {
+                        let mut line = BezPath::new();
+                        line.move_to(map(origin));
+                        line.line_to(map(h.at));
+                        path(w, &line, |p| p, Some(2.), ink);
+                    }
+                    let active = active || role(h.target).is_some();
                     marker(w, map(h.at), h.origin.is_some(), active, ink);
+                    if let Some((base, Some(other))) = pair
+                        && other == h.target
+                        && let Some(angle) = handle_angle(data, base, other)
+                    {
+                        let text = if angle < 0.05 {
+                            "Parallel".into()
+                        } else {
+                            format!("{angle:.1}°")
+                        };
+                        let pos = map(h.at) + Vec2::new(14., -32.);
+                        w.paint_quad(
+                            fill(bounds(Rect::from_origin_size(pos, (66., 24.))), rgb(ink))
+                                .corner_radii(px(5.)),
+                        );
+                        label(w, cx, pos + Vec2::new(9., 2.), text, 0xffffff);
+                    }
                     if editing && let Some(origin) = h.origin {
                         let vector = h.at - origin;
                         let pos = map(h.at) + Vec2::new(14., -32.);

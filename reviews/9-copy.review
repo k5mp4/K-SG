@@ -1,0 +1,44 @@
+title Duplicate and move
+open overlap.svg
+try Hold Alt and drag a shape to duplicate it.
+try Click the blank area of the frame, then hold Alt and drag it to duplicate the frame.
+try Press arrow keys to move by 1. Hold Shift for 10.
+try Press Esc while dragging, or Ctrl+Z afterwards.
+demo
+hold alt
+down 110 140
+drag 190 330
+shot 1-copying
+key escape
+expect unchanged
+up
+down 110 140
+drag 190 330
+up
+hold none
+expect shapes 3
+shot 2-copied
+key ctrl-z
+expect unchanged
+click 110 140
+key right
+key shift-down
+key shift-down
+shot 3-arrows
+key ctrl-z
+key ctrl-z
+key ctrl-z
+expect unchanged
+click 660 460
+key 1
+hold alt
+down 660 460
+drag 660 990
+up
+hold none
+expect shapes 4
+key 1
+move 660 990
+shot 4-frame
+key ctrl-z
+expect unchanged

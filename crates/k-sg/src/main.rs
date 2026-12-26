@@ -15,12 +15,14 @@ use gpui::{
     WindowOptions, prelude::*, px, size,
 };
 use k_sg_core::*;
-use std::path::PathBuf;
+use std::{path::PathBuf, time::Instant};
 
 const LEFT: f64 = 218.;
 const RIGHT: f64 = 264.;
 const TOP: f64 = 54.;
 const BOTTOM: f64 = 30.;
+/// Seconds in which the view covers most of the way to its goal.
+const GLIDE: f64 = 0.055;
 fn pt(p: gpui::Point<Pixels>) -> Point {
     Point::new(f32::from(p.x) as f64, f32::from(p.y) as f64)
 }
@@ -122,6 +124,8 @@ enum Action {
     LockG2,
     /// Add anchors at tips, preferably on the segment under the pointer.
     Tips(Option<usize>),
+    /// Turn the handle under the pointer, or the paired one, to match the base.
+    Align(Relation, Option<CurveTarget>),
     Divide,
     Simplify,
     Hex(Channel),
@@ -168,6 +172,8 @@ struct Studio {
     review: Option<review::Review>,
     editor: Editor,
     camera: Camera,
+    /// Where the view is heading, and the time of the last step.
+    glide: Option<(Camera, Instant)>,
     tool: Tool,
     focus: FocusHandle,
     space: bool,
@@ -192,6 +198,10 @@ struct Studio {
     pen: Pen,
     target: Option<CurveTarget>,
     curve_hover: Option<CurveTarget>,
+    /// Handle to align with the target handle.
+    pair: Option<CurveTarget>,
+    /// A Shift press on a second handle, until it turns into a drag.
+    pairing: Option<(CurveTarget, CurveTarget, Point)>,
     /// Crossing that the pivot tool turns artwork around.
     center: Option<Point>,
     cache: paint::Cache,
@@ -219,6 +229,7 @@ impl Studio {
             review: None,
             editor,
             camera: Camera::default(),
+            glide: None,
             tool: Tool::Select,
             focus,
             space: false,
@@ -243,6 +254,8 @@ impl Studio {
             pen: Pen::default(),
             target: None,
             curve_hover: None,
+            pair: None,
+            pairing: None,
             center: None,
             cache: Default::default(),
             close_ok: false,
@@ -251,6 +264,7 @@ impl Studio {
     }
     fn abort(&mut self) {
         self.editor.cancel();
+        self.pairing = None;
         if let Some((_, camera)) = self.pan.take() {
             self.camera = camera
         }
@@ -262,7 +276,46 @@ impl Studio {
         self.curve_hover = None;
         self.hover = None;
     }
+    /// The view after any motion in progress.
+    fn goal(&self) -> Camera {
+        self.glide.map_or(self.camera, |g| g.0)
+    }
+    fn glide_to(&mut self, goal: Camera) {
+        let last = self.glide.map_or_else(Instant::now, |g| g.1);
+        self.glide = Some((goal, last))
+    }
+    fn fit_smoothly(&mut self, selection: bool) {
+        let now = self.camera;
+        self.fit(selection);
+        let goal = std::mem::replace(&mut self.camera, now);
+        self.glide_to(goal)
+    }
+    /// Follow elapsed time, so the motion is equally fast at any frame rate.
+    fn step_glide(&mut self) {
+        let Some((goal, last)) = self.glide else {
+            return;
+        };
+        let now = Instant::now();
+        let dt = (now - last).as_secs_f64().min(0.05);
+        let pointer = self.camera.screen(self.cursor);
+        self.camera = self.camera.toward(goal, 1. - (-dt / GLIDE).exp());
+        self.glide = Some((goal, now));
+        if self.camera.reached(goal) {
+            self.camera = goal;
+            self.glide = None
+        }
+        self.cursor = self.camera.world(pointer)
+    }
+    /// The base handle, and the one that would turn.
+    fn handle_pair(&self) -> Option<(CurveTarget, Option<CurveTarget>)> {
+        let base = self
+            .target
+            .filter(|t| self.tool == Tool::Direct && matches!(t, CurveTarget::Control(..)))?;
+        let other = |t: &CurveTarget| matches!(t, CurveTarget::Control(..)) && *t != base;
+        Some((base, self.curve_hover.filter(other).or(self.pair)))
+    }
     fn fit(&mut self, selection: bool) {
+        self.glide = None;
         if let Some(r) = self.editor.artwork_bounds(selection) {
             let dock = if self.palette { 102. } else { 58. };
             self.camera.fit(
@@ -339,9 +392,11 @@ impl Studio {
                 | Action::Curvature
                 | Action::Continuity
                 | Action::LockG2
+                | Action::Align(..)
                 | Action::Theme
         ) {
-            self.target = None
+            self.target = None;
+            self.pair = None
         }
         self.note.clear();
         match a {
@@ -375,6 +430,28 @@ impl Studio {
                 }
                 Err(msg) => self.note = msg.into(),
             },
+            Action::Align(relation, hover) => {
+                let base = self.handle_pair();
+                let other = hover
+                    .filter(|h| {
+                        matches!(h, CurveTarget::Control(..)) && base.is_some_and(|b| b.0 != *h)
+                    })
+                    .or(self.pair);
+                self.note = match (base, other) {
+                    (None, _) => "Click the handle to use as the base first".into(),
+                    (_, None) => "Point at another handle, or Shift + click it".into(),
+                    (Some((base, _)), Some(other)) => {
+                        self.pair = Some(other);
+                        match self.editor.align_handles(base, other, relation) {
+                            Ok(()) if relation == Relation::Parallel => {
+                                "Handles are parallel   ·   T for a right angle".into()
+                            }
+                            Ok(()) => "Handles form a right angle   ·   I for parallel".into(),
+                            Err(msg) => msg.into(),
+                        }
+                    }
+                }
+            }
             Action::Divide => {
                 self.note = match self.editor.divide() {
                     Ok(n) => format!("Divided into {n} shapes   ·   Ctrl Z to undo"),
@@ -429,7 +506,7 @@ impl Studio {
                                     .to_vec2(),
                         )
                 }) {
-                    self.fit(false)
+                    self.fit_smoothly(false)
                 }
             }
             Action::Collapse(id) => self.layers.toggle(id),
@@ -452,10 +529,12 @@ impl Studio {
             Action::Grid => self.grid = !self.grid,
             Action::Snap => self.editor.snap = !self.editor.snap,
             Action::Theme => self.dark = !self.dark,
-            Action::Zoom(f) => self
-                .camera
-                .zoom_at(Point::ZERO, if f == 0. { 1. / self.camera.zoom } else { f }),
-            Action::Fit(selection) => self.fit(selection),
+            Action::Zoom(f) => {
+                let mut goal = self.goal();
+                goal.zoom_at(Point::ZERO, if f == 0. { 1. / goal.zoom } else { f });
+                self.glide_to(goal)
+            }
+            Action::Fit(selection) => self.fit_smoothly(selection),
 
             Action::Rename => {
                 if self.editor.primary().is_some() {
@@ -669,7 +748,9 @@ impl Studio {
                 _ => (),
             }
         }
-        if self.tool == Tool::Direct && !ctrl && !self.editor.anchors().is_empty() {
+        let points = self.tool == Tool::Direct && !self.editor.anchors().is_empty();
+        let objects = self.tool == Tool::Select && self.editor.primary().is_some();
+        if !ctrl && !m.alt && (points || objects) {
             let step = if m.shift { 10. } else { 1. };
             let arrow = match key {
                 "left" => Some(Vec2::new(-step, 0.)),
@@ -679,7 +760,12 @@ impl Studio {
                 _ => None,
             };
             if let Some(d) = arrow {
-                self.editor.nudge_points(d);
+                if points {
+                    self.editor.nudge_points(d, e.is_held);
+                } else {
+                    self.editor.nudge(d, e.is_held);
+                }
+                self.note.clear();
                 self.curve_hover = None;
                 cx.notify();
                 return;
@@ -739,6 +825,12 @@ impl Studio {
                     Some(CurveTarget::Segment(k, _)) => Some(k),
                     _ => None,
                 }),
+                "i" if self.tool == Tool::Direct => {
+                    Action::Align(Relation::Parallel, self.curve_hover)
+                }
+                "t" if self.tool == Tool::Direct => {
+                    Action::Align(Relation::Perpendicular, self.curve_hover)
+                }
                 "enter" if self.tool == Tool::Build => Action::Divide,
                 "m" if m.shift => Action::Tool(Tool::Build),
                 "r" if m.shift => Action::Tool(Tool::Pivot),
@@ -786,6 +878,7 @@ impl Studio {
         let q = self.world(p);
         self.cursor = q;
         if self.space || self.tool == Tool::Pan || e.button == MouseButton::Middle {
+            self.glide = None;
             self.pan = Some((p, self.camera))
         } else if self.tool == Tool::Build {
             let started = !e.modifiers.shift
@@ -849,6 +942,13 @@ impl Studio {
                     return;
                 }
             }
+            let base = self.handle_pair().map(|b| b.0);
+            self.pair = None;
+            self.pairing = base.and_then(|base| {
+                let hit = self.editor.curve_at(q, self.camera.zoom)?;
+                let other = matches!(hit, CurveTarget::Control(..)) && hit != base;
+                (other && e.modifiers.shift && !e.modifiers.alt).then_some((base, hit, p))
+            });
             let split = self.tool == Tool::Direct && !e.modifiers.alt && e.click_count >= 2;
             self.hot = None;
             self.hover = None;
@@ -864,6 +964,8 @@ impl Studio {
         } else if let Some(kind) = self.tool.shape() {
             let color = if kind.frame() { 0xffffff } else { BLUE };
             self.editor.create_at(q, kind, color, self.camera.zoom)
+        } else if e.modifiers.alt {
+            self.editor.press_copy(q, self.camera.zoom)
         } else {
             self.editor.press(q, self.camera.zoom, e.modifiers.shift)
         }
@@ -895,7 +997,18 @@ impl Studio {
         } else if let Some(scrub) = &mut self.scrub {
             self.editor
                 .drag_to(scrub.advance(p.x, e.modifiers.shift), false, 0.);
+        } else if self
+            .pairing
+            .is_some_and(|(_, _, start)| start.distance(p) < 3.)
+        {
+            // Still a Shift click.
+        } else if e.modifiers.alt
+            && self.tool == Tool::Select
+            && self.editor.drag_copy(self.cursor, self.camera.zoom)
+        {
+            // Still an Alt click.
         } else if self.editor.dragging() {
+            self.pairing = None;
             self.editor.drag_with_modifiers(
                 self.cursor,
                 e.modifiers.shift,
@@ -949,6 +1062,13 @@ impl Studio {
             );
         }
         self.pen.release();
+        if let Some((base, other, _)) = self.pairing.take() {
+            self.editor.cancel();
+            self.target = Some(base);
+            self.pair = Some(other);
+            cx.notify();
+            return;
+        }
         if self.pan.take().is_none() && self.editor.dragging() {
             if self.scrub.is_some()
                 && matches!(self.target,Some(CurveTarget::Anchor(k)) if self.editor.fillet_value(k).is_some_and(|v| v > 0.))
@@ -989,10 +1109,12 @@ impl Studio {
             return;
         }
         let dy = f32::from(e.delta.pixel_delta(px(32.)).y) as f64;
-        self.camera.zoom_at(
-            (p - self.view.center()).to_point(),
-            (dy * 0.004).clamp(-1., 1.).exp(),
-        );
+        // Hold what the pointer shows now, even while the view still moves.
+        let at = (p - self.view.center()).to_point();
+        let zoom = self.goal().zoom / self.camera.zoom;
+        let mut goal = self.camera;
+        goal.zoom_at(at, zoom * (dy * 0.004).clamp(-1., 1.).exp());
+        self.glide_to(goal);
         cx.notify()
     }
 }

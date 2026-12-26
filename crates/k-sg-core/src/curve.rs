@@ -157,6 +157,63 @@ pub struct CurveHandle {
     pub origin: Option<Point>,
 }
 
+/// How a handle is turned to match another one.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Relation {
+    Parallel,
+    Perpendicular,
+}
+fn arm(path: &BezPath, target: CurveTarget) -> Option<(Point, Vec2)> {
+    let h = curve_handles(path)
+        .into_iter()
+        .find(|h| h.target == target)?;
+    let origin = h.origin?;
+    Some((origin, h.at - origin))
+}
+/// Angle between the lines of two handles, from 0 to 90 degrees.
+pub fn handle_angle(path: &BezPath, a: CurveTarget, b: CurveTarget) -> Option<f64> {
+    let (u, v) = (arm(path, a)?.1, arm(path, b)?.1);
+    Some(u.cross(v).abs().atan2(u.dot(v).abs()).to_degrees())
+}
+/// Turn a handle to the nearest direction that has the relation to the base.
+/// Its length stays. A handle straight across the same anchor turns along.
+/// Also returns the anchor.
+pub(crate) fn align_handle(
+    path: &BezPath,
+    base: CurveTarget,
+    target: CurveTarget,
+    relation: Relation,
+) -> Option<(BezPath, usize)> {
+    let (_, u) = arm(path, base)?;
+    let (origin, v) = arm(path, target)?;
+    let mut u = u.normalize();
+    if relation == Relation::Perpendicular {
+        u = Vec2::new(-u.y, u.x)
+    }
+    // Between two equally near directions, take the one toward the far end.
+    let mut side = u.dot(v) / v.hypot();
+    if side.abs() < 1e-6
+        && let CurveTarget::Control(i, second) = target
+    {
+        let far = path.elements()[if second { i - 1 } else { i }].end_point()?;
+        side = u.dot(far - origin)
+    }
+    if side < 0. {
+        u = -u
+    }
+    let mut turn = TangentDrag::begin(path, target, false, 1.)?;
+    let straight = turn.opposite().filter(|&o| o != base).is_some_and(|o| {
+        arm(path, o).is_some_and(|(p, w)| {
+            p.distance(origin) < 1e-6 && w.cross(v).atan2(-w.dot(v)).abs() < 2e-3
+        })
+    });
+    if !straight {
+        turn.mode = TangentMode::Independent
+    }
+    let new = turn.apply(path, u * v.hypot() - v, false)?;
+    Some((new, turn.anchor))
+}
+
 fn contour(el: &[PathEl], i: usize) -> (usize, usize, bool) {
     let start = el[..=i]
         .iter()
@@ -316,6 +373,11 @@ impl TangentDrag {
 
     pub fn handle(&self) -> CurveTarget {
         CurveTarget::Control(self.sides[self.active].unwrap(), self.active == 1)
+    }
+
+    fn opposite(&self) -> Option<CurveTarget> {
+        let side = 1 - self.active;
+        Some(CurveTarget::Control(self.sides[side]?, side == 1))
     }
 
     fn control<'a>(&self, el: &'a mut [PathEl], side: usize) -> Option<&'a mut Point> {

@@ -35,6 +35,7 @@ cargo run --locked -p k-sg -- --review-capture
 | `hold alt` / `hold none` | 続くマウス操作で押しておく修飾キー |
 | `move X Y` / `click X Y` | ポインターの移動 / クリック |
 | `down X Y` / `drag X Y` / `up` | 押す / 押したまま移動 / 離す |
+| `wheel N` | ポインターの位置でホイールを N 目盛り回す。正の値で拡大 |
 | `shot 名前` | 画像を保存 |
 | `expect shapes N` | フレームを除く図形数 |
 | `anchors N` | 選択中のパスの頂点数を変更。右パネルの Count と同じ処理を直接呼ぶ |

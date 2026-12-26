@@ -199,6 +199,8 @@ struct Marquee {
 }
 struct Drag {
     before: State,
+    /// The state without the copies, when this drag moves copies.
+    origin: Option<State>,
     start: Point,
     mode: Gesture,
     bounds: Rect,
@@ -215,6 +217,8 @@ pub struct Editor {
     redo: Vec<State>,
     drag: Option<Drag>,
     counter: u64,
+    /// Revision made by the last arrow key.
+    nudged: Option<u64>,
     saved: u64,
     clipboard: (Vec<Item>, Vec<Combination>),
     pub snap: bool,
@@ -489,7 +493,60 @@ impl Editor {
                 .end_point()?,
         ))
     }
-    pub fn nudge_points(&mut self, delta: Vec2) -> bool {
+    /// Move the selected objects. A held key keeps extending one history entry.
+    pub fn nudge(&mut self, delta: Vec2, held: bool) -> bool {
+        if self.dragging() || self.selected().is_empty() || !delta.is_finite() {
+            return false;
+        }
+        let rev = self.state.rev;
+        self.begin(Point::ZERO, Gesture::Move, self.state.clone());
+        self.drag_with_modifiers(delta.to_point(), false, 0., true);
+        self.finish();
+        self.merge_nudge(rev, held);
+        self.state.rev != rev
+    }
+    fn merge_nudge(&mut self, old: u64, held: bool) {
+        if self.state.rev == old {
+            return;
+        }
+        if held && self.nudged == Some(old) {
+            self.undo.pop();
+        }
+        self.nudged = Some(self.state.rev)
+    }
+    /// Turn one handle of the edited path so that it matches another.
+    pub fn align_handles(
+        &mut self,
+        base: CurveTarget,
+        target: CurveTarget,
+        relation: Relation,
+    ) -> Result<(), &'static str> {
+        self.cancel();
+        let id = self.curve_id().ok_or("Select one path first")?;
+        let path = &self.eval(id).path;
+        let angle = handle_angle(path, base, target).ok_or("Choose two handles of one path")?;
+        let goal = if relation == Relation::Parallel {
+            0.
+        } else {
+            90.
+        };
+        if base == target || (angle - goal).abs() < 1e-6 {
+            return Err("These handles already match");
+        }
+        let (new, anchor) = curve::align_handle(path, base, target, relation)
+            .ok_or("Unable to turn this handle")?;
+        let before = self.state.clone();
+        // A G2 projection would turn the handle away again.
+        let mut locks = self.item(id).g2_locks.clone();
+        locks.remove(&anchor);
+        if !self.store_curve(id, &new, locks) {
+            return Err("Unable to turn this handle");
+        }
+        self.commit(before);
+        self.index.refresh_effects(&self.state.doc);
+        Ok(())
+    }
+    pub fn nudge_points(&mut self, delta: Vec2, held: bool) -> bool {
         if self.points.is_empty()
             || self.dragging()
             || !delta.is_finite()
@@ -505,7 +562,9 @@ impl Editor {
         if !self.replace_curve(id, &path) {
             return false;
         }
+        let rev = before.rev;
         self.commit(before);
+        self.merge_nudge(rev, held);
         self.index.refresh_effects(&self.state.doc);
         true
     }
@@ -968,6 +1027,7 @@ impl Editor {
                 toggle_on_click: None,
                 magnets: Default::default(),
                 before,
+                origin: None,
                 bounds,
             })
         }
@@ -1004,6 +1064,50 @@ impl Editor {
                     .segments()
                     .any(|s| s.nearest(p, 0.01).distance_sq <= tolerance * tolerance)
         })
+    }
+    /// Like a press, but the blank area of a frame takes the frame. Follow with
+    /// drag_copy to move copies.
+    pub fn press_copy(&mut self, p: Point, z: f64) {
+        self.cancel();
+        if self.handle_at(p, z).is_none()
+            && self.selected_source_at(p, z).is_none()
+            && let Some(id) = self.hit(p, z)
+            && self.item(id).kind.frame()
+            && !self.selected().contains(&id)
+        {
+            self.select(Some(id), false)
+        }
+        self.press(p, z, false)
+    }
+    /// Continue moving the selection as copies and leave the originals in place.
+    /// True while the pointer has not moved far enough to be a drag.
+    pub fn drag_copy(&mut self, p: Point, z: f64) -> bool {
+        let Some(d) = &self.drag else { return false };
+        if !matches!(d.mode, Gesture::Move) || d.origin.is_some() {
+            return false;
+        }
+        if p.distance(d.start) * z < 3. {
+            return true;
+        }
+        let mut d = self.drag.take().unwrap();
+        // The press itself may have chosen what to copy.
+        let chosen = std::mem::take(&mut self.state.selection);
+        self.state = d.before.clone();
+        self.state.selection = chosen;
+        self.rebuild();
+        if self.place_copy(self.copied(), Vec2::ZERO) {
+            d.origin = Some(std::mem::replace(&mut d.before, self.state.clone()));
+        }
+        self.drag = Some(d);
+        let magnets = snap::Magnets::collect(self, z, false);
+        if let Some(d) = &mut self.drag {
+            d.magnets = magnets
+        }
+        false
+    }
+    /// Whether the current drag moves copies.
+    pub fn copying(&self) -> bool {
+        self.drag.as_ref().is_some_and(|d| d.origin.is_some())
     }
     pub fn press(&mut self, p: Point, z: f64, shift: bool) {
         self.cancel();
@@ -1415,13 +1519,24 @@ impl Editor {
     pub fn cancel(&mut self) {
         self.detail = None;
         if let Some(d) = self.drag.take() {
-            self.state = d.before;
+            self.state = d.origin.unwrap_or(d.before);
             self.points = d.previous_points;
             self.rebuild()
         }
     }
     pub fn finish(&mut self) {
-        let Some(d) = self.drag.take() else { return };
+        let Some(mut d) = self.drag.take() else {
+            return;
+        };
+        let origin = d.origin.take();
+        if let Some(origin) = &origin
+            && self.state.doc == d.before.doc
+        {
+            // The copies came back to the start, exactly on top of the originals.
+            self.state = origin.clone();
+            self.rebuild();
+            return;
+        }
         if matches!(d.mode, Gesture::Scrub(Field::Points, _)) {
             self.finish_points(&d.before)
         }
@@ -1479,7 +1594,7 @@ impl Editor {
                 self.rebuild()
             }
         }
-        self.commit(d.before);
+        self.commit(origin.unwrap_or(d.before));
     }
     fn expanded(&self) -> HashSet<Id> {
         let mut ids = HashSet::new();
@@ -1593,12 +1708,19 @@ impl Editor {
     pub fn insert(&mut self, items: Vec<Item>, delta: Vec2) {
         self.insert_copy((items, vec![]), delta)
     }
-    fn insert_copy(&mut self, (items, effects): (Vec<Item>, Vec<Combination>), delta: Vec2) {
+    fn insert_copy(&mut self, copied: (Vec<Item>, Vec<Combination>), delta: Vec2) {
+        let before = self.state.clone();
+        if self.place_copy(copied, delta) {
+            self.commit(before);
+            self.rebuild()
+        }
+    }
+    /// Add and select copies without touching the history.
+    fn place_copy(&mut self, (items, effects): (Vec<Item>, Vec<Combination>), delta: Vec2) -> bool {
         if items.is_empty() || items.iter().any(|i| !i.valid()) {
-            return;
+            return false;
         }
         self.clear_anchors();
-        let before = self.state.clone();
         let mut ids = HashMap::new();
         for i in &items {
             ids.insert(i.id, self.state.doc.alloc());
@@ -1642,8 +1764,8 @@ impl Editor {
                 self.state.doc.combinations.push(fx)
             }
         }
-        self.commit(before);
-        self.rebuild()
+        self.rebuild();
+        true
     }
     pub fn command(&mut self, cmd: Command) {
         self.cancel();
