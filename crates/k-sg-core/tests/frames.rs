@@ -1,0 +1,66 @@
+use k_sg_core::*;
+
+#[test]
+fn batch_export_isolated_and_unique() {
+    let mut e = Editor::new(Document::sample());
+    let d = tempfile::tempdir().unwrap();
+    e.select(Some(1), false);
+    e.command(Command::Duplicate);
+    let dup = e.primary().unwrap();
+    e.command(Command::Fill(None));
+    e.command(Command::Rename("../unsafe:name".into()));
+    let first = e.export_frames(d.path()).unwrap();
+    let second = e.export_frames(d.path()).unwrap();
+    assert_ne!(first, second);
+    for dir in [first, second] {
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+        let svg = std::fs::read_to_string(dir.join(format!("frame-02-{dup}.svg"))).unwrap();
+        assert_eq!(svg, e.svg(Some(dup)).unwrap());
+        assert_eq!(
+            svg.matches("<path").count() + 1,
+            e.svg(Some(1)).unwrap().matches("<path").count()
+        )
+    }
+    e.select(None, false);
+    assert_eq!(e.frame_for_export(), None);
+}
+
+#[test]
+fn corner_and_power_handles_use_screen_tolerance() {
+    let mut e = Editor::default();
+    for k in [Kind::Rectangle { radius: 0. }, Kind::Superellipse(4.)] {
+        e.create(Point::new(0., 0.), k, BLUE);
+        e.drag_to(Point::new(200., 200.), false, 0.);
+        e.finish();
+        let before = e.doc().clone();
+        for z in [0.5, 2., 64.] {
+            let (h, p) = e.handles(z)[0];
+            let near = p + Vec2::new(5. / z, 0.);
+            assert_eq!(e.handle_at(near, z), Some(h));
+            e.press(near, z, false);
+            e.drag_to(near + Vec2::new(12., 10.), false, 0.);
+            assert_ne!(&before, e.doc());
+            e.cancel();
+            assert_eq!(&before, e.doc())
+        }
+    }
+}
+
+#[test]
+fn clipping_and_grid() {
+    let mut e = Editor::default();
+    e.create(Point::ZERO, Kind::Frame { clip: true }, 0xffffff);
+    e.drag_to(Point::new(100., 100.), false, 0.);
+    e.finish();
+    let f = e.primary().unwrap();
+    e.snap = true;
+    e.create(Point::new(48., 48.), Kind::Rectangle { radius: 0. }, INK);
+    e.drag_to(Point::new(141., 141.), false, 16.);
+    e.finish();
+    let k = e.primary().unwrap();
+    assert_eq!(e.eval(k).rect.x1, 144.);
+    assert_eq!(e.hit(Point::new(105., 95.), 1.), None);
+    e.select(Some(f), false);
+    e.command(Command::Clip);
+    assert_eq!(e.hit(Point::new(105., 95.), 1.), Some(k));
+}

@@ -1,0 +1,379 @@
+use super::*;
+use kurbo::{ParamCurveNearest, Shape};
+use rstar::{AABB, RTree, RTreeObject};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    io::Write,
+    path::Path,
+    sync::Arc,
+};
+
+pub type Id = u64;
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Item {
+    pub id: Id,
+    pub name: String,
+    pub parent: Option<Id>,
+    pub group: Option<Id>,
+    pub rect: Rect,
+    pub kind: Kind,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub corner_overrides: BTreeMap<u32, f64>,
+    #[serde(default,skip_serializing_if="BTreeSet::is_empty")]
+    pub g2_locks:BTreeSet<usize>,
+    pub fill: Option<u32>,
+    pub stroke: Option<u32>,
+    pub width: f64,
+    #[serde(default, skip_serializing_if = "Appearance::is_default")]
+    pub appearance: Appearance,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
+}
+impl Item {
+    pub fn new(kind: Kind, rect: Rect, fill: u32) -> Self {
+        Self {
+            id: 0,
+            hidden: false,
+            corner_overrides: BTreeMap::new(),
+            g2_locks:BTreeSet::new(),
+            name: kind.name().into(),
+            parent: None,
+            group: None,
+            rect,
+            kind,
+            fill: Some(fill),
+            stroke: None,
+            width: 2.,
+            appearance: Default::default(),
+        }
+    }
+    pub fn valid(&self) -> bool {
+        valid_rect(self.rect)
+            && self.kind.valid()
+            && (self.g2_locks.is_empty() || matches!(&self.kind,Kind::Path(p)
+                if junctions(p).iter().filter(|j|j.lockable && self.g2_locks.contains(&j.index)).count()==self.g2_locks.len()))
+            && [self.appearance.stroke_alpha, self.appearance.fill_alpha]
+                .iter()
+                .all(|x| (0.0..=1.).contains(x))
+            && self
+                .corner_overrides
+                .iter()
+                .all(|(&k, &v)| match self.kind {
+                    Kind::Rectangle { .. } => k < 4 && (0.0..=1e7).contains(&v),
+                    Kind::Radial(s) => k < 2 * s.count && v.abs() <= Radial::ROUND,
+                    _ => false,
+                })
+            && (0.0..=1024.).contains(&self.width)
+            && self.name.len() <= 256
+            && self
+                .fill
+                .into_iter()
+                .chain(self.stroke)
+                .all(|v| v <= 0xffffff)
+    }
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Document {
+    version: u32,
+    pub(crate) next: Id,
+    pub(crate) items: Vec<Arc<Item>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) combinations: Vec<Combination>,
+}
+impl Default for Document {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            next: 1,
+            items: vec![],
+            combinations: vec![],
+        }
+    }
+}
+impl Document {
+    pub fn items(&self) -> impl DoubleEndedIterator<Item = &Item> {
+        self.items.iter().map(Arc::as_ref)
+    }
+    pub(crate) fn alloc(&mut self) -> Id {
+        let id = self.next;
+        self.next += 1;
+        id
+    }
+    pub(crate) fn push(&mut self, mut item: Item) -> Id {
+        let id = self.alloc();
+        item.id = id;
+        self.items.push(Arc::new(item));
+        id
+    }
+    pub fn encode(&self) -> Result<String, String> {
+        serde_json::to_string_pretty(self).map_err(|e| e.to_string())
+    }
+    pub fn decode(data: &str) -> Result<Self, String> {
+        let doc: Self = serde_json::from_str(data).map_err(|e| e.to_string())?;
+        doc.validate()?;
+        Ok(doc)
+    }
+    pub fn validate(&self) -> Result<(), String> {
+        if self.version != 1 || self.next == 0 || self.next > 1 << 60 || self.items.len() > 100_000
+        {
+            return Err("Unsupported K-SG version or size".into());
+        }
+        let mut ids = HashMap::new();
+        for i in self.items() {
+            if !i.valid()
+                || i.id == 0
+                || i.id >= self.next
+                || ids.insert(i.id, i.kind.frame()).is_some()
+            {
+                return Err(format!("Invalid object #{}", i.id));
+            }
+        }
+        for i in self.items() {
+            if i.parent
+                .is_some_and(|p| i.kind.frame() || ids.get(&p) != Some(&true))
+                || i.group.is_some_and(|g| {
+                    i.kind.frame() || g == 0 || g >= self.next || ids.contains_key(&g)
+                })
+            {
+                return Err("Invalid frame or group".into());
+            }
+        }
+        self.validate_combinations()
+    }
+    pub fn scene(n: usize) -> Self {
+        let mut d = Self::default();
+        for i in 0..n {
+            let x = (i % 100) as f64 * 60.;
+            let y = (i / 100) as f64 * 60.;
+            d.push(Item::new(
+                if i % 2 == 0 {
+                    Kind::Ellipse
+                } else {
+                    Kind::Rectangle { radius: 6. }
+                },
+                Rect::new(x, y, x + 48., y + 48.),
+                0x353942,
+            ));
+        }
+        d
+    }
+}
+pub fn save_atomic(path: &Path, data: &str) -> Result<(), String> {
+    let run = || -> std::io::Result<()> {
+        let mut file = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
+        file.write_all(data.as_bytes())?;
+        file.as_file().sync_all()?;
+        file.persist(path)?;
+        Ok(())
+    };
+    run().map_err(|e| e.to_string())
+}
+
+#[derive(Clone, PartialEq)]
+struct Entry(AABB<[f64; 2]>, Id);
+impl RTreeObject for Entry {
+    type Envelope = AABB<[f64; 2]>;
+    fn envelope(&self) -> Self::Envelope {
+        self.0
+    }
+}
+fn envelope(r: Rect) -> AABB<[f64; 2]> {
+    AABB::from_corners([r.x0, r.y0], [r.x1, r.y1])
+}
+pub struct Evaluated {
+    pub rect: Rect,
+    pub path: BezPath,
+    /// None uses the source geometry. An empty path suppresses just this channel.
+    pub fill_area: Option<BezPath>,
+    pub stroke_area: Option<BezPath>,
+    entry: Entry,
+}
+impl Evaluated {
+    pub fn extent(&self) -> Rect {
+        let a = self.entry.0.lower();
+        let b = self.entry.0.upper();
+        Rect::new(a[0], a[1], b[0], b[1])
+    }
+    fn new(i: &Item, offset: Vec2) -> Self {
+        let rect = i.rect + offset;
+        let path = i.kind.path_with_corners(rect, &i.corner_overrides);
+        let pad = if i.stroke.is_some() { i.width / 2. } else { 0. };
+        let mut bounds = rect.union(path.bounding_box()).inflate(pad, pad);
+        let stroke_area = i.outlined().then(|| stroke_outline(i, &path));
+        if let Some(area) = &stroke_area
+            && !area.is_empty()
+        {
+            bounds = bounds.union(area.bounding_box());
+        }
+        Self {
+            rect,
+            path,
+            entry: Entry(envelope(bounds), i.id),
+            fill_area: None,
+            stroke_area,
+        }
+    }
+    pub fn hit(&self, i: &Item, p: Point, tolerance: f64) -> bool {
+        if i.kind.frame() {
+            return self.rect.contains(p);
+        }
+        let hit_area = |path: &BezPath, dist: f64| {
+            path.winding(p).abs() % 2 == 1
+                || path
+                    .segments()
+                    .any(|s| s.nearest(p, 0.01).distance_sq <= dist * dist)
+        };
+        if i.fill.is_some()
+            && i.appearance.fill_alpha > 0.
+            && hit_area(self.fill_area.as_ref().unwrap_or(&self.path), tolerance)
+        {
+            return true;
+        }
+        if i.stroke.is_some() && i.appearance.stroke_alpha > 0. && i.width > 0. {
+            if let Some(path) = &self.stroke_area {
+                return hit_area(path, tolerance);
+            }
+            return self
+                .path
+                .segments()
+                .any(|s| s.nearest(p, 0.01).distance_sq <= (tolerance + i.width / 2.).powi(2));
+        }
+        i.stroke.is_none()
+            && i.fill.is_none()
+            && self
+                .path
+                .segments()
+                .any(|s| s.nearest(p, 0.01).distance_sq <= tolerance * tolerance)
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Index {
+    pub slots: HashMap<Id, usize>,
+    pub cache: HashMap<Id, Evaluated>,
+    tree: RTree<Entry>,
+    children: HashMap<Id, Vec<Id>>,
+    pub roots: Vec<Id>,
+}
+impl Index {
+    pub fn new(d: &Document) -> Self {
+        let mut idx = Self::default();
+        for (k, i) in d.items().enumerate() {
+            idx.slots.insert(i.id, k);
+            if let Some(p) = i.parent {
+                idx.children.entry(p).or_default().push(i.id)
+            } else {
+                idx.roots.push(i.id)
+            }
+        }
+        let mut entries = Vec::with_capacity(d.items.len());
+        for i in d.items() {
+            let e = Evaluated::new(i, idx.offset(d, i.parent));
+            entries.push(e.entry.clone());
+            idx.cache.insert(i.id, e);
+        }
+        idx.tree = RTree::bulk_load(entries);
+        idx.refresh_effects(d);
+        idx
+    }
+    pub fn refresh_effects(&mut self, d: &Document) {
+        if d.combinations.is_empty() {
+            return;
+        }
+        // Restore raw geometry for every participant before evaluating the two independent channels.
+        let mut affected = std::collections::HashSet::new();
+        for fx in &d.combinations {
+            for &id in &fx.sources {
+                if !affected.insert(id) {
+                    continue;
+                }
+                let i = &d.items[self.slots[&id]];
+                let e = self.cache.get_mut(&id).unwrap();
+                self.tree.remove(&e.entry);
+                e.fill_area = None;
+                e.stroke_area = i.outlined().then(|| stroke_outline(i, &e.path));
+            }
+        }
+        for fx in &d.combinations {
+            let root = fx.sources[0];
+            if d.items[self.slots[&root]].hidden {
+                continue;
+            }
+            let output = combine(
+                fx,
+                fx.sources.iter().filter_map(|id| {
+                    let i = &*d.items[self.slots[id]];
+                    (!i.hidden).then_some((i, &self.cache[id].path))
+                }),
+            );
+            let mut result = Some(output);
+            for id in &fx.sources {
+                let e = self.cache.get_mut(id).unwrap();
+                let area = Some(result.take().unwrap_or_default());
+                match fx.channel {
+                    Channel::Fill => e.fill_area = area,
+                    Channel::Stroke => e.stroke_area = area,
+                }
+            }
+        }
+        for id in affected {
+            let i = &d.items[self.slots[&id]];
+            let e = self.cache.get_mut(&id).unwrap();
+            let pad = if i.stroke.is_some() {
+                i.width * 0.5
+            } else {
+                0.
+            };
+            let mut bounds = e.rect.union(e.path.bounding_box()).inflate(pad, pad);
+            for area in [&e.fill_area, &e.stroke_area].into_iter().flatten() {
+                if !area.is_empty() {
+                    bounds = bounds.union(area.bounding_box());
+                }
+            }
+            e.entry = Entry(envelope(bounds), id);
+            self.tree.insert(e.entry.clone());
+        }
+    }
+    pub fn offset(&self, d: &Document, parent: Option<Id>) -> Vec2 {
+        parent.map_or(Vec2::ZERO, |p| {
+            d.items[self.slots[&p]].rect.origin().to_vec2()
+        })
+    }
+    pub fn children(&self, id: Id) -> &[Id] {
+        self.children.get(&id).map_or(&[], Vec::as_slice)
+    }
+    pub fn update(&mut self, d: &Document, id: Id) {
+        let i = &d.items[self.slots[&id]];
+        let e = Evaluated::new(i, self.offset(d, i.parent));
+        self.tree.remove(&self.cache[&id].entry);
+        self.tree.insert(e.entry.clone());
+        self.cache.insert(id, e);
+        if i.kind.frame() {
+            for child in self.children(id).to_vec() {
+                self.update(d, child)
+            }
+        }
+    }
+    pub fn visible(&self, d: &Document, r: Rect) -> Vec<Id> {
+        let mut ids: Vec<_> = self
+            .tree
+            .locate_in_envelope_intersecting(envelope(r))
+            .map(|e| e.1)
+            .filter(|id| {
+                let i = &d.items[self.slots[id]];
+                !i.hidden && i.parent.is_none_or(|p| !d.items[self.slots[&p]].hidden)
+            })
+            .collect();
+        ids.sort_unstable_by_key(|id| {
+            let slot = self.slots[id];
+            let item = &d.items[slot];
+            (
+                item.parent.map(|p| self.slots[&p]).unwrap_or(slot),
+                !item.kind.frame(),
+                slot,
+            )
+        });
+        ids
+    }
+}

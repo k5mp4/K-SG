@@ -1,0 +1,301 @@
+{
+  "version": 1,
+  "next": 10,
+  "items": [
+    {
+      "id": 1,
+      "name": "01   /   Union + XOR",
+      "parent": null,
+      "group": null,
+      "rect": {
+        "x0": 0.0,
+        "y0": 0.0,
+        "x1": 300.0,
+        "y1": 300.0
+      },
+      "kind": {
+        "Frame": {
+          "clip": true
+        }
+      },
+      "fill": 16776695,
+      "stroke": null,
+      "width": 2.0
+    },
+    {
+      "id": 2,
+      "name": "02   /   Subtract + Intersect",
+      "parent": null,
+      "group": null,
+      "rect": {
+        "x0": 330.0,
+        "y0": 0.0,
+        "x1": 630.0,
+        "y1": 300.0
+      },
+      "kind": {
+        "Frame": {
+          "clip": true
+        }
+      },
+      "fill": 16776695,
+      "stroke": null,
+      "width": 2.0
+    },
+    {
+      "id": 3,
+      "name": "03   /   Join + Curvature",
+      "parent": null,
+      "group": null,
+      "rect": {
+        "x0": 660.0,
+        "y0": 0.0,
+        "x1": 960.0,
+        "y1": 300.0
+      },
+      "kind": {
+        "Frame": {
+          "clip": true
+        }
+      },
+      "fill": 16776695,
+      "stroke": null,
+      "width": 2.0
+    },
+    {
+      "id": 4,
+      "name": "A  ·  Indigo",
+      "parent": 1,
+      "group": null,
+      "rect": {
+        "x0": 53.0,
+        "y0": 53.0,
+        "x1": 207.0,
+        "y1": 207.0
+      },
+      "kind": "Ellipse",
+      "fill": 4278251,
+      "stroke": 1776673,
+      "width": 24.0
+    },
+    {
+      "id": 5,
+      "name": "B  ·  Mint",
+      "parent": 1,
+      "group": null,
+      "rect": {
+        "x0": 93.0,
+        "y0": 93.0,
+        "x1": 247.0,
+        "y1": 247.0
+      },
+      "kind": "Ellipse",
+      "fill": 44677,
+      "stroke": 1776673,
+      "width": 24.0
+    },
+    {
+      "id": 6,
+      "name": "C  ·  Petals",
+      "parent": 2,
+      "group": null,
+      "rect": {
+        "x0": 16.0,
+        "y0": 16.0,
+        "x1": 284.0,
+        "y1": 284.0
+      },
+      "kind": {
+        "Radial": {
+          "count": 9,
+          "outer": 1.0,
+          "inner": 0.58,
+          "outer_tension": 0.85,
+          "inner_tension": 0.35,
+          "roundness": 0.65,
+          "twist": 0.25,
+          "rotation": 0.0
+        }
+      },
+      "fill": 16733998,
+      "stroke": 4278251,
+      "width": 18.0
+    },
+    {
+      "id": 7,
+      "name": "D  ·  Aperture",
+      "parent": 2,
+      "group": null,
+      "rect": {
+        "x0": 72.0,
+        "y0": 72.0,
+        "x1": 228.0,
+        "y1": 228.0
+      },
+      "kind": "Ellipse",
+      "fill": 1776673,
+      "stroke": 4278251,
+      "width": 18.0
+    },
+    {
+      "id": 8,
+      "name": "E  ·  Left",
+      "parent": 3,
+      "group": null,
+      "rect": {
+        "x0": 40.0,
+        "y0": 82.0,
+        "x1": 142.0,
+        "y1": 169.0
+      },
+      "kind": {
+        "Path": [
+          {
+            "MoveTo": {
+              "x": 0.0,
+              "y": 1.0
+            }
+          },
+          {
+            "CurveTo": [
+              {
+                "x": 0.0,
+                "y": 0.4022988505747127
+              },
+              {
+                "x": 0.09803921568627505,
+                "y": 0.0
+              },
+              {
+                "x": 0.5098039215686274,
+                "y": 0.0
+              }
+            ]
+          },
+          {
+            "CurveTo": [
+              {
+                "x": 0.9215686274509807,
+                "y": 0.0
+              },
+              {
+                "x": 0.8431372549019613,
+                "y": 0.32183908045977017
+              },
+              {
+                "x": 1.0,
+                "y": 0.7816091954022988
+              }
+            ]
+          }
+        ]
+      },
+      "fill": null,
+      "stroke": 34168,
+      "width": 14.0,
+      "appearance": {
+        "fill_alpha": 1.0,
+        "stroke_alpha": 1.0,
+        "cap": "Round",
+        "join": "Miter"
+      }
+    },
+    {
+      "id": 9,
+      "name": "F  ·  Right",
+      "parent": 3,
+      "group": null,
+      "rect": {
+        "x0": 158.0,
+        "y0": 131.0,
+        "x1": 260.0,
+        "y1": 218.0
+      },
+      "kind": {
+        "Path": [
+          {
+            "MoveTo": {
+              "x": 0.0,
+              "y": 0.218390804597701
+            }
+          },
+          {
+            "CurveTo": [
+              {
+                "x": 0.15686274509803866,
+                "y": 0.6781609195402296
+              },
+              {
+                "x": 0.07843137254901933,
+                "y": 0.9999999999999998
+              },
+              {
+                "x": 0.4901960784313726,
+                "y": 0.9999999999999998
+              }
+            ]
+          },
+          {
+            "CurveTo": [
+              {
+                "x": 0.9019607843137258,
+                "y": 0.9999999999999998
+              },
+              {
+                "x": 1.0,
+                "y": 0.5977011494252873
+              },
+              {
+                "x": 1.0,
+                "y": 0.0
+              }
+            ]
+          }
+        ]
+      },
+      "fill": null,
+      "stroke": 34168,
+      "width": 14.0,
+      "appearance": {
+        "fill_alpha": 1.0,
+        "stroke_alpha": 1.0,
+        "cap": "Round",
+        "join": "Miter"
+      }
+    }
+  ],
+  "combinations": [
+    {
+      "channel": "Fill",
+      "operation": "Union",
+      "sources": [
+        4,
+        5
+      ]
+    },
+    {
+      "channel": "Stroke",
+      "operation": "Xor",
+      "sources": [
+        4,
+        5
+      ]
+    },
+    {
+      "channel": "Fill",
+      "operation": "Subtract",
+      "sources": [
+        6,
+        7
+      ]
+    },
+    {
+      "channel": "Stroke",
+      "operation": "Intersect",
+      "sources": [
+        6,
+        7
+      ]
+    }
+  ]
+}

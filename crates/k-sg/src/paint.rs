@@ -1,0 +1,545 @@
+use super::*;
+use gpui::{
+    App, BorderStyle, Bounds, ContentMask, PathBuilder, Pixels, TextRun, Window, fill, font,
+    outline, point, px, quad, rgb, rgba, size,
+};
+use k_sg_core::{BezPath, PathEl};
+
+pub fn pos(p: Point) -> gpui::Point<Pixels> {
+    point(px(p.x as f32), px(p.y as f32))
+}
+fn bounds(r: Rect) -> Bounds<Pixels> {
+    Bounds::new(
+        pos(r.origin()),
+        size(px(r.width() as f32), px(r.height() as f32)),
+    )
+}
+#[derive(Default)]
+pub struct Cache {
+    view: Option<(Camera, Point)>,
+    meshes: std::collections::HashMap<(Id, bool), (BezPath, f64, gpui::Path<Pixels>)>,
+}
+impl Cache {
+    fn begin(&mut self, camera: Camera, center: Point) {
+        if self.view != Some((camera, center)) {
+            self.meshes.clear();
+            self.view = Some((camera, center));
+        }
+    }
+    fn draw(
+        &mut self,
+        w: &mut Window,
+        id: Id,
+        data: &BezPath,
+        map: impl Fn(Point) -> Point,
+        width: Option<f64>,
+        color: gpui::Rgba,
+    ) {
+        if let Some(mesh) = self.mesh(id, data, map, width) {
+            w.paint_path(mesh, color)
+        }
+    }
+    fn mesh(
+        &mut self,
+        id: Id,
+        data: &BezPath,
+        map: impl Fn(Point) -> Point,
+        width: Option<f64>,
+    ) -> Option<gpui::Path<Pixels>> {
+        let key = (id, width.is_some());
+        let weight = width.unwrap_or_default();
+        if let Some((src, stroke, mesh)) = self.meshes.get(&key)
+            && *stroke == weight
+            && src == data
+        {
+            return Some(mesh.clone());
+        }
+        let mesh = build(data, map, width)?;
+        if data.elements().len() <= 512
+            && (self.meshes.len() < 256 || self.meshes.contains_key(&key))
+        {
+            self.meshes
+                .insert(key, (data.clone(), weight, mesh.clone()));
+        }
+        Some(mesh)
+    }
+}
+
+pub fn path(
+    w: &mut Window,
+    data: &BezPath,
+    map: impl Fn(Point) -> Point,
+    width: Option<f64>,
+    color: u32,
+) {
+    if let Some(path) = build(data, map, width) {
+        w.paint_path(path, rgb(color))
+    }
+}
+fn build(
+    data: &BezPath,
+    map: impl Fn(Point) -> Point,
+    width: Option<f64>,
+) -> Option<gpui::Path<Pixels>> {
+    let mut b = match width {
+        Some(v) if v <= 0. => return None,
+        Some(v) => PathBuilder::stroke(px(v as f32)),
+        None => PathBuilder::fill(),
+    };
+    let p = |v| pos(map(v));
+    for e in data.elements() {
+        match *e {
+            PathEl::MoveTo(v) => b.move_to(p(v)),
+            PathEl::LineTo(v) => b.line_to(p(v)),
+            PathEl::QuadTo(a, v) => b.curve_to(p(v), p(a)),
+            PathEl::CurveTo(a, c, v) => b.cubic_bezier_to(p(v), p(a), p(c)),
+            PathEl::ClosePath => b.close(),
+        }
+    }
+    b.build().ok()
+}
+fn label(w: &mut Window, cx: &mut App, p: Point, text: String, ink: u32) {
+    let text = text.replace(['\n', '\r'], " ");
+    let run = TextRun {
+        len: text.len(),
+        font: font("Segoe UI"),
+        color: rgb(ink).into(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let line = w
+        .text_system()
+        .shape_line(text.into(), px(12.), &[run], None);
+    let _ = line.paint(pos(p), px(18.), w, cx);
+}
+impl Studio {
+    pub fn draw(&mut self, w: &mut Window, cx: &mut App, b: Bounds<Pixels>) {
+        let cam = self.camera;
+        let z = cam.zoom;
+        let center = pt(b.center());
+        let map = |v| center + cam.screen(v).to_vec2();
+        let screen =
+            |r: Rect| Rect::from_origin_size(map(r.origin()), (r.width() * z, r.height() * z));
+        let size = Vec2::new(
+            f32::from(b.size.width) as f64,
+            f32::from(b.size.height) as f64,
+        );
+        let view = Rect::from_center_size(cam.center, ((size.x + 80.) / z, (size.y + 80.) / z));
+        let theme = self.theme();
+        w.with_content_mask(Some(ContentMask { bounds: b }), |w| {
+            let ed = &self.editor;
+            self.cache.begin(cam, center);
+            let visible = ed.visible(view);
+            if self.grid {
+                // Opaque frames cover the dots underneath. Only inspect a bounded set.
+                let covers: Vec<_> = visible
+                    .iter()
+                    .filter_map(|&id| {
+                        let i = ed.item(id);
+                        (i.kind.frame() && i.fill.is_some() && i.appearance.fill_alpha == 1.)
+                            .then(|| screen(ed.eval(id).rect).inflate(-2., -2.))
+                    })
+                    .take(8)
+                    .collect();
+                let step = cam.grid() * z;
+                let origin = map(Point::ZERO) - pt(b.origin);
+                let mut x = origin.x.rem_euclid(step);
+                while x < size.x {
+                    let mut y = origin.y.rem_euclid(step);
+                    while y < size.y {
+                        let dot = Rect::from_origin_size(
+                            pt(b.origin) + Vec2::new(x.floor(), y.floor()),
+                            (1.5, 1.5),
+                        );
+                        if !covers.iter().any(|r| r.contains(dot.origin())) {
+                            w.paint_quad(fill(bounds(dot), rgb(theme.dot)).corner_radii(px(0.75)));
+                        }
+                        y += step;
+                    }
+                    x += step;
+                }
+            }
+            for id in visible {
+                let i = ed.item(id);
+                let e = ed.eval(id);
+                let r = screen(e.rect);
+                if i.kind.frame() {
+                    let base = bounds(r);
+                    w.paint_quad(outline(base, rgba(0x10152224), BorderStyle::Solid));
+                    label(
+                        w,
+                        cx,
+                        r.origin() + Vec2::new(0., -24.),
+                        i.name.clone(),
+                        if ed.primary() == Some(id) {
+                            theme.accent
+                        } else {
+                            theme.muted
+                        },
+                    );
+                }
+                w.with_content_mask(
+                    ed.clip(id).map(|r| ContentMask {
+                        bounds: bounds(screen(r)),
+                    }),
+                    |w| {
+                        let tint =
+                            |c: u32, alpha: f64| rgba((c << 8) | (alpha * 255.).round() as u32);
+                        if let Some(c) = i.fill {
+                            let ink = tint(c, i.appearance.fill_alpha);
+                            match i.kind {
+                                _ if e.fill_area.is_some() => {
+                                    let area = e.fill_area.as_ref().unwrap();
+                                    if !area.is_empty() {
+                                        self.cache.draw(w, id, area, map, None, ink)
+                                    }
+                                }
+                                Kind::Frame { .. } => w.paint_quad(fill(bounds(r), ink)),
+                                Kind::Rectangle { radius } => {
+                                    let [top_left, top_right, bottom_right, bottom_left] =
+                                        rectangle_radii(e.rect, radius, &i.corner_overrides)
+                                            .map(|v| px((v * z) as f32));
+                                    w.paint_quad(fill(bounds(r), ink).corner_radii(gpui::Corners {
+                                        top_left,
+                                        top_right,
+                                        bottom_right,
+                                        bottom_left,
+                                    }))
+                                }
+                                Kind::Ellipse if (r.width() - r.height()).abs() < 0.001 => w
+                                    .paint_quad(
+                                        fill(bounds(r), ink)
+                                            .corner_radii(px((r.width() * 0.5) as f32)),
+                                    ),
+                                _ => self.cache.draw(w, id, &e.path, map, None, ink),
+                            }
+                        }
+                        if let Some(c) = i.stroke {
+                            let ink = tint(c, i.appearance.stroke_alpha);
+                            if let Some(area) = &e.stroke_area {
+                                // Document IDs use the low 60 bits. Reserve a separate fill mesh for outlines.
+                                if !area.is_empty() {
+                                    self.cache.draw(w, id | (1 << 63), area, map, None, ink)
+                                }
+                            } else {
+                                self.cache.draw(w, id, &e.path, map, Some(i.width * z), ink)
+                            }
+                        }
+                        if self.hover == Some(id) && !ed.selected().contains(&id) && !ed.dragging()
+                        {
+                            path(w, &e.path, map, Some(1.5), theme.accent)
+                        }
+                    },
+                );
+            }
+            for g in ed.guides() {
+                let p = map(g.target);
+                let mut line = BezPath::new();
+                if g.axis == 0 {
+                    line.move_to((p.x, pt(b.origin).y));
+                    line.line_to((p.x, pt(b.origin).y + size.y));
+                } else {
+                    line.move_to((pt(b.origin).x, p.y));
+                    line.line_to((pt(b.origin).x + size.x, p.y));
+                }
+                path(w, &line, |p| p, Some(1.), 0xef408c);
+                marker(w, p, true, true, 0xef408c);
+            }
+            if let Some(rect) = ed.marquee() {
+                let box_bounds = bounds(screen(rect));
+                w.paint_quad(fill(box_bounds, rgba((theme.accent << 8) | 28)));
+                w.paint_quad(outline(box_bounds, rgb(theme.accent), BorderStyle::Dashed));
+            }
+            if self.tool == Tool::Pen {
+                self.draw_pen(w, map, theme.accent);
+                return;
+            }
+            if self.tool == Tool::Direct
+                && let Some(id) = ed.curve_id()
+            {
+                let data = &ed.eval(id).path;
+                path(w, data, map, Some(1.35), theme.accent);
+                if self.comb {
+                    let (teeth, envelope) = curvature_comb(data, z, 1.);
+                    if !teeth.is_empty() {
+                        path(w, &teeth, map, Some(0.85), 0x059888);
+                        path(w, &envelope, map, Some(1.5), 0x03786f);
+                    }
+                }
+                let handles = curve_handles(data);
+                let mut guide = BezPath::new();
+                for h in &handles {
+                    if let Some(p) = h.origin {
+                        guide.move_to(map(p));
+                        guide.line_to(map(h.at));
+                        if let Some(PathEl::QuadTo(_, end)) = match h.target {
+                            CurveTarget::Control(i, _) => data.elements().get(i),
+                            _ => None,
+                        } {
+                            guide.line_to(map(*end));
+                        }
+                    }
+                }
+                if !guide.elements().is_empty() {
+                    path(w, &guide, |p| p, Some(1.), theme.accent)
+                }
+                if let Some((other, end)) = ed.join_target()
+                    && let Some(&k) = ed.anchors().first()
+                    && let Some(start) = data.elements().get(k).and_then(|e| e.end_point())
+                {
+                    path(w, &ed.eval(other).path, map, Some(1.35), theme.accent);
+                    let mut link = BezPath::new();
+                    link.move_to(map(start));
+                    link.line_to(map(end));
+                    path(w, &link, |p| p, Some(1.3), 0xef408c);
+                    marker(w, map(end), false, true, theme.accent);
+                }
+                for h in handles {
+                    let active = match h.target {
+                        CurveTarget::Anchor(k) => ed.anchors().contains(&k),
+                        _ => self.target == Some(h.target),
+                    } || self.curve_hover == Some(h.target);
+                    marker(w, map(h.at), h.origin.is_some(), active, theme.accent);
+                    if ed.dragging()
+                        && ed.marquee().is_none()
+                        && self.target == Some(h.target)
+                        && let CurveTarget::Anchor(_) = h.target
+                    {
+                        let pos = map(h.at) + Vec2::new(15., -30.);
+                        w.paint_quad(
+                            fill(
+                                bounds(Rect::from_origin_size(pos, (152., 23.))),
+                                rgb(theme.accent),
+                            )
+                            .corner_radii(px(5.)),
+                        );
+                        label(
+                            w,
+                            cx,
+                            pos + Vec2::new(7., 2.),
+                            format!("X {:.1}    Y {:.1}", h.at.x, h.at.y),
+                            0xffffff,
+                        );
+                    }
+                }
+                return;
+            }
+            for &id in ed.selected() {
+                if ed.in_combination(id) {
+                    path(w, &ed.eval(id).path, map, Some(1.15), theme.accent);
+                }
+            }
+            if let Some(r) = ed.original() {
+                w.paint_quad(outline(
+                    bounds(screen(r)),
+                    rgba(0x6674e785),
+                    BorderStyle::Dashed,
+                ))
+            }
+            if let Some(r) = ed.bounds(true) {
+                let sr = screen(r);
+                w.paint_quad(outline(bounds(sr), rgb(theme.accent), BorderStyle::Solid));
+                if ed.selected().len() > 1 {
+                    for &id in ed.selected() {
+                        w.paint_quad(outline(
+                            bounds(screen(ed.eval(id).rect)),
+                            rgba(0x6674e785),
+                            BorderStyle::Solid,
+                        ))
+                    }
+                }
+                for (handle, p) in ed.handles(z) {
+                    let p = map(p);
+                    let selected =
+                        matches!(handle, Handle::Round(k) if ed.radial_corner() == Some(k));
+                    let hot = self.hot == Some(handle) || selected;
+                    let corner = matches!(handle, Handle::Corner(_));
+                    if handle == Handle::Rotate
+                        || (!corner && hot && !matches!(handle, Handle::Round(_)))
+                    {
+                        let mut l = BezPath::new();
+                        l.move_to(if handle == Handle::Rotate {
+                            p + (sr.center() - p).normalize() * 22.
+                        } else {
+                            sr.center()
+                        });
+                        l.line_to(p);
+                        path(w, &l, |p| p, Some(1.), theme.accent)
+                    }
+                    let n = if hot {
+                        13.
+                    } else if corner {
+                        8.
+                    } else {
+                        11.
+                    };
+                    let fill = if selected {
+                        0xff9e19
+                    } else if let Handle::Round(k) = handle {
+                        if hot
+                            || ed
+                                .item(ed.primary().unwrap())
+                                .corner_overrides
+                                .contains_key(&k)
+                        {
+                            theme.accent
+                        } else {
+                            0xffffff
+                        }
+                    } else if corner && !hot {
+                        0xffffff
+                    } else if handle == Handle::Inner {
+                        0xffb020
+                    } else {
+                        theme.accent
+                    };
+                    let edge = if fill == 0xffffff {
+                        theme.accent
+                    } else {
+                        0xffffff
+                    };
+                    w.paint_quad(quad(
+                        bounds(Rect::from_center_size(p, (n, n))),
+                        px(if corner { 1. } else { 8. }),
+                        rgb(fill),
+                        px(1.5),
+                        rgb(edge),
+                        BorderStyle::Solid,
+                    ));
+                }
+                if ed.dragging() {
+                    let p = Point::new(sr.center().x - 48., sr.y1 + 12.);
+                    w.paint_quad(
+                        fill(
+                            bounds(Rect::from_origin_size(p, (96., 22.))),
+                            rgb(theme.accent),
+                        )
+                        .corner_radii(px(4.)),
+                    );
+                    label(
+                        w,
+                        cx,
+                        p + Vec2::new(10., 2.),
+                        format!("{:.0}  ×  {:.0}", r.width(), r.height()),
+                        0xffffff,
+                    );
+                }
+            }
+        });
+    }
+}
+fn marker(w: &mut Window, p: Point, round: bool, active: bool, accent: u32) {
+    let size = if active { 10. } else { 8. };
+    let (inside, edge) = if active || round {
+        (accent, 0xffffff)
+    } else {
+        (0xffffff, accent)
+    };
+    w.paint_quad(quad(
+        bounds(Rect::from_center_size(p, (size, size))),
+        px(if round { 6. } else { 1. }),
+        rgb(inside),
+        px(1.5),
+        rgb(edge),
+        BorderStyle::Solid,
+    ))
+}
+impl Studio {
+    fn draw_pen(&self, w: &mut Window, map: impl Fn(Point) -> Point + Copy, accent: u32) {
+        let pen = &self.pen;
+        if !pen.active() {
+            return;
+        }
+        let closing =
+            pen.can_close() && pen.closes(self.cursor, self.camera.zoom) && !pen.pressing();
+        let ghost = (!pen.pressing()
+            && self
+                .view
+                .contains(self.view.center() + self.camera.screen(self.cursor).to_vec2()))
+        .then_some(self.cursor);
+        let draft = pen.path(closing, ghost);
+        if draft.elements().len() > 1 {
+            path(w, &draft, map, Some(1.8), accent)
+        }
+        for (j, n) in pen.nodes().iter().enumerate() {
+            if n.tangent != Vec2::ZERO {
+                let a = map(n.point - n.tangent);
+                let b = map(n.point + n.tangent);
+                let mut line = BezPath::new();
+                line.move_to(a);
+                line.line_to(b);
+                path(w, &line, |v| v, Some(1.), accent);
+                marker(w, a, true, false, accent);
+                marker(w, b, true, false, accent)
+            }
+            marker(
+                w,
+                map(n.point),
+                closing && j == 0,
+                j + 1 == pen.nodes().len() || closing && j == 0,
+                accent,
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn meshes_respect_geometry_stroke_and_view() {
+        let mut cache = Cache::default();
+        let camera = Camera::default();
+        cache.begin(camera, Point::ZERO);
+        let rect = Rect::new(0., 0., 200., 200.);
+        let a = Kind::Ellipse.path(rect);
+        let b = Kind::Superellipse(4.).path(rect);
+        let reuse = |_| panic!("unchanged geometry was rebuilt");
+        cache.mesh(1, &a, |v| v, None).unwrap();
+        cache.mesh(1, &a, |v| v, Some(2.)).unwrap();
+        cache.begin(camera, Point::ZERO);
+        cache.mesh(1, &a, reuse, None).unwrap();
+        cache.mesh(1, &a, reuse, Some(2.)).unwrap();
+        cache.mesh(1, &b, |v| v, None).unwrap();
+        cache.mesh(1, &a, |v| v, Some(3.)).unwrap();
+        assert_eq!(cache.meshes[&(1, false)].0, b);
+        assert_eq!(cache.meshes[&(1, true)].1, 3.);
+        cache.begin(camera, Point::new(5., 6.));
+        assert!(cache.meshes.is_empty());
+        cache.mesh(1, &a, |v| v, None).unwrap();
+        cache.begin(Camera { zoom: 2., ..camera }, Point::new(5., 6.));
+        assert!(cache.meshes.is_empty());
+    }
+
+    #[test]
+    #[ignore = "manual CPU timing for static GPUI fill paths"]
+    fn measure_tessellation() {
+        use std::{hint::black_box, time::Instant};
+        let data = Kind::Radial(Radial {
+            count: 96,
+            ..Radial::default()
+        })
+        .path(Rect::new(0., 0., 240., 240.));
+        let mut cache = Cache::default();
+        cache.mesh(1, &data, |v| v, None).unwrap();
+        assert!(!cache.meshes.is_empty());
+        for cached in [false, true] {
+            let start = Instant::now();
+            let n = 1000;
+            for _ in 0..n {
+                let mesh = if cached {
+                    cache.mesh(1, black_box(&data), |v| v, None)
+                } else {
+                    build(black_box(&data), |v| v, None)
+                };
+                black_box(mesh.unwrap());
+            }
+            println!(
+                "cached={cached} {:.2} us/path",
+                start.elapsed().as_secs_f64() * 1e6 / n as f64
+            );
+        }
+    }
+}

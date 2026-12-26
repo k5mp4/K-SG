@@ -1,0 +1,20 @@
+[workspace]
+members = ["crates/k-sg", "crates/k-sg-core"]
+resolver = "3"
+
+[profile.dev]
+debug = 0
+incremental = false
+
+# Keep the editor debuggable while optimizing hot paths in dependencies.
+[profile.dev.package.gpui]
+opt-level = 1
+
+[profile.dev.package.lyon_tessellation]
+opt-level = 2
+
+[profile.dev.package.taffy]
+opt-level = 2
+
+[profile.dev.package.kurbo]
+opt-level = 2

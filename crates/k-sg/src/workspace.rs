@@ -1,0 +1,409 @@
+//! Layer hierarchy and floating tool palette.
+use super::*;
+use crate::icons::*;
+use gpui::{Div, FontWeight, div, rgb, uniform_list};
+use std::collections::HashSet;
+
+#[derive(Default)]
+pub struct Layers {
+    collapsed: HashSet<Id>,
+    order: Vec<Id>,
+    generation: Option<(u64, usize)>,
+}
+impl Layers {
+    pub fn toggle(&mut self, id: Id) {
+        if !self.collapsed.insert(id) {
+            self.collapsed.remove(&id);
+        }
+        self.generation = None
+    }
+    fn sync(&mut self, ed: &Editor) {
+        let generation = (ed.revision(), ed.roots().len());
+        if self.generation == Some(generation) {
+            return;
+        }
+        self.order.clear();
+        for &root in ed.roots().iter().rev() {
+            self.order.push(root);
+            if !self.collapsed.contains(&root) {
+                self.order.extend(ed.children(root).iter().rev())
+            }
+        }
+        self.generation = Some(generation)
+    }
+}
+
+struct Tip(String);
+impl Render for Tip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .bg(rgb(0x24262e))
+            .rounded(px(5.))
+            .py(px(5.))
+            .px(px(9.))
+            .text_color(rgb(0xffffff))
+            .text_size(px(12.))
+            .child(self.0.clone())
+    }
+}
+fn row() -> Div {
+    div().flex().items_center()
+}
+impl Studio {
+    fn layer_row(&self, id: Id, cx: &mut Context<Self>) -> Div {
+        let t = self.theme();
+        let i = self.editor.item(id);
+        let active = self.editor.selected().contains(&id);
+        let muted = self.editor.hidden(id);
+        let color = if muted {
+            t.dot
+        } else if active {
+            t.accent
+        } else {
+            t.ink
+        };
+        let frame = i.kind.frame();
+        let symbol = match i.kind {
+            Kind::Frame { .. } => FRAME,
+            Kind::Ellipse => ELLIPSE,
+            Kind::Rectangle { .. } => RECT,
+            Kind::Superellipse(_) => SUPER,
+            Kind::Radial(_) => RADIAL,
+            Kind::Path(_) => CURVE,
+        };
+        let mut line = row()
+            .w_full()
+            .h(px(31.))
+            .rounded(px(5.))
+            .pl(px(if i.parent.is_some() { 19. } else { 0. }))
+            .when(active, |b| b.bg(rgb(t.selected)))
+            .when(!active && self.hover == Some(id), |b| b.bg(rgb(t.field)));
+        if frame && !self.editor.children(id).is_empty() {
+            let glyph = if self.layers.collapsed.contains(&id) {
+                NEXT
+            } else {
+                DOWN
+            };
+            line = line.child(
+                self.button(cx, format!("fold{id}"), Action::Collapse(id))
+                    .px_0()
+                    .w(px(21.))
+                    .child(icon(glyph, color, 14.)),
+            )
+        } else {
+            line = line.child(div().w(px(21.)))
+        }
+        let title = row()
+            .id(("layer", id))
+            .h_full()
+            .min_w_0()
+            .flex_1()
+            .cursor_pointer()
+            .gap(px(8.))
+            .text_color(rgb(color))
+            .text_size(px(12.5))
+            .rounded(px(4.))
+            .when(!active, |b| b.hover(move |s| s.bg(rgb(t.field))))
+            .when(frame, |b| b.font_weight(FontWeight::SEMIBOLD))
+            .child(icon(
+                symbol,
+                if muted {
+                    t.dot
+                } else if frame {
+                    color
+                } else {
+                    i.fill.or(i.stroke).unwrap_or(color)
+                },
+                15.,
+            ))
+            .child(div().truncate().flex_1().child(i.name.clone()))
+            .when(self.editor.in_combination(id), |b| {
+                b.child(
+                    div()
+                        .text_color(rgb(t.accent))
+                        .bg(rgb(t.selected))
+                        .rounded(px(4.))
+                        .px(px(4.))
+                        .text_size(px(10.))
+                        .child("FX"),
+                )
+            })
+            .when(i.group.is_some(), |b| b.child(icon(STACK, t.muted, 12.)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |s, e: &MouseDownEvent, w, cx| {
+                    if s.editor.hidden(id) {
+                        return;
+                    }
+                    let direct = s.tool == Tool::Direct;
+                    s.act(
+                        Action::Tool(if direct { Tool::Direct } else { Tool::Select }),
+                        w,
+                        cx,
+                    );
+                    s.editor.select(Some(id), e.modifiers.shift);
+                    if e.click_count >= 2 {
+                        s.act(Action::Rename, w, cx)
+                    }
+                    cx.notify()
+                }),
+            );
+        line.child(title).child(
+            self.button(cx, format!("eye{id}"), Action::Visibility(id))
+                .w(px(26.))
+                .px_0()
+                .child(icon(
+                    if i.hidden { CLOSED } else { EYE },
+                    if i.hidden { t.accent } else { t.muted },
+                    15.,
+                )),
+        )
+    }
+    pub fn layer_panel(&mut self, cx: &mut Context<Self>) -> Div {
+        let t = self.theme();
+        self.layers.sync(&self.editor);
+        let n = self.layers.order.len();
+        let list = uniform_list(
+            "layers",
+            n,
+            cx.processor(|s, range: std::ops::Range<usize>, _, cx| {
+                range
+                    .filter_map(|ix| s.layers.order.get(ix).map(|&id| s.layer_row(id, cx)))
+                    .collect()
+            }),
+        )
+        .h_full()
+        .w_full();
+        let mut footer = row()
+            .gap(px(3.))
+            .px(px(10.))
+            .h(px(45.))
+            .flex_none()
+            .border_t_1()
+            .border_color(rgb(t.edge));
+        for (name, glyph, cmd) in [
+            ("Raise", RAISE, Command::Raise),
+            ("Lower", LOWER, Command::Lower),
+            ("Duplicate", DUPLICATE, Command::Duplicate),
+        ] {
+            footer = footer.child(
+                self.button(cx, name, Action::Edit(cmd))
+                    .px_0()
+                    .size(px(28.))
+                    .child(icon(glyph, t.muted, 16.))
+                    .tooltip(move |_, cx| cx.new(|_| Tip(name.into())).into()),
+            )
+        }
+        footer = footer.child(div().flex_1()).child(
+            self.text_button(cx, "Export all", Action::ExportAll)
+                .text_size(px(12.)),
+        );
+        div()
+            .flex()
+            .flex_col()
+            .w(px(LEFT as f32))
+            .h_full()
+            .flex_none()
+            .border_r_1()
+            .border_color(rgb(t.edge))
+            .child(
+                row()
+                    .px(px(15.))
+                    .gap(px(8.))
+                    .h(px(46.))
+                    .flex_none()
+                    .border_b_1()
+                    .border_color(rgb(t.edge))
+                    .child(icon(STACK, t.muted, 16.))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Layers"))
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .text_color(rgb(t.muted))
+                            .text_size(px(12.))
+                            .child(n.to_string()),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .p(px(7.))
+                    .when(n == 0, |b| {
+                        b.child(div().p(px(12.)).text_color(rgb(t.muted)).child("No layers"))
+                    })
+                    .when(n > 0, |b| b.child(list)),
+            )
+            .child(footer)
+    }
+
+    pub fn dock(&self, cx: &mut Context<Self>) -> Div {
+        let t = self.theme();
+        let mut dock = div()
+            .absolute()
+            .bottom(px(17.))
+            .left_0()
+            .right_0()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(5.));
+        if self.palette {
+            let mut presets = row()
+                .occlude()
+                .p(px(5.))
+                .gap(px(2.))
+                .rounded(px(10.))
+                .border_1()
+                .border_color(rgb(t.edge))
+                .bg(rgb(t.panel))
+                .shadow_sm();
+            for tool in PRESETS {
+                let active = self.tool == tool;
+                let color = if active { 0xffffff } else { t.ink };
+                let thumb = icon(tool.name(), color, 20.);
+                presets = presets.child(
+                    self.button(cx, format!("preset-{}", tool.name()), Action::Tool(tool))
+                        .px_0()
+                        .w(px(49.))
+                        .h(px(45.))
+                        .gap(px(2.))
+                        .flex_col()
+                        .rounded(px(6.))
+                        .when(active, |b| b.bg(rgb(t.accent)))
+                        .child(thumb)
+                        .child(
+                            div()
+                                .text_size(px(9.5))
+                                .text_color(rgb(if active { color } else { t.muted }))
+                                .child(if tool == Tool::Super {
+                                    "Squircle"
+                                } else {
+                                    tool.name()
+                                }),
+                        ),
+                );
+            }
+            dock = dock.child(presets)
+        }
+        let mut bar = row()
+            .occlude()
+            .p(px(6.))
+            .gap(px(3.))
+            .rounded(px(12.))
+            .border_1()
+            .border_color(rgb(t.edge))
+            .bg(rgb(t.panel))
+            .shadow_md();
+        for (tool, d, key) in [
+            (Tool::Select, POINTER, "V"),
+            (Tool::Direct, DIRECT, "A"),
+            (Tool::Pan, HAND, "H"),
+            (Tool::Pen, PEN, "P"),
+            (Tool::Frame, FRAME, "F"),
+            (Tool::Radial, RADIAL, "S"),
+        ] {
+            if tool == Tool::Pen {
+                bar = bar.child(self.separator())
+            }
+            let active = tool == self.tool;
+            bar = bar.child(
+                self.button(cx, tool.name(), Action::Tool(tool))
+                    .px_0()
+                    .size(px(36.))
+                    .rounded(px(7.))
+                    .relative()
+                    .when(active, |b| b.bg(rgb(t.accent)))
+                    .child(icon(d, if active { 0xffffff } else { t.ink }, 20.))
+                    .child(
+                        div()
+                            .absolute()
+                            .right(px(3.))
+                            .bottom(px(1.))
+                            .text_size(px(8.))
+                            .text_color(rgb(if active { 0xffffff } else { t.muted }))
+                            .child(key),
+                    )
+                    .tooltip(move |_, cx| {
+                        cx.new(|_| Tip(format!("{}   {key}", tool.name()))).into()
+                    }),
+            )
+        }
+        bar = bar.child(self.separator());
+        for (active, d, label, action) in [
+            (self.editor.snap, SNAP, "Snap  X", Action::Snap),
+            (self.grid, GRID, "Grid  G", Action::Grid),
+            (
+                self.palette,
+                if self.palette { DOWN } else { UP },
+                "Shape presets",
+                Action::Palette,
+            ),
+        ] {
+            bar = bar.child(
+                self.button(cx, label, action)
+                    .px_0()
+                    .size(px(32.))
+                    .when(active, |b| b.bg(rgb(t.selected)))
+                    .child(icon(d, if active { t.accent } else { t.muted }, 17.))
+                    .tooltip(move |_, cx| cx.new(|_| Tip(label.into())).into()),
+            )
+        }
+        dock.child(bar)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::AssetSource;
+
+    #[test]
+    fn glyphs_and_presets_produce_valid_svg_paths() {
+        for key in [
+            DIRECT, PEN, CURVE, EYE, CLOSED, RAISE, LOWER, DUPLICATE, DOWN, UP, NEXT, STACK,
+            POINTER, FRAME, RECT, ELLIPSE, RADIAL, SUPER, HAND, UNDO, REDO, EXPORT, THEME, GRID,
+            SNAP, LOGO,
+        ]
+        .into_iter()
+        .chain(PRESETS.map(Tool::name))
+        {
+            let bytes = Icons.load(key).unwrap().unwrap();
+            let xml = std::str::from_utf8(&bytes).unwrap();
+            let data = xml
+                .split_once(" d=\"")
+                .unwrap()
+                .1
+                .split('"')
+                .next()
+                .unwrap();
+            let path = BezPath::from_svg(data).unwrap_or_else(|err| panic!("{key}: {err:?}"));
+            assert!(
+                path.is_finite() && path.segments().next().is_some(),
+                "{key}"
+            );
+        }
+    }
+
+    #[test]
+    fn layers_follow_stacking_collapse_and_undo() {
+        let mut ed = Editor::new(Document::sample());
+        let mut layers = Layers::default();
+        layers.sync(&ed);
+        let original = layers.order.clone();
+        let frame = original[0];
+        assert_eq!(Some(&original[1]), ed.children(frame).last());
+        layers.toggle(frame);
+        layers.sync(&ed);
+        assert_eq!(layers.order, vec![frame]);
+        layers.toggle(frame);
+        ed.select(Some(original[1]), false);
+        ed.command(Command::Duplicate);
+        layers.sync(&ed);
+        assert!(layers.order.len() > original.len());
+        ed.undo();
+        layers.sync(&ed);
+        assert_eq!(layers.order, original);
+    }
+}

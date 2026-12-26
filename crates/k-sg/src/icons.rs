@@ -1,0 +1,75 @@
+use super::*;
+pub const DIRECT: &str = "M5 3L20 13L13 14L10 21ZM13 14L18 21";
+pub const PEN: &str = "M3 3L16 6L20 14L14 20L6 16ZM3 3L10 10M11 9A2 2 0 1 0 11.1 9M13 21L21 13";
+pub const CURVE: &str = "M3 18C4 3 20 21 21 6M2 16H5V19H2ZM19 4H22V7H19Z";
+pub const EYE: &str = "M2 12Q12 -1 22 12Q12 25 2 12ZM15 12A3 3 0 1 1 9 12A3 3 0 1 1 15 12";
+pub const CLOSED: &str = "M3 8Q12 20 21 8M7 12L4 16M12 14V19M17 12L20 16";
+pub const RAISE: &str = "M5 12L12 5L19 12M12 5V21";
+pub const LOWER: &str = "M5 12L12 19L19 12M12 19V3";
+pub const DUPLICATE: &str = "M8 8H20V20H8ZM4 15H3V3H15V5";
+pub const DOWN: &str = "M5 9L12 16L19 9";
+pub const UP: &str = "M5 15L12 8L19 15";
+pub const NEXT: &str = "M9 5L16 12L9 19";
+pub const STACK: &str = "M2 8L12 3L22 8L12 13ZM2 12L12 17L22 12M2 16L12 21L22 16";
+pub const POINTER: &str = "M4 3L20 13L13 14L10 21Z";
+pub const FRAME: &str = "M7 2V22M17 2V22M2 7H22M2 17H22";
+pub const RECT: &str = "M4 4H20V20H4Z";
+pub const ELLIPSE: &str = "M12 3C24 3 24 21 12 21C0 21 0 3 12 3Z";
+pub const RADIAL: &str = "M12 1L14.4 6.5L20 4L17.5 9.6L23 12L17.5 14.4L20 20L14.4 17.5L12 23L9.6 17.5L4 20L6.5 14.4L1 12L6.5 9.6L4 4L9.6 6.5Z";
+pub const SUPER: &str = "M12 3C19 3 21 5 21 12S19 21 12 21S3 19 3 12S5 3 12 3Z";
+pub const HAND: &str = "M6 13V6Q7.6 3.5 9.2 6V11V3.6Q11 1 12.5 3.6V11V4.5Q14.3 2 16 4.5V12V7Q17.8 4.5 19.5 7V15C19.5 23 10 24 6.4 18L2 12Q2 9 4 10Z";
+pub const UNDO: &str = "M8 5L3 10L8 15M4 10H14C19 10 21 13 21 18";
+pub const REDO: &str = "M16 5L21 10L16 15M20 10H10C5 10 3 13 3 18";
+pub const EXPORT: &str = "M4 14V20H20V14M12 15V3M6 9L12 3L18 9";
+pub const THEME: &str = "M19 16A9 9 0 0 1 8 4A9 9 0 1 0 19 16Z";
+pub const GRID: &str = "M4 4H8V8H4ZM16 4H20V8H16ZM4 16H8V20H4ZM16 16H20V20H16Z";
+pub const SNAP: &str = "M4 4V13C4 23 20 23 20 13V4H15V13C15 17 9 17 9 13V4ZM4 9H9M15 9H20";
+pub const LOGO: &str = "M2 2H8V22H2ZM9 12L16 2H23L16 12L23 22H16Z";
+/// GPUI rasterizes these static glyphs once per size and DPI into its sprite atlas.
+pub struct Icons;
+impl gpui::AssetSource for Icons {
+    fn load(&self, key: &str) -> gpui::Result<Option<std::borrow::Cow<'static, [u8]>>> {
+        let (data, solid) = if let Some(tool) = PRESETS.iter().find(|t| t.name() == key) {
+            let Some(shape) = tool.shape() else {
+                return Ok(None);
+            };
+            (shape.path(Rect::new(1., 1., 23., 23.)).to_svg(), true)
+        } else if key.starts_with('M')
+            && key
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || " .,-".contains(c))
+        {
+            (key.to_string(), matches!(key, LOGO | POINTER))
+        } else {
+            return Ok(None);
+        };
+        let style = if solid {
+            r#"fill="black""#
+        } else {
+            r#"fill="none" stroke="black" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round""#
+        };
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path d="{data}" {style}/></svg>"#
+        );
+        Ok(Some(std::borrow::Cow::Owned(svg.into_bytes())))
+    }
+    fn list(&self, _: &str) -> gpui::Result<Vec<gpui::SharedString>> {
+        Ok(Vec::new())
+    }
+}
+pub const PRESETS: [Tool; 7] = [
+    Tool::Rect,
+    Tool::Ellipse,
+    Tool::Super,
+    Tool::Star,
+    Tool::Flower,
+    Tool::Burst,
+    Tool::Pinwheel,
+];
+pub fn icon(d: &'static str, color: u32, sz: f32) -> impl IntoElement {
+    gpui::svg()
+        .path(d)
+        .size(px(sz))
+        .flex_none()
+        .text_color(gpui::rgb(color))
+}

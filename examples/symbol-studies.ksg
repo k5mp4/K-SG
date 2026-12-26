@@ -1,0 +1,273 @@
+{
+  "version": 1,
+  "next": 14,
+  "items": [
+    {
+      "id": 1,
+      "name": "01  /  Symbol studies",
+      "parent": null,
+      "group": null,
+      "rect": {
+        "x0": 0.0,
+        "y0": 0.0,
+        "x1": 840.0,
+        "y1": 580.0
+      },
+      "kind": {
+        "Frame": {
+          "clip": true
+        }
+      },
+      "fill": 16776955,
+      "stroke": null,
+      "width": 2.0
+    },
+    {
+      "id": 2,
+      "name": "Burst",
+      "parent": 1,
+      "group": null,
+      "rect": {
+        "x0": 62.0,
+        "y0": 56.0,
+        "x1": 278.0,
+        "y1": 272.0
+      },
+      "kind": {
+        "Radial": {
+          "count": 20,
+          "outer": 1.0,
+          "inner": 0.52,
+          "outer_tension": 0.0,
+          "inner_tension": 0.0,
+          "roundness": 0.0,
+          "twist": 0.0,
+          "rotation": 0.0
+        }
+      },
+      "fill": 1776673,
+      "stroke": null,
+      "width": 2.0
+    },
+    {
+      "id": 3,
+      "name": "Bloom",
+      "parent": 1,
+      "group": null,
+      "rect": {
+        "x0": 311.0,
+        "y0": 55.0,
+        "x1": 529.0,
+        "y1": 273.0
+      },
+      "kind": {
+        "Radial": {
+          "count": 8,
+          "outer": 1.0,
+          "inner": 0.51,
+          "outer_tension": 0.99,
+          "inner_tension": 0.15,
+          "roundness": 0.96,
+          "twist": 0.0,
+          "rotation": 0.0
+        }
+      },
+      "fill": 16733998,
+      "stroke": null,
+      "width": 2.0
+    },
+    {
+      "id": 4,
+      "name": "Spark",
+      "parent": 1,
+      "group": null,
+      "rect": {
+        "x0": 559.0,
+        "y0": 53.0,
+        "x1": 781.0,
+        "y1": 275.0
+      },
+      "kind": {
+        "Radial": {
+          "count": 4,
+          "outer": 1.0,
+          "inner": 0.29,
+          "outer_tension": 1.0,
+          "inner_tension": 0.25,
+          "roundness": 0.89,
+          "twist": 0.0,
+          "rotation": 0.0
+        }
+      },
+      "fill": 4278251,
+      "stroke": null,
+      "width": 2.0
+    },
+    {
+      "id": 5,
+      "name": "Orbit",
+      "parent": 1,
+      "group": null,
+      "rect": {
+        "x0": 70.0,
+        "y0": 316.0,
+        "x1": 270.0,
+        "y1": 516.0
+      },
+      "kind": "Ellipse",
+      "fill": 4278251,
+      "stroke": null,
+      "width": 2.0
+    },
+    {
+      "id": 6,
+      "name": "Orbit",
+      "parent": 1,
+      "group": null,
+      "rect": {
+        "x0": 86.0,
+        "y0": 332.0,
+        "x1": 254.0,
+        "y1": 500.0
+      },
+      "kind": "Ellipse",
+      "fill": 16776955,
+      "stroke": null,
+      "width": 2.0
+    },
+    {
+      "id": 7,
+      "name": "Orbit",
+      "parent": 1,
+      "group": null,
+      "rect": {
+        "x0": 102.0,
+        "y0": 348.0,
+        "x1": 238.0,
+        "y1": 484.0
+      },
+      "kind": "Ellipse",
+      "fill": 4278251,
+      "stroke": null,
+      "width": 2.0
+    },
+    {
+      "id": 8,
+      "name": "Orbit",
+      "parent": 1,
+      "group": null,
+      "rect": {
+        "x0": 118.0,
+        "y0": 364.0,
+        "x1": 222.0,
+        "y1": 468.0
+      },
+      "kind": "Ellipse",
+      "fill": 16776955,
+      "stroke": null,
+      "width": 2.0
+    },
+    {
+      "id": 9,
+      "name": "Orbit",
+      "parent": 1,
+      "group": null,
+      "rect": {
+        "x0": 134.0,
+        "y0": 380.0,
+        "x1": 206.0,
+        "y1": 452.0
+      },
+      "kind": "Ellipse",
+      "fill": 4278251,
+      "stroke": null,
+      "width": 2.0
+    },
+    {
+      "id": 10,
+      "name": "Orbit",
+      "parent": 1,
+      "group": null,
+      "rect": {
+        "x0": 150.0,
+        "y0": 396.0,
+        "x1": 190.0,
+        "y1": 436.0
+      },
+      "kind": "Ellipse",
+      "fill": 16776955,
+      "stroke": null,
+      "width": 2.0
+    },
+    {
+      "id": 11,
+      "name": "Pinwheel",
+      "parent": 1,
+      "group": null,
+      "rect": {
+        "x0": 310.0,
+        "y0": 306.0,
+        "x1": 530.0,
+        "y1": 526.0
+      },
+      "kind": {
+        "Radial": {
+          "count": 12,
+          "outer": 1.0,
+          "inner": 0.32,
+          "outer_tension": 0.95,
+          "inner_tension": 0.28,
+          "roundness": 0.63,
+          "twist": 0.84,
+          "rotation": 12.0
+        }
+      },
+      "fill": 1776673,
+      "stroke": null,
+      "width": 2.0
+    },
+    {
+      "id": 12,
+      "name": "Clover",
+      "parent": 1,
+      "group": null,
+      "rect": {
+        "x0": 547.0,
+        "y0": 293.0,
+        "x1": 793.0,
+        "y1": 539.0
+      },
+      "kind": {
+        "Radial": {
+          "count": 4,
+          "outer": 1.0,
+          "inner": 0.32,
+          "outer_tension": 1.0,
+          "inner_tension": 0.06,
+          "roundness": 1.0,
+          "twist": 0.0,
+          "rotation": 45.0
+        }
+      },
+      "fill": 16733998,
+      "stroke": null,
+      "width": 2.0
+    },
+    {
+      "id": 13,
+      "name": "Counter",
+      "parent": 1,
+      "group": null,
+      "rect": {
+        "x0": 649.0,
+        "y0": 395.0,
+        "x1": 691.0,
+        "y1": 437.0
+      },
+      "kind": "Ellipse",
+      "fill": 16776955,
+      "stroke": null,
+      "width": 2.0
+    }
+  ]
+}

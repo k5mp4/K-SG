@@ -1,0 +1,1468 @@
+use super::*;
+use document::Index;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
+
+#[derive(Clone, Default)]
+struct State {
+    doc: Document,
+    selection: Vec<Id>,
+    rev: u64,
+}
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Handle {
+    Corner(usize),
+    Inner,
+    Rotate,
+    Radius(u32),
+    Round(u32),
+    Power,
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Field {
+    X,
+    Y,
+    W,
+    H,
+    Width,
+    Opacity(Channel),
+    Radius,
+    CornerRound(u32),
+    Fillet(usize),
+    Power,
+    Count,
+    Inner,
+    Outer,
+    Round,
+    Tip,
+    Valley,
+    Twist,
+    Rotation,
+}
+#[derive(Clone, Debug)]
+pub enum Command {
+    Delete,
+    Duplicate,
+    Group,
+    Ungroup,
+    Raise,
+    Lower,
+    Clip,
+    FitContent,
+    Rename(String),
+    Fill(Option<u32>),
+    LineCap(Cap),
+    LineJoin(Join),
+    Stroke(Option<u32>),
+    Set(Field, f64),
+    Preset(Radial),
+    ResetCorners,
+}
+fn set_corner(overrides: &mut std::collections::BTreeMap<u32, f64>, k: u32, value: f64, base: f64) {
+    if value == base {
+        overrides.remove(&k);
+    } else {
+        overrides.insert(k, value);
+    }
+}
+impl Item {
+    fn round_path(&mut self, index: usize, value: f64) -> Option<f64> {
+        let path=self.kind.path_with_corners(self.rect,&self.corner_overrides);
+        let (corner,sharp,previous)=LineCorner::source(&path,index)?;
+        let radius=value.clamp(0.,corner.max_radius);
+        if (previous-radius).abs()>1e-9{
+            let mut rounded=if radius>0.{corner.apply(&sharp,radius)}else{sharp.into_owned()};
+            if !self.g2_locks.is_empty(){
+                self.g2_locks=smooth::transfer(self.g2_locks.iter().filter_map(|&i|path.elements()[i].end_point()),&rounded);
+                smooth::constrain(&mut rounded,&self.g2_locks);
+            }
+            let (kind, rect) = normalize_path(&rounded)?;
+            self.kind = kind;
+            self.corner_overrides.clear();
+            self.rect = rect;
+        }
+        Some(radius)
+    }
+    fn change(&mut self, f: Field, v: f64) {
+        use Field::*;
+        match (f, &mut self.kind) {
+            (X, _) => self.rect = self.rect + Vec2::new(v - self.rect.x0, 0.),
+            (Y, _) => self.rect = self.rect + Vec2::new(0., v - self.rect.y0),
+            (W, _) => self.rect.x1 = self.rect.x0 + v.max(0.01),
+            (H, _) => self.rect.y1 = self.rect.y0 + v.max(0.01),
+            (Opacity(channel), _) => {
+                let alpha = v.clamp(0., 1.);
+                match channel {
+                    Channel::Fill => self.appearance.fill_alpha = alpha,
+                    Channel::Stroke => self.appearance.stroke_alpha = alpha,
+                }
+            }
+            (Width, _) => self.width = v.clamp(0., 1024.),
+            (Radius, Kind::Rectangle { radius }) => {
+                *radius = v.clamp(0., self.rect.width().min(self.rect.height()) / 2.);
+                self.corner_overrides.clear();
+            }
+            (CornerRound(k), Kind::Rectangle { radius }) if k < 4 => {
+                let value = v.clamp(0., self.rect.width().min(self.rect.height()) * 0.5);
+                set_corner(&mut self.corner_overrides, k, value, *radius);
+            }
+            (CornerRound(k), Kind::Radial(s)) if k < 2 * s.count => {
+                set_corner(
+                    &mut self.corner_overrides,
+                    k,
+                    v.clamp(-Radial::ROUND, Radial::ROUND),
+                    s.roundness,
+                );
+            }
+            (Fillet(index), Kind::Path(_)) => {
+                self.round_path(index, v);
+            }
+            (Power, Kind::Superellipse(n)) => *n = v.clamp(1., 12.),
+            (_, Kind::Radial(s)) => match f {
+                Count => {
+                    let (min, max) = Radial::COUNT.into_inner();
+                    s.count = (v.round() as u32).clamp(min, max);
+                    self.corner_overrides.retain(|&k, _| k < 2 * s.count);
+                }
+                Inner => s.inner = v.clamp(*Radial::INNER.start(), *Radial::INNER.end()),
+                Outer => s.outer = v.clamp(*Radial::OUTER.start(), *Radial::OUTER.end()),
+                Round => s.roundness = v.clamp(-Radial::ROUND, Radial::ROUND),
+                Tip => s.outer_tension = v.clamp(-Radial::TENSION, Radial::TENSION),
+                Valley => s.inner_tension = v.clamp(-Radial::TENSION, Radial::TENSION),
+                Twist => s.twist = v.clamp(-Radial::TWIST, Radial::TWIST),
+                Rotation => s.rotation = v % 360.,
+                _ => (),
+            },
+            _ => (),
+        }
+    }
+}
+enum Gesture {
+    Curve(CurveTarget, BezPath, bool),
+    BoxSelect(Rect, Vec<usize>),
+    Round(RoundGrip),
+    Create(Id),
+    Move,
+    Handle(Handle, f64),
+    Scrub(Field, f64),
+}
+struct Drag {
+    before: State,
+    start: Point,
+    mode: Gesture,
+    bounds: Rect,
+    magnets: snap::Magnets,
+    previous_points: Vec<usize>,
+    toggle_on_click: Option<usize>,
+    fillet: Option<(usize, f64)>,
+}
+#[derive(Default)]
+pub struct Editor {
+    state: State,
+    index: Index,
+    undo: Vec<State>,
+    redo: Vec<State>,
+    drag: Option<Drag>,
+    counter: u64,
+    saved: u64,
+    clipboard: (Vec<Item>, Vec<Combination>),
+    pub snap: bool,
+    pub smart: bool,
+    pub guide_view: Option<Rect>,
+    points: Vec<usize>,
+    other_end: Option<(Id, usize)>,
+    radial_corner: Option<(Id, u32)>,
+}
+impl Editor {
+    pub fn new(doc: Document) -> Self {
+        let index = Index::new(&doc);
+        Self {
+            state: State {
+                doc,
+                ..Default::default()
+            },
+            index,
+            ..Default::default()
+        }
+    }
+    pub fn revision(&self) -> u64 {
+        self.state.rev
+    }
+    pub fn roots(&self) -> &[Id] {
+        &self.index.roots
+    }
+    pub fn children(&self, id: Id) -> &[Id] {
+        self.index.children(id)
+    }
+    pub fn hidden(&self, id: Id) -> bool {
+        let i = self.item(id);
+        i.hidden || i.parent.is_some_and(|p| self.item(p).hidden)
+    }
+    pub fn toggle_visible(&mut self, id: Id) {
+        self.cancel();
+        self.clear_anchors();
+        if !self.index.slots.contains_key(&id) {
+            return;
+        }
+        let before = self.state.clone();
+        self.edit(id).hidden = !self.item(id).hidden;
+        if self.selected().iter().any(|&v| self.hidden(v)) {
+            self.state.selection.clear()
+        }
+        self.commit(before);
+        self.index.refresh_effects(&self.state.doc);
+    }
+    pub fn add_path(&mut self, pen: &Pen, closed: bool) -> Option<Id> {
+        if pen.nodes().len() < 2 || (closed && !pen.can_close()) {
+            return None;
+        }
+        self.cancel();
+        let (kind, r) = normalize_path(&pen.path(closed, None))?;
+        self.clear_anchors();
+        let parent = self.frame_at(pen.nodes()[0].point);
+        let mut item = Item::new(kind, r - self.index.offset(self.doc(), parent), INK);
+        item.parent = parent;
+        item.name = format!("Path {:02}", self.doc().next);
+        if !closed {
+            item.fill = None;
+            item.stroke = Some(INK);
+            item.width = 3.
+        }
+        let before = self.state.clone();
+        let id = self.state.doc.push(item);
+        self.state.selection = vec![id];
+        self.commit(before);
+        self.rebuild();
+        self.primary().filter(|&v| v == id)
+    }
+    pub fn curve_id(&self) -> Option<Id> {
+        self.primary().filter(|&id| {
+            self.selected().len() == 1 && !self.item(id).kind.frame() && !self.hidden(id)
+        })
+    }
+    pub fn fillet_value(&self, index: usize) -> Option<f64> {
+        let id = self.curve_id()?;
+        if let Some((k, value)) = self.drag.as_ref().and_then(|d| d.fillet)
+            && k == index
+        {
+            return Some(value);
+        }
+        if !matches!(self.item(id).kind, Kind::Path(_)) {
+            return None;
+        }
+        LineCorner::at(&self.eval(id).path, index).map(|_| 0.)
+    }
+    pub fn round_grip(&self)->Option<RoundGrip>{
+        if let Some(Drag{mode:Gesture::Round(grip),fillet,..})=&self.drag {
+            let mut g=*grip;
+            if let Some((_,radius))=fillet {g.radius=*radius}
+            return Some(g)
+        }
+        let [index]=self.points[..] else {return None};
+        if self.other_end.is_some() || self.dragging(){return None}
+        let path=&self.eval(self.curve_id()?).path;
+        RoundGrip::find(path,index).or_else(||RoundGrip::find(path,index.checked_sub(1)?))
+    }
+    pub fn rounding(&self)->bool {matches!(self.drag.as_ref().map(|d|&d.mode),Some(Gesture::Round(_)))}
+    pub fn press_round(&mut self,p:Point,zoom:f64)->bool {
+        let Some(grip)=self.round_grip() else {return false};
+        if grip.position(zoom).distance(p)*zoom>8. {return false}
+        self.begin(p,Gesture::Round(grip),self.state.clone());
+        self.points=vec![grip.index];
+        true
+    }
+    pub fn curve_at(&self, p: Point, z: f64) -> Option<CurveTarget> {
+        curve_hit(&self.eval(self.curve_id()?).path, p, z)
+    }
+    pub fn selected_junctions(&self)->Vec<Junction> {
+        let Some(id)=self.curve_id() else {return vec![]};
+        junctions(&self.eval(id).path).into_iter().filter(|j|self.points.binary_search(&j.index).is_ok()).collect()
+    }
+    pub fn selection_locked(&self)->bool{
+        self.curve_id().is_some_and(|id| self.points.iter().any(|k|self.item(id).g2_locks.contains(k)))
+    }
+    pub fn toggle_g2(&mut self)->Result<(),&'static str> {
+        self.cancel();
+        let id=self.curve_id().ok_or("Choose a path and an interior anchor")?;
+        let selected:Vec<_>=self.selected_junctions().into_iter().filter(|j|j.lockable).collect();
+        if selected.is_empty(){return Err("Select a junction with at least one curve")}
+        let before=self.state.clone();
+        let mut locks=self.item(id).g2_locks.clone();
+        let enable= !selected.iter().all(|j|locks.contains(&j.index));
+        for j in selected{
+            if enable {locks.insert(j.index);} else {locks.remove(&j.index);}
+        }
+        if enable {
+            let src=self.eval(id).path.clone();
+            if !self.replace_with_locks(id,&src,locks){return Err("Unable to fit a stable G2 join")}
+        }else{ self.edit(id).g2_locks=locks; }
+        self.commit(before);
+        self.index.refresh_effects(&self.state.doc);
+        Ok(())
+    }
+    fn replace_curve(&mut self, id: Id, path:&BezPath)->bool{
+        let mut locks=self.item(id).g2_locks.clone();
+        let old=&self.eval(id).path;
+        if !locks.is_empty() && path.elements().len()!=old.elements().len(){
+            locks=smooth::transfer(locks.iter().filter_map(|&i|old.elements()[i].end_point()),path);
+        }
+        self.replace_with_locks(id,path,locks)
+    }
+    fn replace_with_locks(&mut self,id:Id,path:&BezPath,locks:std::collections::BTreeSet<usize>)->bool{
+        let mut solved;
+        let data=if locks.is_empty(){path}else{
+            solved=path.clone();
+            smooth::constrain(&mut solved,&locks);
+            &solved
+        };
+        let Some((kind, r)) = normalize_path(data) else {
+            return false;
+        };
+        let offset = self.index.offset(self.doc(), self.item(id).parent);
+        let i = self.edit(id);
+        i.kind = kind;
+        i.g2_locks=locks;
+        i.corner_overrides.clear();
+        i.rect = r - offset;
+        self.index.update(&self.state.doc, id);
+        true
+    }
+    pub fn delete_anchor(&mut self, index: usize) -> bool {
+        self.cancel();
+        let Some(id) = self.curve_id() else {
+            return false;
+        };
+        let Some(path) = remove_anchor(&self.eval(id).path, index) else {
+            return false;
+        };
+        let before = self.state.clone();
+        let ok = self.replace_curve(id, &path);
+        self.clear_anchors();
+        self.commit(before);
+        self.index.refresh_effects(&self.state.doc);
+        ok
+    }
+    pub fn anchors(&self) -> &[usize] {
+        &self.points
+    }
+    pub fn clear_anchors(&mut self) {
+        self.points.clear();
+        self.other_end = None
+    }
+    pub fn join_target(&self) -> Option<(Id, Point)> {
+        let (id, i) = self.other_end?;
+        Some((
+            id,
+            self.index
+                .cache
+                .get(&id)?
+                .path
+                .elements()
+                .get(i)?
+                .end_point()?,
+        ))
+    }
+    pub fn nudge_points(&mut self, delta: Vec2) -> bool {
+        if self.points.is_empty()
+            || self.dragging()
+            || !delta.is_finite()
+            || self.other_end.is_some()
+        {
+            return false;
+        }
+        let Some(id) = self.curve_id() else {
+            return false;
+        };
+        let before = self.state.clone();
+        let path = path_tools::move_points(&self.eval(id).path, &self.points, delta);
+        if !self.replace_curve(id, &path) {
+            return false;
+        }
+        self.commit(before);
+        self.index.refresh_effects(&self.state.doc);
+        true
+    }
+    pub fn marquee(&self) -> Option<Rect> {
+        if let Gesture::BoxSelect(r, _) = self.drag.as_ref()?.mode {
+            Some(r)
+        } else {
+            None
+        }
+    }
+    pub fn guides(&self) -> &[Guide] {
+        self.drag
+            .as_ref()
+            .map_or(&[], |d| d.magnets.guides.as_slice())
+    }
+    pub fn select_all_anchors(&mut self) {
+        self.other_end = None;
+        if let Some(id) = self.curve_id() {
+            self.points = curve_handles(&self.eval(id).path)
+                .into_iter()
+                .filter_map(|h| match h.target {
+                    CurveTarget::Anchor(k) => Some(k),
+                    _ => None,
+                })
+                .collect();
+        }
+    }
+    pub fn delete_points(&mut self) -> bool {
+        self.cancel();
+        let Some(id) = self.curve_id() else {
+            return false;
+        };
+        if self.points.is_empty() {
+            return false;
+        }
+        let mut path = self.eval(id).path.clone();
+        for &k in self.points.iter().rev() {
+            let Some(next) = remove_anchor(&path, k) else {
+                return false;
+            };
+            path = next;
+        }
+        let before = self.state.clone();
+        if !self.replace_curve(id, &path) {
+            return false;
+        }
+        self.clear_anchors();
+        self.commit(before);
+        self.index.refresh_effects(&self.state.doc);
+        true
+    }
+    pub fn join_paths(&mut self) -> Result<(), &'static str> {
+        self.cancel();
+        let before = self.state.clone();
+        let mut chosen = self.selected().to_vec();
+        if let Some((id, _)) = self.other_end {
+            chosen.push(id)
+        }
+        match chosen[..] {
+            [id] if matches!(self.item(id).kind, Kind::Path(_)) => {
+                let mut p = self.eval(id).path.clone();
+                if path_tools::endpoints(&p).is_none()
+                    || p.elements().len() < 3
+                    || (!self.points.is_empty() && self.points != [0, p.elements().len() - 1])
+                {
+                    return Err("Select both ends of one open path, or two open paths");
+                }
+                p.close_path();
+                if !self.replace_curve(id, &p) {
+                    return Err("Cannot close this path");
+                }
+            }
+            [a, b]
+                if self.item(a).parent == self.item(b).parent
+                    && matches!(self.item(a).kind, Kind::Path(_))
+                    && matches!(self.item(b).kind, Kind::Path(_)) =>
+            {
+                if self
+                    .effects()
+                    .iter()
+                    .any(|fx| fx.sources.contains(&a) || fx.sources.contains(&b))
+                {
+                    return Err("Release pathfinder operations before joining");
+                }
+                let oriented = self
+                    .other_end
+                    .and_then(|(_, k)| self.points.first().map(|&first| (first == 0, k != 0)));
+                let p = path_tools::connect(&self.eval(a).path, &self.eval(b).path, oriented)
+                    .ok_or("Choose two single, open paths")?;
+                let mut locked_points=Vec::new();
+                for id in [a,b] {
+                    locked_points.extend(self.item(id).g2_locks.iter().filter_map(|&k|self.eval(id).path.elements()[k].end_point()));
+                }
+                let locks=smooth::transfer(locked_points.into_iter(),&p);
+                if !self.replace_with_locks(a, &p,locks) {
+                    return Err("Cannot join these paths");
+                }
+                self.state.doc.items.retain(|i| i.id != b);
+                self.state.selection = vec![a];
+            }
+            _ => return Err("Select one or two open paths in the same frame"),
+        }
+        self.clear_anchors();
+        self.commit(before);
+        self.rebuild();
+        Ok(())
+    }
+    pub fn press_curve(
+        &mut self,
+        p: Point,
+        z: f64,
+        split: bool,
+        independent: bool,
+    ) -> Option<CurveTarget> {
+        self.cancel();
+        self.press_points(p, z, split, independent, false)
+    }
+    pub fn press_points(
+        &mut self,
+        p: Point,
+        z: f64,
+        split: bool,
+        independent: bool,
+        extend: bool,
+    ) -> Option<CurveTarget> {
+        self.cancel();
+        let before = self.state.clone();
+        self.other_end = None;
+        let previous = self.points.clone();
+        let mut hit = self.curve_at(p, z);
+        if hit.is_none() {
+            let id = self.hit(p, z).filter(|&id| !self.item(id).kind.frame());
+            if extend
+                && let Some(a) = self.curve_id()
+                && let Some(b) = id
+                && a != b
+                && self.item(a).parent == self.item(b).parent
+                && let [k] = self.points[..]
+                && (k == 0 || k + 1 == self.eval(a).path.elements().len())
+                && path_tools::endpoints(&self.eval(a).path).is_some()
+                && let Some(ends) = path_tools::endpoints(&self.eval(b).path)
+            {
+                let j = usize::from(ends[1].distance(p) < ends[0].distance(p));
+                if ends[j].distance(p) * z <= 7. {
+                    self.other_end = Some((
+                        b,
+                        if j == 0 {
+                            0
+                        } else {
+                            self.eval(b).path.elements().len() - 1
+                        },
+                    ));
+                    return None;
+                }
+            }
+            if self.curve_id().is_some() && (id.is_none() || id == self.curve_id() || extend) {
+                let baseline = if extend { previous.clone() } else { vec![] };
+                self.begin(
+                    p,
+                    Gesture::BoxSelect(Rect::from_points(p, p), baseline.clone()),
+                    before,
+                );
+                self.points = baseline;
+                return None;
+            }
+            self.clear_anchors();
+            self.state.selection = id.into_iter().collect();
+            hit = self.curve_at(p, z)
+        }
+        let target = hit?;
+        let id = self.curve_id()?;
+        let path = self.eval(id).path.clone();
+        if split && let CurveTarget::Segment(i, t) = target {
+            let result = split_segment(&path, i, t)?;
+            if !self.replace_curve(id, &result) {
+                return None;
+            }
+            self.commit(before);
+            self.index.refresh_effects(&self.state.doc);
+            self.points = vec![i];
+            return Some(CurveTarget::Anchor(i));
+        }
+        let mut toggle = None;
+        if let CurveTarget::Anchor(i) = target {
+            if self.points.contains(&i) {
+                if extend {
+                    toggle = Some(i)
+                }
+            } else {
+                if !extend {
+                    self.points.clear()
+                }
+                self.points.push(i);
+                self.points.sort_unstable();
+            }
+        } else {
+            self.points.clear()
+        }
+        self.begin(p, Gesture::Curve(target, path, independent), before);
+        let magnets = if matches!(target, CurveTarget::Anchor(_)) {
+            snap::Magnets::collect(self, z, true)
+        } else {
+            Default::default()
+        };
+        if let Some(d) = self.drag.as_mut() {
+            d.magnets = magnets;
+            d.previous_points = previous;
+            d.toggle_on_click = toggle
+        }
+        Some(target)
+    }
+    pub fn doc(&self) -> &Document {
+        &self.state.doc
+    }
+    pub fn dirty(&self) -> bool {
+        self.state.rev != self.saved
+    }
+    pub fn mark_saved(&mut self) {
+        self.saved = self.state.rev
+    }
+    pub fn selected(&self) -> &[Id] {
+        &self.state.selection
+    }
+    pub fn primary(&self) -> Option<Id> {
+        self.selected().last().copied()
+    }
+    pub fn item(&self, id: Id) -> &Item {
+        &self.doc().items[self.index.slots[&id]]
+    }
+    pub fn eval(&self, id: Id) -> &Evaluated {
+        &self.index.cache[&id]
+    }
+    pub fn clip(&self, id: Id) -> Option<Rect> {
+        self.item(id)
+            .parent
+            .filter(|p| matches!(self.item(*p).kind, Kind::Frame { clip: true }))
+            .map(|p| self.eval(p).rect)
+    }
+    fn edit(&mut self, id: Id) -> &mut Item {
+        Arc::make_mut(&mut self.state.doc.items[self.index.slots[&id]])
+    }
+    fn rebuild(&mut self) {
+        self.index = Index::new(self.doc())
+    }
+    fn commit(&mut self, before: State) {
+        if before.doc == self.state.doc {
+            return;
+        }
+        if self.doc().validate().is_err() {
+            self.state = before;
+            self.rebuild();
+            return;
+        }
+        if self.undo.len() >= 100 {
+            self.undo.remove(0);
+        }
+        self.undo.push(before);
+        self.redo.clear();
+        self.counter += 1;
+        self.state.rev = self.counter;
+    }
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+    pub fn undo(&mut self) {
+        self.cancel();
+        self.clear_anchors();
+        if let Some(prev) = self.undo.pop() {
+            self.redo.push(std::mem::replace(&mut self.state, prev));
+            self.rebuild()
+        }
+    }
+    pub fn redo(&mut self) {
+        self.cancel();
+        self.clear_anchors();
+        if let Some(next) = self.redo.pop() {
+            self.undo.push(std::mem::replace(&mut self.state, next));
+            self.rebuild()
+        }
+    }
+    pub fn visible(&self, r: Rect) -> Vec<Id> {
+        self.index.visible(self.doc(), r)
+    }
+    pub fn hit(&self, p: Point, z: f64) -> Option<Id> {
+        let t = 4. / z;
+        self.visible(Rect::from_center_size(p, (2. * t, 2. * t)))
+            .into_iter()
+            .rev()
+            .find(|&id| {
+                self.clip(id).is_none_or(|r| r.contains(p))
+                    && self.eval(id).hit(self.item(id), p, t)
+            })
+    }
+    fn frame_at(&self, p: Point) -> Option<Id> {
+        self.visible(Rect::from_center_size(p, (1., 1.)))
+            .into_iter()
+            .rev()
+            .find(|&id| self.item(id).kind.frame() && self.eval(id).rect.contains(p))
+    }
+    /// Camera fitting includes overshoot. Resize handles still use the design box.
+    pub fn artwork_bounds(&self, selection: bool) -> Option<Rect> {
+        if selection {
+            self.selected()
+                .iter()
+                .map(|&id| self.eval(id).extent())
+                .reduce(|a, b| a.union(b))
+        } else {
+            self.index
+                .cache
+                .iter()
+                .filter(|(id, _)| !self.hidden(**id))
+                .map(|(_, e)| e.extent())
+                .reduce(|a, b| a.union(b))
+        }
+    }
+    pub fn bounds(&self, selection: bool) -> Option<Rect> {
+        if selection {
+            self.selected()
+                .iter()
+                .map(|&id| self.eval(id).rect)
+                .reduce(|a, b| a.union(b))
+        } else {
+            self.index
+                .cache
+                .values()
+                .map(|e| e.rect)
+                .reduce(|a, b| a.union(b))
+        }
+    }
+    pub fn select(&mut self, target: Option<Id>, extend: bool) {
+        self.cancel();
+        self.radial_corner = None;
+        self.clear_anchors();
+        let Some(id) = target else {
+            self.state.selection.clear();
+            return;
+        };
+        if !self.index.slots.contains_key(&id) {
+            return;
+        }
+        let group = self.item(id).group;
+        let frame = self.item(id).kind.frame();
+        let ids = if let Some(g) = group {
+            self.doc()
+                .items()
+                .filter(|i| i.group == Some(g) && !self.hidden(i.id))
+                .map(|i| i.id)
+                .collect()
+        } else {
+            vec![id]
+        };
+        if !extend || frame || self.selected().iter().any(|&k| self.item(k).kind.frame()) {
+            self.state.selection.clear()
+        }
+        if self.selected().contains(&id) {
+            self.state.selection.retain(|x| !ids.contains(x))
+        } else {
+            self.state.selection.extend(ids)
+        }
+    }
+    pub fn edit_radial_corner(&mut self, index: Option<u32>) {
+        self.radial_corner = self.primary().zip(index);
+    }
+    pub fn radial_corner(&self) -> Option<u32> {
+        let (id, k) = self.radial_corner?;
+        if self.selected() != [id] {
+            return None;
+        }
+        let Kind::Radial(s) = self.item(id).kind else {
+            return None;
+        };
+        Some(k.min(2 * s.count - 1))
+    }
+    pub fn handles(&self, z: f64) -> Vec<(Handle, Point)> {
+        let Some(r) = self.bounds(true) else {
+            return vec![];
+        };
+        let mut h = Vec::new();
+        if self.selected().len() == 1 {
+            let item = self.item(self.primary().unwrap());
+            match item.kind {
+                Kind::Radial(s) if self.radial_corner().is_some() => {
+                    for k in 0..2 * s.count {
+                        h.push((Handle::Round(k), s.vertex(r, k)));
+                    }
+                    return h;
+                }
+                Kind::Radial(s) => {
+                    h.push((Handle::Inner, s.vertex(r, 1)));
+                    let d = s.vertex(r, 0) - r.center();
+                    h.push((Handle::Rotate, r.center() + d + d.normalize() * (22. / z)));
+                }
+                Kind::Rectangle { radius } => {
+                    let radii = rectangle_radii(r, radius, &item.corner_overrides);
+                    let side = r.width().min(r.height());
+                    for (k, p) in corners(r).into_iter().enumerate() {
+                        let off = (radii[k] + 12. / z).min(side * 0.39);
+                        let sign = r.center() - p;
+                        h.push((
+                            Handle::Radius(k as u32),
+                            p + Vec2::new(sign.x.signum(), sign.y.signum()) * off,
+                        ));
+                    }
+                }
+                Kind::Superellipse(n) => h.push((
+                    Handle::Power,
+                    Point::new(r.x0 + r.width() * n / 13., r.center().y),
+                )),
+                _ => (),
+            }
+        }
+        for (i, p) in corners(r).into_iter().enumerate() {
+            h.push((Handle::Corner(i), p))
+        }
+        h
+    }
+    pub fn handle_at(&self, p: Point, z: f64) -> Option<Handle> {
+        self.handles(z)
+            .into_iter()
+            .filter(|(_, q)| p.distance(*q) * z <= 8.)
+            .min_by(|(_, a), (_, b)| p.distance_squared(*a).total_cmp(&p.distance_squared(*b)))
+            .map(|(h, _)| h)
+    }
+    pub fn dragging(&self) -> bool {
+        self.drag.is_some()
+    }
+    pub fn original(&self) -> Option<Rect> {
+        self.drag
+            .as_ref()
+            .and_then(|d| (!matches!(d.mode, Gesture::Create(_))).then_some(d.bounds))
+    }
+    fn begin(&mut self, start: Point, mode: Gesture, before: State) {
+        if let Some(bounds) = self.bounds(true) {
+            self.drag = Some(Drag {
+                start,
+                mode,
+                fillet: None,
+                previous_points: self.points.clone(),
+                toggle_on_click: None,
+                magnets: Default::default(),
+                before,
+                bounds,
+            })
+        }
+    }
+    pub fn begin_scrub(&mut self, f: Field, v: f64) {
+        self.begin(Point::ZERO, Gesture::Scrub(f, v), self.state.clone())
+    }
+    pub fn in_combination(&self, id: Id) -> bool {
+        self.effects().iter().any(|fx| fx.sources.contains(&id))
+    }
+    // A source chosen in Layers remains draggable even if its area was subtracted.
+    fn selected_source_at(&self, p: Point, z: f64) -> Option<Id> {
+        use kurbo::{ParamCurveNearest, Shape};
+        self.selected().iter().rev().copied().find(|&id| {
+            if !self.in_combination(id)
+                || self.hidden(id)
+                || self.clip(id).is_some_and(|r| !r.contains(p))
+            {
+                return false;
+            }
+            let i = self.item(id);
+            let path = &self.eval(id).path;
+            let tolerance = 4. / z
+                + if i.stroke.is_some() {
+                    i.width * 0.5
+                } else {
+                    0.
+                };
+            (i.fill.is_some() && path.winding(p).abs() % 2 == 1)
+                || path
+                    .segments()
+                    .any(|s| s.nearest(p, 0.01).distance_sq <= tolerance * tolerance)
+        })
+    }
+    pub fn press(&mut self, p: Point, z: f64, shift: bool) {
+        self.cancel();
+        self.clear_anchors();
+        let before = self.state.clone();
+        if let Some(h) = self.handle_at(p, z) {
+            if let Handle::Round(k) = h {
+                self.edit_radial_corner(Some(k));
+            }
+            self.begin(p, Gesture::Handle(h, z), before);
+            if matches!(h, Handle::Corner(_)) {
+                let targets = snap::Magnets::collect(self, z, false);
+                if let Some(d) = &mut self.drag {
+                    d.magnets = targets
+                }
+            }
+            return;
+        }
+        let hit = if shift {
+            self.hit(p, z)
+        } else {
+            self.selected_source_at(p, z).or_else(|| self.hit(p, z))
+        };
+        if shift || hit.is_none_or(|id| !self.selected().contains(&id)) {
+            self.select(hit, shift)
+        }
+        if !shift && hit.is_some() {
+            self.begin(p, Gesture::Move, before);
+            let targets = snap::Magnets::collect(self, z, false);
+            if let Some(d) = &mut self.drag {
+                d.magnets = targets
+            }
+        }
+    }
+    pub fn create(&mut self, p: Point, kind: Kind, color: u32) {
+        self.create_at(p, kind, color, 1.);
+    }
+    pub fn create_at(&mut self, p: Point, kind: Kind, color: u32, zoom: f64) {
+        self.cancel();
+        self.clear_anchors();
+        if !p.is_finite() || !kind.valid() {
+            return;
+        }
+        let before = self.state.clone();
+        let parent = if kind.frame() { None } else { self.frame_at(p) };
+        let mut item = Item::new(
+            kind,
+            Rect::from_origin_size(p, (1., 1.)) - self.index.offset(self.doc(), parent),
+            color,
+        );
+        item.parent = parent;
+        item.name = format!("{} {:02}", item.name, self.doc().next);
+        let id = self.state.doc.push(item);
+        self.state.selection = vec![id];
+        self.rebuild();
+        self.begin(p, Gesture::Create(id), before);
+        let targets = snap::Magnets::collect(self, zoom, false);
+        if let Some(d) = &mut self.drag {
+            d.magnets = targets
+        }
+    }
+    pub fn drag_to(&mut self, p: Point, shift: bool, grid: f64) {
+        self.drag_with_modifiers(p, shift, grid, false)
+    }
+    pub fn drag_with_modifiers(&mut self, p: Point, shift: bool, grid: f64, bypass: bool) {
+        if !p.is_finite() {
+            return;
+        }
+        let Some(mut d) = self.drag.take() else {
+            return;
+        };
+        let r = d.bounds;
+        let mut delta = p - d.start;
+        if delta.hypot() > 1e-8 {
+            d.toggle_on_click = None
+        }
+        if let Gesture::BoxSelect(ref mut marquee, ref baseline) = d.mode {
+            *marquee = Rect::from_points(d.start, p);
+            self.points = baseline.clone();
+            if let Some(id) = self.curve_id() {
+                for h in curve_handles(&self.eval(id).path) {
+                    if let CurveTarget::Anchor(k) = h.target
+                        && marquee.contains(h.at)
+                    {
+                        self.points.push(k)
+                    }
+                }
+                self.points.sort_unstable();
+                self.points.dedup();
+            }
+            self.drag = Some(d);
+            return;
+        }
+        let active = self.snap && !bypass;
+        let snap = |v: Point| {
+            if active && grid > 0. {
+                Point::new((v.x / grid).round() * grid, (v.y / grid).round() * grid)
+            } else {
+                v
+            }
+        };
+        if matches!(d.mode, Gesture::Move) && delta.hypot() > 0. {
+            let grid_delta = snap(r.origin() + delta) - r.origin();
+            delta = d.magnets.adjust(
+                &[r.origin(), r.center(), Point::new(r.x1, r.y1)],
+                delta,
+                grid_delta,
+                shift,
+                bypass,
+            )
+        } else if let Gesture::Curve(CurveTarget::Anchor(k), ref src, _) = d.mode {
+            let at = src.elements()[k].end_point().unwrap();
+            let grid_delta = snap(at + delta) - at;
+            delta = d.magnets.adjust(&[at], delta, grid_delta, shift, bypass)
+        } else if let Gesture::Curve(CurveTarget::Control(..), _, _) = d.mode
+            && shift
+        {
+            let t =
+                (delta.atan2() / std::f64::consts::FRAC_PI_4).round() * std::f64::consts::FRAC_PI_4;
+            delta = Vec2::from_angle(t) * delta.hypot();
+        } else {
+            d.magnets.guides.clear()
+        }
+        let mut next = r;
+        if let Gesture::Handle(Handle::Corner(k), _) = d.mode {
+            let pts = corners(r);
+            let a = pts[(k + 2) % 4];
+            let mut size = if delta == Vec2::ZERO {
+                pts[k] - a
+            } else {
+                let grid_delta = snap(pts[k] + delta) - pts[k];
+                pts[k]
+                    + d.magnets
+                        .adjust(&[pts[k]], delta, grid_delta, false, bypass || shift)
+                    - a
+            };
+            let sign = pts[k] - a;
+            size.x = sign.x.signum() * (size.x * sign.x.signum()).max(0.1);
+            size.y = sign.y.signum() * (size.y * sign.y.signum()).max(0.1);
+            if shift {
+                size = sign * (size.x / sign.x).max(size.y / sign.y)
+            }
+            next = Rect::from_points(a, a + size);
+        }
+        for id in self.state.selection.clone() {
+            let source = if matches!(d.mode, Gesture::Create(_)) {
+                self.doc()
+            } else {
+                &d.before.doc
+            };
+            let mut i = (*source.items[self.index.slots[&id]]).clone();
+            let offset = self.index.offset(self.doc(), i.parent);
+            let old = i.rect + offset;
+            match d.mode {
+                Gesture::BoxSelect(..) => unreachable!(),
+                Gesture::Curve(target, ref path, independent) => {
+                    if delta != Vec2::ZERO {
+                        let new = if matches!(target, CurveTarget::Anchor(_)) {
+                            path_tools::move_points(path, &self.points, delta)
+                        } else {
+                            deform(path, target, delta, independent)
+                        };
+                        self.replace_curve(id, &new);
+                    } else {
+                        *self.edit(id) = i;
+                        self.index.update(&self.state.doc, id);
+                    }
+                    continue;
+                }
+                Gesture::Round(grip)=>{
+                    let radius=(grip.radius+delta.dot(grip.axis)).clamp(0.,grip.limit);
+                    d.fillet=i.round_path(grip.index,radius).map(|v|(grip.index,v));
+                }
+                Gesture::Scrub(Field::Fillet(index), _) => {
+                    d.fillet = i.round_path(index, delta.x).map(|radius| (index, radius));
+                }
+                Gesture::Scrub(f, v) => {
+                    if delta.x != 0. {
+                        i.change(f, v + delta.x)
+                    }
+                }
+                Gesture::Move => i.rect = i.rect + delta,
+                Gesture::Create(_) => {
+                    let mut v = d.magnets.adjust(
+                        &[d.start],
+                        delta,
+                        snap(p) - d.start,
+                        false,
+                        bypass || shift || matches!(i.kind, Kind::Radial(_)),
+                    );
+                    if shift || matches!(i.kind, Kind::Radial(_)) {
+                        let s = v.x.abs().max(v.y.abs());
+                        v = Vec2::new(s * v.x.signum(), s * v.y.signum())
+                    }
+                    i.rect = Rect::from_points(d.start, d.start + v) - offset;
+                }
+                Gesture::Handle(h, zoom) => match h {
+                    Handle::Corner(_) => {
+                        let map = |v: Point| {
+                            Point::new(
+                                next.x0 + (v.x - r.x0) * next.width() / r.width(),
+                                next.y0 + (v.y - r.y0) * next.height() / r.height(),
+                            )
+                        };
+                        i.rect =
+                            Rect::from_points(map(old.origin()), map(Point::new(old.x1, old.y1)))
+                                - offset;
+                    }
+                    Handle::Inner => {
+                        if let Kind::Radial(s) = &mut i.kind {
+                            let axis = Radial { inner: 1., ..*s }.vertex(r, 1) - r.center();
+                            let value = s.inner + delta.dot(axis) / axis.hypot2().max(1e-20);
+                            i.change(Field::Inner, value);
+                        }
+                    }
+                    Handle::Rotate => {
+                        if let Kind::Radial(s) = &mut i.kind {
+                            let angle = |q: Point| {
+                                ((q.y - r.center().y) / r.height())
+                                    .atan2((q.x - r.center().x) / r.width())
+                            };
+                            s.rotation =
+                                (s.rotation + (angle(p) - angle(d.start)).to_degrees()) % 360.;
+                            if shift {
+                                s.rotation = (s.rotation / 15.).round() * 15.
+                            }
+                        }
+                    }
+                    Handle::Radius(k) => {
+                        if let Kind::Rectangle { radius } = i.kind {
+                            let corner = corners(r)[k as usize];
+                            let sign = r.center() - corner;
+                            let distance =
+                                (sign.x.signum() * delta.x + sign.y.signum() * delta.y) * 0.5;
+                            let base = rectangle_radii(r, radius, &i.corner_overrides)[k as usize];
+                            if distance != 0. {
+                                i.change(
+                                    if shift {
+                                        Field::Radius
+                                    } else {
+                                        Field::CornerRound(k)
+                                    },
+                                    base + distance,
+                                );
+                            }
+                        }
+                    }
+                    Handle::Round(k) => {
+                        if let Kind::Radial(s) = i.kind
+                            && delta.x != 0.
+                        {
+                            let base = i.corner_overrides.get(&k).copied().unwrap_or(s.roundness);
+                            i.change(Field::CornerRound(k), base + delta.x * zoom * 0.01);
+                        }
+                    }
+                    Handle::Power => {
+                        if let Kind::Superellipse(n) = i.kind {
+                            i.change(Field::Power, n + delta.x * 13. / r.width())
+                        }
+                    }
+                },
+            }
+            if i.valid() {
+                if i.kind.frame()
+                    && !matches!(
+                        d.mode,
+                        Gesture::Move | Gesture::Create(_) | Gesture::Scrub(Field::X | Field::Y, _)
+                    )
+                {
+                    for child in self.index.children(id).to_vec() {
+                        let local = d.before.doc.items[self.index.slots[&child]].rect;
+                        self.edit(child).rect = local + (old.origin() - i.rect.origin());
+                    }
+                }
+                *self.edit(id) = i;
+                self.index.update(&self.state.doc, id);
+            }
+        }
+        if self.effects().iter().any(|fx| {
+            fx.sources.iter().any(|&id| {
+                self.selected().contains(&id)
+                    || self
+                        .item(id)
+                        .parent
+                        .is_some_and(|p| self.selected().contains(&p))
+            })
+        }) {
+            self.index.refresh_effects(&self.state.doc);
+        }
+        self.drag = Some(d);
+    }
+    pub fn cancel(&mut self) {
+        if let Some(d) = self.drag.take() {
+            self.state = d.before;
+            self.points = d.previous_points;
+            self.rebuild()
+        }
+    }
+    pub fn finish(&mut self) {
+        let Some(d) = self.drag.take() else { return };
+        if matches!(d.mode, Gesture::Scrub(..)) && self.state.doc != d.before.doc {
+            self.clear_anchors()
+        }
+        if let Some(k) = d.toggle_on_click {
+            self.points.retain(|&v| v != k)
+        }
+        if let Gesture::Create(id) = d.mode {
+            let r = self.eval(id).rect;
+            if r.width() < 1.01 || r.height() < 1.01 {
+                self.state = d.before;
+                self.rebuild();
+                return;
+            }
+        }
+        if matches!(d.mode, Gesture::Move) && self.state.doc != d.before.doc {
+            let mut changed_parent = false;
+            for id in self.state.selection.clone() {
+                if self.item(id).kind.frame() {
+                    continue;
+                }
+                let r = self.eval(id).rect;
+                if self
+                    .state
+                    .doc
+                    .combinations
+                    .iter()
+                    .any(|fx| fx.sources.contains(&id))
+                {
+                    continue;
+                }
+                let parent = self.frame_at(r.center());
+                if self.item(id).parent == parent {
+                    continue;
+                }
+                changed_parent = true;
+                let rect = r - self.index.offset(self.doc(), parent);
+                let item = self.edit(id);
+                item.parent = parent;
+                item.rect = rect;
+            }
+            if changed_parent {
+                self.rebuild()
+            }
+        }
+        self.commit(d.before);
+    }
+    fn expanded(&self) -> HashSet<Id> {
+        let mut ids = HashSet::new();
+        for &id in self.selected() {
+            ids.insert(id);
+            ids.extend(self.index.children(id));
+        }
+        ids
+    }
+    pub fn effects(&self) -> &[Combination] {
+        &self.state.doc.combinations
+    }
+    pub fn selected_effect(&self, channel: Channel) -> Option<&Combination> {
+        self.effects().iter().find(|fx| {
+            fx.channel == channel && self.selected().iter().any(|id| fx.sources.contains(id))
+        })
+    }
+    pub fn pathfinder(
+        &mut self,
+        channel: Channel,
+        operation: Option<Operation>,
+    ) -> Result<(), &'static str> {
+        self.cancel();
+        let mut sources: Vec<_> = self.selected().to_vec();
+        if sources.is_empty() {
+            return Err("Select artwork first");
+        }
+        let existing = self.selected_effect(channel).cloned();
+        let before = self.state.clone();
+        if let Some(operation) = operation {
+            if sources.len() == 1 {
+                let fx = existing.ok_or("Select two or more shapes")?;
+                sources = fx.sources;
+            } else {
+                sources.sort_by_key(|id| self.index.slots[id]);
+            }
+            let parent = self.item(sources[0]).parent;
+            if sources
+                .iter()
+                .any(|&id| self.item(id).kind.frame() || self.item(id).parent != parent)
+            {
+                return Err("Choose artwork in the same frame");
+            }
+            if sources.iter().any(|&id| {
+                self.item(id).color(channel).is_none()
+                    || (channel == Channel::Stroke && self.item(id).width <= 0.)
+            }) {
+                return Err("Enable this paint on each source first");
+            }
+            if self.effects().iter().any(|fx| {
+                fx.channel == channel
+                    && fx.sources.iter().any(|id| sources.contains(id))
+                    && (fx.sources.len() != sources.len()
+                        || !fx.sources.iter().all(|id| sources.contains(id)))
+            }) {
+                return Err("Release the existing operation on this channel first");
+            }
+            if let Some(fx) = self
+                .state
+                .doc
+                .combinations
+                .iter_mut()
+                .find(|fx| fx.channel == channel && fx.sources.contains(&sources[0]))
+            {
+                fx.operation = operation;
+            } else {
+                self.state.doc.combinations.push(Combination {
+                    channel,
+                    operation,
+                    sources,
+                });
+            }
+        } else {
+            self.state.doc.combinations.retain(|fx| {
+                fx.channel != channel || !fx.sources.iter().any(|id| sources.contains(id))
+            });
+        }
+        self.commit(before);
+        self.rebuild();
+        Ok(())
+    }
+    fn copied(&self) -> (Vec<Item>, Vec<Combination>) {
+        let ids = self.expanded();
+        let effects = self
+            .effects()
+            .iter()
+            .filter(|fx| fx.sources.iter().all(|id| ids.contains(id)))
+            .cloned()
+            .collect();
+        let items = self
+            .doc()
+            .items()
+            .filter(|i| ids.contains(&i.id))
+            .cloned()
+            .map(|mut i| {
+                if i.parent.is_some_and(|p| !ids.contains(&p)) {
+                    i.rect = self.eval(i.id).rect;
+                    i.parent = None
+                }
+                i
+            })
+            .collect();
+        (items, effects)
+    }
+    pub fn copy(&mut self) {
+        self.clipboard = self.copied()
+    }
+    pub fn paste(&mut self) {
+        self.insert_copy(self.clipboard.clone(), Vec2::new(24., 24.))
+    }
+    pub fn insert(&mut self, items: Vec<Item>, delta: Vec2) {
+        self.insert_copy((items, vec![]), delta)
+    }
+    fn insert_copy(&mut self, (items, effects): (Vec<Item>, Vec<Combination>), delta: Vec2) {
+        if items.is_empty() || items.iter().any(|i| !i.valid()) {
+            return;
+        }
+        self.clear_anchors();
+        let before = self.state.clone();
+        let mut ids = HashMap::new();
+        for i in &items {
+            ids.insert(i.id, self.state.doc.alloc());
+            if let Some(g) = i.group {
+                ids.entry(g).or_insert_with(|| self.state.doc.alloc());
+            }
+        }
+        self.state.selection.clear();
+        for mut i in items {
+            i.id = ids[&i.id];
+            if i.kind.frame() && i.name.len() < 230 {
+                i.name = format!("{} · {}", i.name, i.id)
+            }
+            i.group = i.group.and_then(|g| ids.get(&g).copied());
+            if let Some(p) = i.parent {
+                i.parent = ids.get(&p).copied()
+            } else {
+                i.rect = i.rect + delta;
+                if !i.kind.frame() {
+                    i.parent = self.frame_at(i.rect.center());
+                    i.rect = i.rect - self.index.offset(self.doc(), i.parent)
+                }
+                self.state.selection.push(i.id);
+            }
+            self.state.doc.items.push(Arc::new(i));
+        }
+        for mut fx in effects {
+            for id in &mut fx.sources {
+                *id = ids[id]
+            }
+            let mut parents = self
+                .state
+                .doc
+                .items()
+                .filter(|i| fx.sources.contains(&i.id))
+                .map(|i| i.parent);
+            let first = parents.next();
+            let same = parents.all(|p| Some(p) == first);
+            drop(parents);
+            if same {
+                self.state.doc.combinations.push(fx)
+            }
+        }
+        self.commit(before);
+        self.rebuild()
+    }
+    pub fn command(&mut self, cmd: Command) {
+        self.cancel();
+        self.clear_anchors();
+        let Some(id) = self.primary() else { return };
+        let before = self.state.clone();
+        use Command::*;
+        match cmd {
+            Duplicate => {
+                let r = self.eval(id).rect;
+                let delta = if self.item(id).kind.frame() {
+                    Vec2::new(r.width() + 48., 0.)
+                } else {
+                    Vec2::new(20., 20.)
+                };
+                self.insert_copy(self.copied(), delta);
+                return;
+            }
+            Delete => {
+                let ids = self.expanded();
+                self.state.doc.unlink(&ids);
+                self.state.doc.items.retain(|i| !ids.contains(&i.id));
+                self.state.selection.clear()
+            }
+            Raise | Lower => {
+                let mut slots: Vec<_> = self
+                    .doc()
+                    .items()
+                    .enumerate()
+                    .filter(|(_, i)| i.parent == self.item(id).parent)
+                    .map(|(k, _)| k)
+                    .collect();
+                if matches!(cmd, Lower) {
+                    slots.reverse()
+                }
+                for w in slots.windows(2).rev() {
+                    if self.selected().contains(&self.doc().items[w[0]].id)
+                        && !self.selected().contains(&self.doc().items[w[1]].id)
+                    {
+                        self.state.doc.items.swap(w[0], w[1])
+                    }
+                }
+            }
+            Group | Ungroup => {
+                let group = if matches!(cmd, Group) && self.selected().len() > 1 {
+                    Some(self.state.doc.alloc())
+                } else {
+                    None
+                };
+                for k in self.state.selection.clone() {
+                    self.edit(k).group = group
+                }
+            }
+            Clip => {
+                if let Kind::Frame { clip } = &mut self.edit(id).kind {
+                    *clip = !*clip
+                }
+            }
+            FitContent => {
+                let children = self.index.children(id).to_vec();
+                if let Some(r) = children
+                    .iter()
+                    .map(|&k| self.eval(k).extent())
+                    .reduce(|a, b| a.union(b))
+                {
+                    for k in children {
+                        self.edit(k).rect = self.eval(k).rect - r.origin().to_vec2()
+                    }
+                    self.edit(id).rect = r;
+                }
+            }
+            Rename(name) => {
+                if !name.trim().is_empty() {
+                    self.edit(id).name = name
+                }
+            }
+            _ => {
+                for k in self.state.selection.clone() {
+                    let i = self.edit(k);
+                    match cmd {
+                        LineCap(cap) => i.appearance.cap = cap,
+                        LineJoin(join) => i.appearance.join = join,
+                        Fill(v) => i.fill = v,
+                        Stroke(v) => i.stroke = v,
+                        Set(f, v) if v.is_finite() => i.change(f, v),
+                        Preset(s) if matches!(i.kind, Kind::Radial(_)) => {
+                            i.corner_overrides.clear();
+                            i.kind = Kind::Radial(s);
+                        }
+                        ResetCorners => i.corner_overrides.clear(),
+                        _ => (),
+                    }
+                }
+            }
+        }
+        self.commit(before);
+        self.rebuild()
+    }
+}
