@@ -20,7 +20,7 @@ cargo run --locked -p k-sg -- --review 4-pivot
 cargo run --locked -p k-sg -- --review-capture
 ```
 
-全場面を再生し、`target/review/<場面>/` に PNG を保存する。名前を付けるとその場面だけを実行する。前回の画像は `<場面>-before/` に残るので、変更前後を比べられる。`expect` の条件を満たさないときは終了コード1で終わり、理由を `target/review/report.txt` に書く。ウィンドウは開くが、入力中の別のウィンドウからフォーカスを奪わない設定にしている。
+全場面を再生し、`target/review/<場面>/` に PNG を保存する。名前を付けるとその場面だけを実行する。前回の画像は `<場面>-before/` に残るので、変更前後を比べられる。`expect` の条件を満たさないときは終了コード1で終わり、理由を `target/review/report.txt` に書く。ウィンドウは開くが、入力中の別のウィンドウからフォーカスを奪わない設定にしている。途中で最小化されたときは、最背面で元の大きさに戻して撮影を続ける。
 
 画像の保存には Windows の PowerShell を使う。キーはウィンドウ経由、マウスはキャンバスの入力処理へ直接渡す。右パネルやツールバーのボタン、OS のマウスキャプチャ、操作感は手動で確認する。
 
@@ -40,6 +40,7 @@ cargo run --locked -p k-sg -- --review-capture
 | `expect shapes N` | フレームを除く図形数 |
 | `anchors N` | 選択中のパスの頂点数を変更。右パネルの Count と同じ処理を直接呼ぶ |
 | `angle N` / `length N` | 選択中のハンドルの角度 / 長さを設定。右パネルの Angle、Length と同じ処理を直接呼ぶ |
+| `width N` / `align inside` | 選択中の線の太さ / 位置（`inside`、`center`、`outside`）を設定。右パネルと同じ処理を直接呼ぶ |
 | `expect selected N` | 選択中の図形数 |
 | `expect handles N` | 選択中のハンドル数 |
 | `expect angle N` | 基準のハンドルの角度（度） |

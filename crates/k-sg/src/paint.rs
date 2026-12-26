@@ -589,6 +589,20 @@ impl Studio {
                     path(w, &ed.eval(id).path, map, Some(1.15), theme.accent);
                 }
             }
+            if let Some((at, angle)) = ed.pivoting() {
+                if let Some(r) = ed.original() {
+                    let turn = Affine::rotate_about(angle.to_radians(), at);
+                    let mut frame = BezPath::new();
+                    frame.move_to(r.origin());
+                    frame.line_to((r.x1, r.y0));
+                    frame.line_to((r.x1, r.y1));
+                    frame.line_to((r.x0, r.y1));
+                    frame.close_path();
+                    path(w, &(turn * frame), map, Some(1.2), theme.accent)
+                }
+                self.draw_turn(w, cx, map);
+                return;
+            }
             if let Some(r) = ed.original() {
                 w.paint_quad(outline(
                     bounds(screen(r)),
@@ -720,7 +734,7 @@ fn emphasize(w: &mut Window, data: &BezPath, map: impl Fn(Point) -> Point + Copy
 }
 impl Studio {
     /// No highlight once the pointer has left the canvas.
-    fn pointing(&self) -> bool {
+    pub(crate) fn pointing(&self) -> bool {
         self.pan.is_none()
             && self
                 .view
@@ -792,7 +806,12 @@ impl Studio {
                 ));
             }
         }
-        if let Some((at, angle)) = drag.filter(|_| ed.pivot_moved()) {
+        self.draw_turn(w, cx, map)
+    }
+    /// The current angle of a turning drag.
+    fn draw_turn(&self, w: &mut Window, cx: &mut App, map: impl Fn(Point) -> Point + Copy) {
+        let moved = self.editor.pivot_moved();
+        if let Some((at, angle)) = self.editor.pivoting().filter(|_| moved) {
             let end = map(self.cursor);
             let mut arm = BezPath::new();
             arm.move_to(map(at));
@@ -811,6 +830,24 @@ impl Studio {
                 0xffffff,
             );
         }
+    }
+    /// A curved arrow in place of the pointer, bent around the center.
+    pub(crate) fn draw_turn_cursor(&self, w: &mut Window) {
+        let Some(v) = self.turn_cursor(w) else { return };
+        let at = self.view.center() + self.camera.screen(self.cursor).to_vec2();
+        let turn = Affine::translate(at.to_vec2()) * Affine::rotate(v.atan2());
+        // Drawn for a center on the left, and symmetric.
+        let mut arc = BezPath::new();
+        arc.move_to((-4.5, -8.));
+        arc.quad_to((5.5, 0.), (-4.5, 8.));
+        for s in [-1., 1.] {
+            arc.move_to((-4., 3. * s));
+            arc.line_to((-5., 8.5 * s));
+            arc.line_to((0.5, 9. * s));
+        }
+        let arc = turn * arc;
+        path(w, &arc, |p| p, Some(5.), 0xffffff);
+        path(w, &arc, |p| p, Some(2.), 0x17191f)
     }
     fn draw_transform(
         &self,

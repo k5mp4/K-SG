@@ -1,0 +1,28 @@
+title Remove handles
+open arch.svg
+try Press A twice. The second A selects all points.
+try Alt-click a selected point to remove all handles.
+try Alt-click a single point to remove only its handles. Alt-drag it to pull new ones.
+click 300 120
+key a
+demo
+hold alt
+move 300 120
+down 300 120
+up
+hold none
+expect points 1
+shot 1-one
+key ctrl-z
+expect unchanged
+key a
+expect points 3
+shot 2-all
+hold alt
+down 300 120
+up
+hold none
+expect points 3
+shot 3-straight
+key ctrl-z
+expect unchanged

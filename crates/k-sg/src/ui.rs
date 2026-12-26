@@ -396,6 +396,36 @@ impl Studio {
         if !is_fill {
             section =
                 section.child(row().child(self.field(cx, "Width", Field::Width, item.width, 0.2)));
+            let closed = all_closed(&self.editor.eval(item.id).path);
+            let mut sides = row()
+                .gap(px(3.))
+                .child(div().w(px(36.)).text_color(rgb(t.muted)).child("Align"));
+            for align in [Align::Inside, Align::Center, Align::Outside] {
+                let selected = item.appearance.align == align;
+                sides = sides.child(
+                    self.button(
+                        cx,
+                        format!("align-{align:?}"),
+                        Action::Edit(Command::LineAlign(align)),
+                    )
+                    .flex_1()
+                    .px_0()
+                    .h(px(26.))
+                    .text_size(px(11.5))
+                    .bg(rgb(if selected { t.selected } else { t.field }))
+                    .text_color(rgb(if selected { t.accent } else { t.ink }))
+                    .child(format!("{align:?}")),
+                );
+            }
+            section = section.child(sides);
+            if !closed && item.appearance.align != Align::Center {
+                section = section.child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(rgb(t.muted))
+                        .child("Open paths always use the center."),
+                );
+            }
             let mut caps = row()
                 .gap(px(3.))
                 .child(div().w(px(36.)).text_color(rgb(t.muted)).child("Cap"));
@@ -437,6 +467,12 @@ impl Studio {
                 );
             }
             section = section.child(caps).child(joins);
+            if item.stroke.is_some() && !item.kind.frame() {
+                section = section.child(
+                    self.text_button(cx, "Outline line    Ctrl Shift O", Action::Outline)
+                        .bg(rgb(t.field)),
+                );
+            }
         }
         section
     }
@@ -685,7 +721,7 @@ impl Studio {
                     .child(self.continuity_controls(cx))
                     .child(self.handle_controls(cx))
                     .child(div().text_size(px(11.5)).text_color(rgb(t.muted)).child(
-                        "Alt-drag a point to pull handles or a handle to bend one side. Drag the gold ring to round a corner.",
+                        "Alt-drag a point to pull handles, or Alt-click it to remove them. Alt-drag a handle to bend one side. Drag the gold ring to round a corner.",
                     ))
                     .when_some(
                         self.target.and_then(|target| {
@@ -1177,6 +1213,9 @@ impl Render for Studio {
             }
         } else if self.tool != Tool::Select {
             CursorStyle::Crosshair
+        } else if self.turn_cursor(w).is_some() {
+            // The canvas draws a curved arrow at the pointer.
+            CursorStyle::None
         } else if self.editor.copying()
             || (self.held(w).alt && !self.editor.dragging() && self.curve_hover.is_none())
         {
@@ -1207,6 +1246,7 @@ impl Render for Studio {
                 });
                 entity.update(cx, |s, cx| {
                     s.draw(w, cx, b);
+                    s.draw_turn_cursor(w);
                     s.draw_script_pointer(w)
                 })
             },
@@ -1305,6 +1345,8 @@ impl Render for Studio {
             }
         } else if self.editor.pivoting().is_some() {
             "Shift for 15° steps   ·   Esc to cancel"
+        } else if self.editor.creating() {
+            "Alt draws from the center   ·   Shift for equal sides   ·   Esc to cancel"
         } else if self.editor.dragging() {
             "Release to apply   ·   Esc to cancel"
         } else if self.tool == Tool::Build {
@@ -1326,9 +1368,11 @@ impl Render for Studio {
                 "S to stretch   ·   G to move   ·   R to rotate   ·   Shift + click to add handles"
             }
         } else if self.tool == Tool::Direct {
-            "Alt-drag a point to pull handles   ·   E adds a tip point   ·   S, G and R change handles"
+            "A selects all   ·   Alt-drag a point pulls handles, Alt-click removes them   ·   E adds a tip point"
         } else if self.tool.shape().is_some() {
-            "Drag to draw   ·   Shift for equal sides   ·   Esc to cancel"
+            "Drag to draw   ·   Alt from the center   ·   Shift for equal sides   ·   Esc to cancel"
+        } else if self.turn_cursor(w).is_some() {
+            "Drag to rotate   ·   Shift for 15° steps"
         } else if let Some(h) = self.hot {
             match h {
                 Handle::Inner => "Drag to change inner radius",
@@ -1400,14 +1444,7 @@ impl Render for Studio {
             .bg(rgb(t.panel))
             .text_color(rgb(t.ink))
             .track_focus(&self.focus)
-            .on_modifiers_changed(cx.listener(|s, _, _, cx| {
-                if s.tool == Tool::Select && !s.editor.dragging() {
-                    s.curve_hover = None;
-                    cx.notify()
-                } else if matches!(s.tool, Tool::Build | Tool::Pivot) {
-                    cx.notify()
-                }
-            }))
+            .on_modifiers_changed(cx.listener(Self::modifiers))
             .on_key_down(cx.listener(Self::key))
             .on_key_up(cx.listener(|s, e: &KeyUpEvent, _, cx| {
                 if e.keystroke.key == "space" {

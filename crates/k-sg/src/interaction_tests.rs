@@ -373,6 +373,51 @@ fn crossing_events(view: &gpui::Entity<Studio>, w: &mut Window, cx: &mut App) {
     assert_eq!(view.read(cx).editor.anchors().len(), 1);
     key("ctrl-z", w, cx);
     assert_eq!(view.read(cx).editor.doc(), &before);
+
+    // A again selects all points.
+    key("a", w, cx);
+    assert_eq!(view.read(cx).editor.anchors().len(), anchors);
+
+    // Alt switches to the center and back while the pointer rests.
+    key("v", w, cx);
+    key("r", w, cx);
+    let (from, to) = (Point::new(700., 700.), Point::new(760., 740.));
+    down(screen(from, cx), w, cx);
+    drag(screen(to, cx), w, cx);
+    let width = |cx: &App| view.read(cx).editor.bounds(true).unwrap().width();
+    let small = width(cx);
+    for (alt, factor) in [(true, 2.), (false, 1.), (true, 2.)] {
+        let event = ModifiersChangedEvent {
+            modifiers: gpui::Modifiers {
+                alt,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        view.update(cx, |s, cx| s.modifiers(&event, w, cx));
+        assert!((width(cx) - small * factor).abs() < 1e-3);
+    }
+    key("escape", w, cx);
+    assert_eq!(view.read(cx).editor.doc(), &before);
+
+    // Outside a corner a drag turns, but a click selects as usual.
+    key("v", w, cx);
+    view.update(cx, |s, _| s.editor.select(Some(blade), false));
+    let s = view.read(cx);
+    let r = s.editor.bounds(true).unwrap();
+    let corner = Point::new(r.x1, r.y1) + Vec2::new(10., 10.) / s.camera.zoom;
+    let corner = screen(corner, cx);
+    down(corner, w, cx);
+    assert!(view.read(cx).editor.pivoting().is_some());
+    drag(screen(r.center(), cx), w, cx);
+    drag(screen(Point::new(r.x0, r.y1 + 50.), cx), w, cx);
+    assert_ne!(view.read(cx).editor.doc(), &before);
+    key("escape", w, cx);
+    assert_eq!(view.read(cx).editor.doc(), &before);
+    down(corner, w, cx);
+    up(corner, w, cx);
+    assert!(view.read(cx).editor.selected().is_empty());
+    assert_eq!(view.read(cx).editor.doc(), &before);
 }
 
 #[test]

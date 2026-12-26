@@ -1,0 +1,50 @@
+title Line side and outlines
+open lines.svg
+try In the Stroke panel, set Align to Inside, Center or Outside.
+try Change Width, then press Ctrl Shift O to turn the line into a shape.
+try Press V and drag the new shape away from its fill.
+click 170 200
+demo
+shot 1-center
+align inside
+shot 2-inside
+align outside
+shot 3-outside
+width 36
+shot 4-wide
+key ctrl-shift-o
+expect shapes 4
+expect selected 1
+shot 5-shape
+hold ctrl
+down 170 42
+drag 190 82
+up
+hold none
+shot 6-moved
+key ctrl-z
+key ctrl-z
+expect shapes 3
+key ctrl-z
+key ctrl-z
+key ctrl-z
+expect unchanged
+click 540 130
+align inside
+width 60
+shot 7-oval-inside
+key ctrl-shift-o
+expect shapes 4
+key a
+shot 8-oval-points
+key ctrl-z
+key ctrl-z
+key ctrl-z
+key v
+click 480 271
+key ctrl-shift-o
+expect shapes 3
+key a
+shot 9-wave
+key ctrl-z
+expect unchanged

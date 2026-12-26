@@ -1,6 +1,7 @@
 use super::*;
 use document::Index;
 mod modal;
+mod outline;
 mod points;
 pub use modal::{Transform, Transforming};
 mod shape;
@@ -64,6 +65,7 @@ pub enum Command {
     Fill(Option<u32>),
     LineCap(Cap),
     LineJoin(Join),
+    LineAlign(Align),
     Stroke(Option<u32>),
     Set(Field, f64),
     Preset(Radial),
@@ -188,7 +190,8 @@ enum Gesture {
     Modal(modal::Modal),
     Marquee(Marquee),
     Round(RoundGrip),
-    Create(Id),
+    /// The flag keeps the center, instead of a corner, at the start.
+    Create(Id, bool),
     Move,
     Handle(Handle, f64),
     Scrub(Field, f64),
@@ -214,6 +217,8 @@ struct Drag {
     previous_points: Vec<usize>,
     previous_grips: Vec<CurveTarget>,
     toggle_on_click: Option<usize>,
+    /// Anchors that lose their handles if this press stays a click.
+    retract: Option<Vec<usize>>,
     fillet: Option<(usize, f64)>,
 }
 #[derive(Default)]
@@ -790,6 +795,13 @@ impl Editor {
                 _ => self.grips.push(target),
             }
             if let Some(d) = self.drag.as_mut() {
+                if let CurveTarget::Anchor(i) = target {
+                    d.retract = Some(if previous.contains(&i) {
+                        previous.clone()
+                    } else {
+                        vec![i]
+                    })
+                }
                 d.previous_points = previous;
             }
             return Some(target);
@@ -1048,7 +1060,7 @@ impl Editor {
     }
     pub fn original(&self) -> Option<Rect> {
         self.drag.as_ref().and_then(|d| {
-            (!matches!(d.mode, Gesture::Create(_) | Gesture::Marquee(_))).then_some(d.bounds)
+            (!matches!(d.mode, Gesture::Create(..) | Gesture::Marquee(_))).then_some(d.bounds)
         })
     }
     fn begin(&mut self, start: Point, mode: Gesture, before: State) {
@@ -1062,6 +1074,7 @@ impl Editor {
                 previous_points: self.points.clone(),
                 previous_grips: self.grips.clone(),
                 toggle_on_click: None,
+                retract: None,
                 magnets: Default::default(),
                 before,
                 origin: None,
@@ -1090,12 +1103,7 @@ impl Editor {
             }
             let i = self.item(id);
             let path = &self.eval(id).path;
-            let tolerance = 4. / z
-                + if i.stroke.is_some() {
-                    i.width * 0.5
-                } else {
-                    0.
-                };
+            let tolerance = 4. / z + i.line_reach(path);
             (i.fill.is_some() && path.winding(p).abs() % 2 == 1)
                 || path
                     .segments()
@@ -1213,17 +1221,11 @@ impl Editor {
                         return false;
                     }
                 }
-                let pad = if item.stroke.is_some() {
-                    item.width * 0.5
-                } else {
-                    0.
-                };
+                let e = self.eval(id);
+                let pad = item.line_reach(&e.path);
                 !item.kind.frame()
-                    && meets(
-                        &self.eval(id).path,
-                        area.inflate(pad, pad),
-                        item.fill.is_some(),
-                    )
+                    && (meets(&e.path, area.inflate(pad, pad), item.fill.is_some())
+                        || e.stroke_area.as_ref().is_some_and(|a| meets(a, area, true)))
             })
             .collect()
     }
@@ -1248,10 +1250,24 @@ impl Editor {
         let id = self.state.doc.push(item);
         self.state.selection = vec![id];
         self.rebuild();
-        self.begin(p, Gesture::Create(id), before);
+        self.begin(p, Gesture::Create(id, false), before);
         let targets = snap::Magnets::collect(self, zoom, false);
         if let Some(d) = &mut self.drag {
             d.magnets = targets
+        }
+    }
+    pub fn creating(&self) -> bool {
+        matches!(&self.drag, Some(d) if matches!(d.mode, Gesture::Create(..)))
+    }
+    /// Grow a new shape around the start instead of away from it. Takes effect
+    /// with the next movement.
+    pub fn create_from_center(&mut self, on: bool) {
+        if let Some(Drag {
+            mode: Gesture::Create(_, center),
+            ..
+        }) = &mut self.drag
+        {
+            *center = on
         }
     }
     pub fn drag_to(&mut self, p: Point, shift: bool, grid: f64) {
@@ -1268,6 +1284,11 @@ impl Editor {
         let mut delta = p - d.start;
         if delta.hypot() > 1e-8 {
             d.toggle_on_click = None
+        }
+        if let Gesture::Tangent(t, _) = &d.mode
+            && !t.still(delta)
+        {
+            d.retract = None
         }
         if let Gesture::Modal(modal) = &mut d.mode {
             modal.follow(p, shift);
@@ -1395,7 +1416,7 @@ impl Editor {
             next = Rect::from_points(a, a + size);
         }
         for id in self.state.selection.clone() {
-            let source = if matches!(d.mode, Gesture::Create(_)) {
+            let source = if matches!(d.mode, Gesture::Create(..)) {
                 self.doc()
             } else {
                 &d.before.doc
@@ -1467,7 +1488,7 @@ impl Editor {
                     }
                 }
                 Gesture::Move => i.rect = i.rect + delta,
-                Gesture::Create(_) => {
+                Gesture::Create(_, center) => {
                     let mut v = d.magnets.adjust(
                         &[d.start],
                         delta,
@@ -1479,7 +1500,8 @@ impl Editor {
                         let s = v.x.abs().max(v.y.abs());
                         v = Vec2::new(s * v.x.signum(), s * v.y.signum())
                     }
-                    i.rect = Rect::from_points(d.start, d.start + v) - offset;
+                    let from = if center { d.start - v } else { d.start };
+                    i.rect = Rect::from_points(from, d.start + v) - offset;
                 }
                 Gesture::Handle(h, zoom) => match h {
                     Handle::Corner(_) => {
@@ -1551,7 +1573,9 @@ impl Editor {
                 if i.kind.frame()
                     && !matches!(
                         d.mode,
-                        Gesture::Move | Gesture::Create(_) | Gesture::Scrub(Field::X | Field::Y, _)
+                        Gesture::Move
+                            | Gesture::Create(..)
+                            | Gesture::Scrub(Field::X | Field::Y, _)
                     )
                 {
                     for child in self.index.children(id).to_vec() {
@@ -1619,7 +1643,24 @@ impl Editor {
         if let Some(k) = d.toggle_on_click {
             self.points.retain(|&v| v != k)
         }
-        if let Gesture::Create(id) = d.mode {
+        if let Some(anchors) = d.retract.take()
+            && self.state.doc == d.before.doc
+            && let Gesture::Tangent(_, path) = &d.mode
+            && let Some(id) = self.curve_id()
+        {
+            let new = curve::retract_handles(path, &anchors);
+            if new != *path {
+                // A corner has no tangent that a lock could keep.
+                let mut locks = self.item(id).g2_locks.clone();
+                locks.retain(|k| !anchors.contains(k));
+                self.replace_with_locks(id, &new, locks);
+                if self.in_combination(id) {
+                    self.index.refresh_effects(&self.state.doc)
+                }
+            }
+            self.points = anchors
+        }
+        if let Gesture::Create(id, _) = d.mode {
             let r = self.eval(id).rect;
             if r.width() < 1.01 || r.height() < 1.01 {
                 self.state = d.before;
@@ -1921,6 +1962,7 @@ impl Editor {
                     match cmd {
                         LineCap(cap) => i.appearance.cap = cap,
                         LineJoin(join) => i.appearance.join = join,
+                        LineAlign(align) => i.appearance.align = align,
                         Fill(v) => i.fill = v,
                         Stroke(v) => i.stroke = v,
                         Set(f, v) if v.is_finite() => i.change(f, v),

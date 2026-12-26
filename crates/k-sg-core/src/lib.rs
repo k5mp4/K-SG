@@ -22,7 +22,7 @@ mod svg;
 pub use document::*;
 pub use editor::*;
 pub use geometry::*;
-pub use kurbo::{BezPath, PathEl, Point, Rect, Vec2};
+pub use kurbo::{Affine, BezPath, PathEl, Point, Rect, Vec2};
 pub use planar::{PivotPart, Region};
 pub use sample::*;
 pub use svg::import_svg;

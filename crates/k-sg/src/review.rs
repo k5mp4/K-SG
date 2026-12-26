@@ -26,7 +26,8 @@ enum Step {
     Anchors(usize),
     /// Panels cannot be scripted, so set this field directly.
     SetAnchors(f64),
-    SetHandles(Field, f64),
+    SetField(Field, f64),
+    SetSide(Align),
     /// Direction of the base handle in degrees.
     Angle(f64),
     Selected(usize),
@@ -90,6 +91,16 @@ impl Scene {
                 "up" => steps.push(Step::Up),
                 "click" => steps.extend([Step::Down(at()?), Step::Up]),
                 "shot" if !rest.is_empty() => steps.push(Step::Shot(rest.replace(' ', "-"))),
+                "width" => {
+                    let value = rest.parse().map_err(|_| fail("value"))?;
+                    steps.push(Step::SetField(Field::Width, value))
+                }
+                "align" => steps.push(Step::SetSide(match rest {
+                    "inside" => Align::Inside,
+                    "center" => Align::Center,
+                    "outside" => Align::Outside,
+                    _ => return Err(fail("unknown side")),
+                })),
                 "anchors" => steps.push(Step::SetAnchors(rest.parse().map_err(|_| fail("count"))?)),
                 "angle" | "length" => {
                     let field = if word == "angle" {
@@ -98,7 +109,7 @@ impl Scene {
                         Field::HandleLength
                     };
                     let value = rest.parse().map_err(|_| fail("value"))?;
-                    steps.push(Step::SetHandles(field, value))
+                    steps.push(Step::SetField(field, value))
                 }
                 "expect" => steps.push(match rest.split_once(' ') {
                     None if rest == "unchanged" => Step::Unchanged,
@@ -415,8 +426,11 @@ impl Player<'_> {
                 Step::SetAnchors(n) => {
                     self.read(|s| s.editor.command(Command::Set(Field::Points, n)));
                 }
-                Step::SetHandles(field, n) => {
+                Step::SetField(field, n) => {
                     self.read(|s| s.editor.command(Command::Set(field, n)));
+                }
+                Step::SetSide(align) => {
+                    self.read(|s| s.editor.command(Command::LineAlign(align)));
                 }
                 Step::Angle(n) => self.check(|s| {
                     let found = s.editor.handle_value().map(|v| v.0);
@@ -590,6 +604,9 @@ impl Studio {
     }
     /// The system pointer does not follow a script, so show where it acts.
     pub(crate) fn draw_script_pointer(&self, w: &mut Window) {
+        if self.turn_cursor(w).is_some() {
+            return;
+        }
         let pointer = self.review.as_ref().filter(|r| r.playing);
         let Some((p, pressed)) = pointer.and_then(|r| r.pointer) else {
             return;

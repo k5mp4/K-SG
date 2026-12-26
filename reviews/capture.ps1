@@ -9,12 +9,22 @@ public static class ReviewWindow {
     public struct Box { public int Left, Top, Right, Bottom; }
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
     [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr window, out Box box);
+    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr window);
+    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr window, int command);
+    [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int w, int h, uint flags);
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr window, IntPtr target, uint flags);
 }
 "@
 [void][ReviewWindow]::SetProcessDPIAware()
 $window = (Get-Process -Id $ProcessId).MainWindowHandle
 if ($window -eq [IntPtr]::Zero) { throw 'No window found' }
+if ([ReviewWindow]::IsIconic($window)) {
+    # A minimized window has no content. Restore it without focus (4), behind
+    # all others (1), keeping its size, position and activation (0x13).
+    [void][ReviewWindow]::ShowWindow($window, 4)
+    [void][ReviewWindow]::SetWindowPos($window, [IntPtr]1, 0, 0, 0, 0, 0x13)
+    Start-Sleep -Milliseconds 400
+}
 $box = New-Object ReviewWindow+Box
 [void][ReviewWindow]::GetClientRect($window, [ref]$box)
 $image = New-Object System.Drawing.Bitmap $box.Right, $box.Bottom

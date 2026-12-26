@@ -311,6 +311,32 @@ pub(crate) fn turn_handles(
     }
     result
 }
+/// Pull all handles of these anchors into them. A curve without handles on
+/// both ends becomes a line.
+pub(crate) fn retract_handles(path: &BezPath, anchors: &[usize]) -> BezPath {
+    let mut result = path.clone();
+    for target in handles_of(path, anchors) {
+        let CurveTarget::Control(i, second) = target else {
+            continue;
+        };
+        let Some(start) = path.elements()[i - 1].end_point() else {
+            continue;
+        };
+        let e = &mut result.elements_mut()[i];
+        if let QuadTo(q, end) = *e {
+            *e = CurveTo(start.lerp(q, 2. / 3.), end.lerp(q, 2. / 3.), end)
+        }
+        if let CurveTo(a, b, end) = *e {
+            let (a, b) = if second { (a, end) } else { (start, b) };
+            *e = if a.distance(start) < 1e-8 && b.distance(end) < 1e-8 {
+                LineTo(end)
+            } else {
+                CurveTo(a, b, end)
+            }
+        }
+    }
+    result
+}
 /// Turn anchors around a common center together with their handles.
 pub(crate) fn turn_anchors(
     path: &BezPath,
@@ -526,6 +552,11 @@ impl TangentDrag {
             active: usize::from(second || outgoing.is_none()),
             threshold: 2. / zoom,
         })
+    }
+
+    /// Whether this movement is still a click.
+    pub fn still(&self, delta: Vec2) -> bool {
+        delta.hypot() < self.threshold
     }
 
     pub fn handle(&self) -> CurveTarget {

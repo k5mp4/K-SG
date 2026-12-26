@@ -10,9 +10,9 @@ mod ui;
 mod workspace;
 
 use gpui::{
-    App, Application, Bounds, Context, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, ScrollWheelEvent, TitlebarOptions, Window, WindowBounds,
-    WindowOptions, prelude::*, px, size,
+    App, Application, Bounds, Context, FocusHandle, KeyDownEvent, ModifiersChangedEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, ScrollWheelEvent,
+    TitlebarOptions, Window, WindowBounds, WindowOptions, prelude::*, px, size,
 };
 use k_sg_core::*;
 use std::{path::PathBuf, time::Instant};
@@ -127,6 +127,7 @@ enum Action {
     /// Turn the handle under the pointer, or the paired one, to match the base.
     Align(Relation, Option<CurveTarget>),
     Divide,
+    Outline,
     Simplify,
     Hex(Channel),
     Boolean(Channel, Option<Operation>),
@@ -401,6 +402,7 @@ impl Studio {
                     | Action::New
                     | Action::Open
                     | Action::Edit(_)
+                    | Action::Outline
                     | Action::Paste
                     | Action::Visibility(_)
             ) {
@@ -483,6 +485,13 @@ impl Studio {
             Action::Divide => {
                 self.note = match self.editor.divide() {
                     Ok(n) => format!("Divided into {n} shapes   ·   Ctrl Z to undo"),
+                    Err(msg) => msg.into(),
+                }
+            }
+            Action::Outline => {
+                self.note = match self.editor.outline_stroke() {
+                    Ok(1) => "Line is now a shape   ·   Ctrl Z to undo".into(),
+                    Ok(n) => format!("{n} lines are now shapes   ·   Ctrl Z to undo"),
                     Err(msg) => msg.into(),
                 }
             }
@@ -844,9 +853,16 @@ impl Studio {
             cx.notify();
             return;
         }
-        if ctrl && key == "a" && self.tool == Tool::Direct {
-            self.editor.select_all_anchors();
-            self.target = None;
+        if key == "a" && !m.alt && !m.shift && self.tool == Tool::Direct {
+            // A held key first switches the tool and must not go on to select.
+            if !e.is_held {
+                self.editor.select_all_anchors();
+                self.target = None;
+                self.note.clear();
+                if self.editor.anchors().is_empty() {
+                    self.note = "Click a path first".into()
+                }
+            }
             cx.notify();
             return;
         }
@@ -854,6 +870,7 @@ impl Studio {
             match key {
                 "j" if self.tool != Tool::Pen => Action::JoinPaths,
                 "n" => Action::New,
+                "o" if m.shift => Action::Outline,
                 "o" => Action::Open,
                 "s" => Action::Save(m.shift),
                 "e" if m.alt => Action::ExportAll,
@@ -1022,7 +1039,7 @@ impl Studio {
             self.editor.create_at(q, kind, color, self.camera.zoom)
         } else if e.modifiers.alt {
             self.editor.press_copy(q, self.camera.zoom)
-        } else {
+        } else if e.modifiers.shift || !self.editor.press_turn(q, self.camera.zoom) {
             self.editor.press(q, self.camera.zoom, e.modifiers.shift)
         }
 
@@ -1066,6 +1083,7 @@ impl Studio {
             // Still an Alt click.
         } else if self.editor.dragging() {
             self.pairing = None;
+            self.editor.create_from_center(e.modifiers.alt);
             self.editor.drag_with_modifiers(
                 self.cursor,
                 e.modifiers.shift,
@@ -1099,7 +1117,9 @@ impl Studio {
             self.hover = if busy { None } else { self.shape_at(q) };
         } else if self.tool == Tool::Select {
             self.hot = self.editor.handle_at(self.cursor, self.camera.zoom);
-            self.hover = if self.hot.is_none() {
+            self.hover = if self.hot.is_none()
+                && (e.modifiers.shift || !self.editor.turn_at(self.cursor, self.camera.zoom))
+            {
                 self.editor.hit(self.cursor, self.camera.zoom)
             } else {
                 None
@@ -1135,6 +1155,10 @@ impl Studio {
             }
             let round = self.editor.rounding();
             let click = self.editor.pivoting().is_some() && !self.editor.pivot_moved();
+            if click && self.tool == Tool::Select {
+                // Near a corner, a click still selects what lies there.
+                self.editor.press(self.cursor, self.camera.zoom, false)
+            }
             self.editor.finish();
             if round {
                 self.target = self
@@ -1154,11 +1178,47 @@ impl Studio {
             }
             self.hover = None;
             self.hot = None;
-            if click && self.pivot_marker().is_none() {
+            if click && self.tool == Tool::Pivot && self.pivot_marker().is_none() {
                 self.click_pivot(self.world(pt(e.position)), e.modifiers.shift)
             }
         }
         cx.notify()
+    }
+    /// Follow Alt and Shift while a shape is drawn, even if the pointer rests.
+    fn modifiers(&mut self, e: &ModifiersChangedEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.editor.creating() && !self.scripted() {
+            self.editor.create_from_center(e.modifiers.alt);
+            self.editor.drag_with_modifiers(
+                self.cursor,
+                e.modifiers.shift,
+                self.camera.grid(),
+                e.modifiers.control,
+            );
+            cx.notify()
+        } else if self.tool == Tool::Select && !self.editor.dragging() {
+            self.curve_hover = None;
+            cx.notify()
+        } else if matches!(self.tool, Tool::Build | Tool::Pivot) {
+            cx.notify()
+        }
+    }
+    /// Direction from the center to the pointer while a drag turns the selection,
+    /// or would turn it.
+    fn turn_cursor(&self, w: &Window) -> Option<Vec2> {
+        if self.tool != Tool::Select {
+            return None;
+        }
+        if let Some((at, _)) = self.editor.pivoting() {
+            return Some(self.cursor - at);
+        }
+        let m = self.held(w);
+        let near = !self.editor.dragging()
+            && self.pan.is_none()
+            && !(self.space || m.alt || m.shift)
+            && self.pointing()
+            && self.editor.turn_at(self.cursor, self.camera.zoom);
+        let r = self.editor.bounds(true).filter(|_| near)?;
+        Some(self.cursor - r.center())
     }
     fn wheel(&mut self, e: &ScrollWheelEvent, _: &mut Window, cx: &mut Context<Self>) {
         let p = pt(e.position);

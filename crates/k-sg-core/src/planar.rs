@@ -41,6 +41,8 @@ pub struct Region {
     /// Sources painted here, back to front.
     pub(crate) covers: Vec<usize>,
     area: f64,
+    /// A point clear of the border. None for slivers.
+    probe: Option<Point>,
 }
 impl Region {
     pub fn contains(&self, p: Point) -> bool {
@@ -92,7 +94,10 @@ impl Points {
 /// Even-odd containment. Kurbo splits curves into monotone copies whose rounded
 /// ends may not meet, which loses crossings. Here neighbors share exact values.
 fn covered(path: &BezPath, p: Point) -> bool {
-    let mut inside = false;
+    winding(path, p) % 2 != 0
+}
+fn winding(path: &BezPath, p: Point) -> i32 {
+    let mut turns = 0;
     for seg in path.segments() {
         let b = ParamCurveExtrema::bounding_box(&seg);
         if p.y < b.y0 || p.y > b.y1 || p.x > b.x1 {
@@ -117,12 +122,14 @@ fn covered(path: &BezPath, p: Point) -> bool {
                     }
                     seg.eval((a + b) * 0.5).x
                 };
-                inside ^= x > p.x;
+                if x > p.x {
+                    turns += if up { 1 } else { -1 }
+                }
             }
             last = next;
         }
     }
-    inside
+    turns
 }
 fn velocity(c: &PathSeg, t: f64) -> Vec2 {
     match c {
@@ -339,6 +346,28 @@ fn slice(curve: PathSeg, from: f64, to: f64) -> PathSeg {
         curve.subsegment(a..b)
     };
     if from > to { c.reverse() } else { c }
+}
+
+/// Union of areas that each follow the nonzero rule. The limit keeps only the
+/// part inside (true) or outside an even-odd area.
+pub(crate) fn union(pieces: &[BezPath], limit: Option<(&BezPath, bool)>) -> Option<BezPath> {
+    let sources: Vec<_> = pieces
+        .iter()
+        .chain(limit.map(|(path, _)| path))
+        .map(|path| Source { path, filled: true })
+        .collect();
+    let planar = Planar::new(&sources)?;
+    let chosen: Vec<_> = planar
+        .regions
+        .iter()
+        .map(|r| {
+            r.probe.is_some_and(|p| {
+                pieces.iter().any(|path| winding(path, p) != 0)
+                    && limit.is_none_or(|(path, inside)| covered(path, p) == inside)
+            })
+        })
+        .collect();
+    Some(planar.outline(|r| chosen[r]))
 }
 
 impl Planar {
@@ -654,6 +683,7 @@ impl Planar {
                     path,
                     covers: vec![],
                     area,
+                    probe: None,
                 });
             } else if area < 0. {
                 outsides.push((k, connected, path));
@@ -682,7 +712,8 @@ impl Planar {
             }
         }
         for (region, border) in self.regions.iter_mut().zip(&borders) {
-            if let Some(p) = inside(region, border, extent) {
+            region.probe = inside(region, border, extent);
+            if let Some(p) = region.probe {
                 region.covers = (0..self.paths.len())
                     .filter(|&k| covered(&self.paths[k], p))
                     .collect();

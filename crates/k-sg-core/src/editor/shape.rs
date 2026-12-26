@@ -33,6 +33,23 @@ struct Piece {
     regions: Vec<usize>,
 }
 
+/// Turn an item without giving up its parameters. This works for circles and for
+/// radial shapes in a square box.
+fn turn_item(item: &Item, turn: kurbo::Affine, angle: f64) -> Option<Item> {
+    let r = item.rect;
+    if (r.width() - r.height()).abs() > 1e-9 * r.width().max(1.) {
+        return None;
+    }
+    let mut item = item.clone();
+    match &mut item.kind {
+        Kind::Ellipse => (),
+        Kind::Radial(s) => s.rotation = (s.rotation + angle.to_degrees()) % 360.,
+        _ => return None,
+    }
+    item.rect = r + (turn * r.center() - r.center());
+    Some(item)
+}
+
 impl Editor {
     /// Insert anchors at the sharpest points without changing the outline.
     pub fn add_tips(&mut self, hover: Option<usize>) -> Result<usize, &'static str> {
@@ -400,6 +417,37 @@ impl Editor {
         self.begin(p, Gesture::Pivot(pivot), self.state.clone());
         true
     }
+    /// Whether a drag from here turns the selection: outside its box, but close
+    /// to a corner. Frames cannot turn.
+    pub fn turn_at(&self, p: Point, z: f64) -> bool {
+        let Some(r) = self.bounds(true) else {
+            return false;
+        };
+        !r.contains(p)
+            && corners(r).iter().any(|q| q.distance(p) * z <= 24.)
+            && self.radial_corner().is_none()
+            && !self.selected().iter().any(|&id| self.item(id).kind.frame())
+            && self.handle_at(p, z).is_none()
+    }
+    /// Begin turning the selection around the center of its box.
+    pub fn press_turn(&mut self, p: Point, z: f64) -> bool {
+        self.cancel();
+        let Some(r) = self.bounds(true).filter(|_| self.turn_at(p, z)) else {
+            return false;
+        };
+        self.clear_anchors();
+        let pivot = Pivot {
+            at: r.center(),
+            part: None,
+            ids: self.selected().to_vec(),
+            arm: Some(p - r.center()),
+            clear: 12. / z,
+            moved: false,
+            angle: 0.,
+        };
+        self.begin(p, Gesture::Pivot(pivot), self.state.clone());
+        true
+    }
     /// Whether the current press has become a drag rather than a click.
     pub fn pivot_moved(&self) -> bool {
         matches!(&self.drag, Some(Drag { mode: Gesture::Pivot(v), .. }) if v.moved)
@@ -448,7 +496,21 @@ impl Editor {
                 for &id in &pivot.ids {
                     let original = &d.before.doc.items[self.index.slots[&id]];
                     let mut stored = false;
-                    if angle != 0. {
+                    if angle != 0.
+                        && pivot.part.is_none()
+                        && let Some(turned) = turn_item(
+                            original,
+                            {
+                                let offset = self.index.offset(self.doc(), original.parent);
+                                kurbo::Affine::rotate_about(angle, pivot.at - offset)
+                            },
+                            angle,
+                        )
+                    {
+                        *self.edit(id) = turned;
+                        self.index.update(&self.state.doc, id);
+                        stored = true
+                    } else if angle != 0. {
                         let offset = self.index.offset(self.doc(), original.parent);
                         let source = original
                             .kind
