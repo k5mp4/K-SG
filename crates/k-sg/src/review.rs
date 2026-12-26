@@ -27,6 +27,7 @@ enum Step {
     /// Panels cannot be scripted, so set this field directly.
     SetAnchors(f64),
     Selected(usize),
+    Handles(usize),
     Unchanged,
 }
 #[derive(Clone, Debug, Default)]
@@ -91,6 +92,7 @@ impl Scene {
                     None if rest == "unchanged" => Step::Unchanged,
                     Some(("shapes", n)) => Step::Shapes(n.parse().map_err(|_| fail("count"))?),
                     Some(("selected", n)) => Step::Selected(n.parse().map_err(|_| fail("count"))?),
+                    Some(("handles", n)) => Step::Handles(n.parse().map_err(|_| fail("count"))?),
                     Some(("points", n)) => Step::Points(n.parse().map_err(|_| fail("count"))?),
                     Some(("anchors", n)) => Step::Anchors(n.parse().map_err(|_| fail("count"))?),
                     _ => return Err(fail("unknown expectation")),
@@ -384,6 +386,10 @@ impl Player<'_> {
                 Step::Selected(n) => self.check(|s| {
                     let found = s.editor.selected().len();
                     (found != n).then(|| format!("expected {n} selected shapes, found {found}"))
+                }),
+                Step::Handles(n) => self.check(|s| {
+                    let found = s.editor.selected_handles().len();
+                    (found != n).then(|| format!("expected {n} selected handles, found {found}"))
                 }),
                 Step::Points(n) => self.check(|s| {
                     let found = s.editor.anchors().len();

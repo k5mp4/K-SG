@@ -434,13 +434,16 @@ impl Studio {
                 }
                 let tangent = ed.tangent_drag();
                 // Amber marks the base handle, pink the one that would turn.
-                let pair = self.handle_pair().filter(|_| !ed.dragging());
+                let transform = ed.transforming();
+                let pair = self
+                    .handle_pair(self.curve_hover.filter(|_| !ed.dragging()))
+                    .filter(|_| !ed.dragging() || transform.is_some() || ed.marquee().is_some());
                 let role = |t: CurveTarget| {
-                    let (base, other) = pair?;
-                    if t == base {
+                    let (base, others) = pair.as_ref()?;
+                    if t == *base {
                         Some(0xd97e00)
                     } else {
-                        (other == Some(t)).then_some(0xd52f79)
+                        others.contains(&t).then_some(0xd52f79)
                     }
                 };
                 for h in handles {
@@ -467,9 +470,10 @@ impl Studio {
                     }
                     let active = active || role(h.target).is_some();
                     marker(w, map(h.at), h.origin.is_some(), active, ink);
-                    if let Some((base, Some(other))) = pair
-                        && other == h.target
-                        && let Some(angle) = handle_angle(data, base, other)
+                    if !ed.dragging()
+                        && let Some((base, others)) = &pair
+                        && others.contains(&h.target)
+                        && let Some(angle) = handle_angle(data, *base, h.target)
                     {
                         let text = if angle < 0.05 {
                             "Parallel".into()
@@ -524,6 +528,9 @@ impl Studio {
                             0xffffff,
                         );
                     }
+                }
+                if let Some(t) = transform {
+                    self.draw_transform(w, cx, map, t)
                 }
                 if !preview && let Some(g) = ed.round_grip() {
                     let center = map(g.position(z));
@@ -804,6 +811,46 @@ impl Studio {
                 0xffffff,
             );
         }
+    }
+    fn draw_transform(
+        &self,
+        w: &mut Window,
+        cx: &mut App,
+        map: impl Fn(Point) -> Point + Copy,
+        t: Transforming,
+    ) {
+        let (at, end) = (map(t.pivot), map(self.cursor));
+        let mut line = BezPath::new();
+        let (ink, text) = match (t.kind, t.axis) {
+            (Transform::Stretch, _) => {
+                line.move_to(at);
+                line.line_to(end);
+                (0x5a6072, format!("× {:.2}", t.factor))
+            }
+            (_, Some(0)) => {
+                line.move_to((self.view.x0, at.y));
+                line.line_to((self.view.x1, at.y));
+                (0xe0384f, format!("X  {:+.1}", t.delta.x))
+            }
+            (_, Some(_)) => {
+                line.move_to((at.x, self.view.y0));
+                line.line_to((at.x, self.view.y1));
+                (0x3f8f2f, format!("Y  {:+.1}", t.delta.y))
+            }
+            _ => (
+                0x5a6072,
+                format!("X  {:+.1}   Y  {:+.1}", t.delta.x, t.delta.y),
+            ),
+        };
+        if !line.elements().is_empty() {
+            path(w, &line, |p| p, Some(1.2), ink)
+        }
+        let p = end + Vec2::new(16., 14.);
+        let width = 22. + text.chars().count() as f64 * 6.6;
+        w.paint_quad(
+            fill(bounds(Rect::from_origin_size(p, (width, 24.))), rgb(ink)).corner_radii(px(5.)),
+        );
+        label(w, cx, p + Vec2::new(9., 2.), text, 0xffffff);
     }
     fn draw_pen(&self, w: &mut Window, map: impl Fn(Point) -> Point + Copy, accent: u32) {
         let pen = &self.pen;

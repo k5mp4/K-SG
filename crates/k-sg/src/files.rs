@@ -11,7 +11,6 @@ impl Studio {
         self.layers = Default::default();
         self.pen = Pen::default();
         self.target = None;
-        self.pair = None;
         self.cache = Default::default();
         self.file = source;
         self.title = self

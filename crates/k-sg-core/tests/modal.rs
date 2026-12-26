@@ -1,0 +1,184 @@
+//! Selecting handles, then moving or stretching them as in Blender.
+use CurveTarget::{Anchor, Control};
+use k_sg_core::*;
+use kurbo::Affine;
+
+fn p(x: f64, y: f64) -> Point {
+    Point::new(x, y)
+}
+fn curve(data: &str) -> (Editor, Id) {
+    let mut e = Editor::default();
+    let kind = Kind::Path(Affine::scale(0.001) * BezPath::from_svg(data).unwrap());
+    let r = Rect::new(0., 0., 1000., 1000.);
+    e.insert(vec![Item::new(kind, r, INK)], Vec2::ZERO);
+    let id = e.primary().unwrap();
+    (e, id)
+}
+const ARCH: &str = "M100 300 C100 200 200 120 300 120 C420 120 500 200 620 260";
+fn arm(e: &Editor, id: Id, target: CurveTarget) -> Vec2 {
+    let handles = curve_handles(&e.eval(id).path);
+    let h = handles.iter().find(|h| h.target == target).unwrap();
+    h.at - h.origin.unwrap()
+}
+fn near(a: Vec2, b: Vec2) {
+    assert!((a - b).hypot() < 1e-6, "{a:?} vs {b:?}")
+}
+/// Click with or without Shift, as the canvas does it.
+fn pick(e: &mut Editor, at: Point) {
+    e.press_points(at, 1., false, false, false);
+    e.finish();
+}
+
+#[test]
+fn stretching_keeps_the_angle() {
+    let (mut e, id) = curve(ARCH);
+    let before = e.doc().clone();
+    let (left, right) = (Control(1, true), Control(2, false));
+    pick(&mut e, p(200., 120.));
+    assert_eq!(e.selected_handles(), [left]);
+    for finish in [false, true] {
+        e.begin_transform(Transform::Stretch, p(200., 120.), 1.)
+            .unwrap();
+        e.drag_to(p(20., 90.), false, 0.);
+        // Only the distance from the anchor counts, not the direction.
+        e.drag_to(p(300., 270.), false, 0.);
+        assert!((e.transforming().unwrap().factor - 1.5).abs() < 1e-9);
+        near(arm(&e, id, left), Vec2::new(-150., 0.));
+        near(arm(&e, id, right), Vec2::new(120., 0.));
+        if finish {
+            e.finish()
+        } else {
+            e.cancel();
+            assert_eq!(e.doc(), &before);
+            assert_eq!(e.selected_handles(), [left]);
+        }
+    }
+    // One step back, and the handle is still selected for another try.
+    e.undo();
+    assert_eq!(e.doc(), &before);
+    assert_eq!(e.selected_handles(), [left]);
+    // Going to the anchor leaves a short handle with the same direction.
+    e.begin_transform(Transform::Stretch, p(200., 120.), 1.)
+        .unwrap();
+    e.drag_to(p(300., 120.), false, 0.);
+    near(arm(&e, id, left), Vec2::new(-1., 0.));
+    e.cancel();
+    // An anchor stretches both of its handles in place.
+    pick(&mut e, p(300., 120.));
+    assert!(e.selected_handles().is_empty());
+    e.begin_transform(Transform::Stretch, p(300., 220.), 1.)
+        .unwrap();
+    e.drag_to(p(300., 320.), false, 0.);
+    near(arm(&e, id, left), Vec2::new(-200., 0.));
+    near(arm(&e, id, right), Vec2::new(240., 0.));
+}
+
+#[test]
+fn stretching_keeps_a_g2_lock() {
+    let (mut e, id) = curve(ARCH);
+    pick(&mut e, p(300., 120.));
+    e.toggle_g2().unwrap();
+    let smooth = |e: &Editor| {
+        let j = junctions(&e.eval(id).path);
+        assert_eq!(j[0].continuity, Continuity::Smooth);
+        assert!(e.item(id).g2_locks.contains(&1));
+    };
+    smooth(&e);
+    let (left, right) = (Control(1, true), Control(2, false));
+    let old = [arm(&e, id, left), arm(&e, id, right)];
+    e.select_handles(vec![left]);
+    let start = p(300., 120.) + old[0];
+    e.begin_transform(Transform::Stretch, start, 1.).unwrap();
+    e.drag_to(p(300., 120.) + old[0] * 1.4, false, 0.);
+    e.finish();
+    near(arm(&e, id, left), old[0] * 1.4);
+    near(arm(&e, id, right), old[1] * 1.4);
+    smooth(&e);
+}
+
+#[test]
+fn grabbing_moves_handles_on_an_axis() {
+    let (mut e, id) = curve(ARCH);
+    let before = e.doc().clone();
+    let (first, end) = (Control(1, false), Control(2, true));
+    let old = [arm(&e, id, first), arm(&e, id, end)];
+    e.select_handles(vec![first, end, Control(9, true)]);
+    assert_eq!(e.selected_handles(), [first, end]);
+    e.begin_transform(Transform::Grab, p(0., 0.), 1.).unwrap();
+    e.drag_to(p(30., 20.), false, 0.);
+    let moved = |e: &Editor, v: Vec2| {
+        near(arm(e, id, first), old[0] + v);
+        near(arm(e, id, end), old[1] + v)
+    };
+    moved(&e, Vec2::new(30., 20.));
+    // X, then Y, then Y again, without moving the pointer.
+    e.toggle_axis(0);
+    moved(&e, Vec2::new(30., 0.));
+    e.toggle_axis(1);
+    moved(&e, Vec2::new(0., 20.));
+    e.toggle_axis(1);
+    moved(&e, Vec2::new(30., 20.));
+    e.toggle_axis(1);
+    e.finish();
+    moved(&e, Vec2::new(0., 20.));
+    e.undo();
+    assert_eq!(e.doc(), &before);
+    // Arrow keys use the same selection.
+    assert!(e.nudge_points(Vec2::new(1., 0.), false));
+    moved(&e, Vec2::new(1., 0.));
+    e.undo();
+    // Anchors carry their handles.
+    pick(&mut e, p(300., 120.));
+    e.begin_transform(Transform::Grab, p(0., 0.), 1.).unwrap();
+    e.toggle_axis(0);
+    e.drag_to(p(25., 80.), false, 0.);
+    e.finish();
+    let at = e.eval(id).path.elements()[1].end_point().unwrap();
+    near(at.to_vec2(), Vec2::new(325., 120.));
+    near(arm(&e, id, Control(1, true)), Vec2::new(-100., 0.));
+    e.undo();
+    assert_eq!(e.doc(), &before);
+}
+
+#[test]
+fn a_smooth_neighbor_follows_unless_it_is_selected() {
+    let (mut e, id) = curve(ARCH);
+    let (left, right) = (Control(1, true), Control(2, false));
+    e.select_handles(vec![left]);
+    e.begin_transform(Transform::Grab, p(0., 0.), 1.).unwrap();
+    e.drag_to(p(100., 50.), false, 0.);
+    near(arm(&e, id, left), Vec2::new(0., 50.));
+    near(arm(&e, id, right), Vec2::new(0., -120.));
+    e.cancel();
+    e.toggle_handle(right);
+    e.begin_transform(Transform::Grab, p(0., 0.), 1.).unwrap();
+    e.drag_to(p(10., 50.), false, 0.);
+    near(arm(&e, id, left), Vec2::new(-90., 50.));
+    near(arm(&e, id, right), Vec2::new(130., 50.));
+}
+
+#[test]
+fn a_box_selects_handles_when_it_holds_no_anchor() {
+    let (mut e, _) = curve(ARCH);
+    let mut sweep = |from: Point, to: Point, extend: bool| {
+        assert_eq!(e.press_points(from, 1., false, false, extend), None);
+        e.drag_to(to, false, 0.);
+        e.finish();
+        (e.anchors().to_vec(), e.selected_handles().to_vec())
+    };
+    let (first, left) = (Control(1, false), Control(1, true));
+    assert_eq!(
+        sweep(p(80., 90.), p(220., 215.), false),
+        (vec![], vec![first, left])
+    );
+    // Shift adds handles, even if the box also holds an anchor.
+    let (anchors, handles) = sweep(p(480., 150.), p(640., 280.), true);
+    assert_eq!((anchors.len(), handles.len()), (0, 3));
+    assert_eq!(sweep(p(80., 90.), p(320., 215.), false), (vec![1], vec![]));
+    assert_eq!(sweep(p(700., 500.), p(720., 520.), false), (vec![], vec![]));
+    assert!(e.begin_transform(Transform::Grab, p(0., 0.), 1.).is_err());
+    assert_eq!(
+        e.press_points(p(300., 120.), 1., false, false, false),
+        Some(Anchor(1))
+    );
+}

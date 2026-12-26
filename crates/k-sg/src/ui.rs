@@ -436,8 +436,8 @@ impl Studio {
     }
     fn handle_controls(&self, cx: &mut Context<Self>) -> Div {
         let t = self.theme();
-        let pair = self.handle_pair();
-        let ready = matches!(pair, Some((_, Some(_))));
+        let pair = self.handle_pair(self.curve_hover);
+        let ready = pair.as_ref().is_some_and(|p| !p.1.is_empty());
         let mut button = |name, relation| {
             self.text_button(cx, name, Action::Align(relation, None))
                 .flex_1()
@@ -454,9 +454,9 @@ impl Studio {
             )
             .child(div().text_size(px(11.5)).text_color(rgb(t.muted)).child(
                 match pair {
-                    None => "Match handles: click a base handle, then point at another and press I or T.",
-                    Some((_, None)) => "Base set. Point at another handle and press I or T, or Shift-click it.",
-                    Some(_) => "The pink handle turns to match the amber one.",
+                    None => "Click a handle, Shift-click more, or drag a box around them. S stretches, G moves, and X or Y keeps one axis.",
+                    Some((_, others)) if others.is_empty() => "S stretches and G moves this handle. Point at another handle and press I or T to match its angle.",
+                    Some(_) => "S stretches and G moves these handles. I or T turns the pink ones to match the amber one.",
                 },
             ))
     }
@@ -642,6 +642,7 @@ impl Studio {
                             .child(format!(
                                 "{} selected",
                                 self.editor.anchors().len()
+                                    + self.editor.selected_handles().len()
                                     + usize::from(self.editor.join_target().is_some())
                             ))
                             .child(
@@ -1206,6 +1207,7 @@ impl Render for Studio {
             .cursor(cursor)
             .on_mouse_down(MouseButton::Left, cx.listener(Self::down))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::cancel_transform))
             .on_scroll_wheel(cx.listener(Self::wheel))
             .child(surface);
         let tabs = row()
@@ -1261,9 +1263,18 @@ impl Render for Studio {
             "Drag the shape to duplicate   ·   Drag a point or handle to bend"
         } else if self.tool == Tool::Direct && (self.editor.rounding() || self.over_round()) {
             "Drag the gold ring away from the corner to increase radius   ·   Esc to cancel"
+        } else if let Some(t) = self.editor.transforming() {
+            match t.kind {
+                Transform::Grab => {
+                    "X or Y keeps one axis   ·   Click or Enter to apply   ·   Esc or right-click to cancel"
+                }
+                Transform::Stretch => {
+                    "Move away from the point to lengthen   ·   Click or Enter to apply   ·   Esc or right-click to cancel"
+                }
+            }
         } else if self.editor.marquee().is_some() {
             if self.tool == Tool::Direct {
-                "Release to select anchors   ·   Esc to cancel"
+                "Release to select points or handles   ·   Esc to cancel"
             } else {
                 "Release to select   ·   Esc to cancel"
             }
@@ -1293,14 +1304,14 @@ impl Render for Studio {
             }
         } else if self.tool == Tool::Pen {
             "Click or drag   ·   Enter to finish   ·   Esc to cancel"
-        } else if let Some((_, other)) = self.handle_pair() {
-            if other.is_some() {
-                "I makes the handles parallel   ·   T makes a right angle"
+        } else if self.tool == Tool::Direct && !self.editor.selected_handles().is_empty() {
+            if self.editor.selected_handles().len() > 1 {
+                "S to stretch   ·   G to move   ·   I for parallel   ·   T for 90°"
             } else {
-                "Point at another handle, then press I for parallel or T for 90°"
+                "S to stretch   ·   G to move   ·   Shift + click to add handles"
             }
         } else if self.tool == Tool::Direct {
-            "Alt-drag a point to pull handles   ·   E adds a point at the tip of a curve"
+            "Alt-drag a point to pull handles   ·   E adds a tip point   ·   S and G change handles"
         } else if self.tool.shape().is_some() {
             "Drag to draw   ·   Shift for equal sides   ·   Esc to cancel"
         } else if let Some(h) = self.hot {

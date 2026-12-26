@@ -1,0 +1,205 @@
+//! Selected Bézier handles, and moving or stretching them without a held button.
+use super::*;
+use std::collections::BTreeSet;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Transform {
+    /// Move handles or anchors freely or along one axis.
+    Grab,
+    /// Change the length of handles and keep their direction.
+    Stretch,
+}
+pub(super) struct Modal {
+    pub pointer: Point,
+    kind: Transform,
+    /// 0 allows only horizontal movement, 1 only vertical.
+    axis: Option<usize>,
+    path: BezPath,
+    pivot: Point,
+    targets: Vec<CurveTarget>,
+    /// Pointer distances shorter than this do not make stretching faster.
+    reach: f64,
+}
+/// What the running transform shows on the canvas.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Transforming {
+    pub kind: Transform,
+    pub axis: Option<usize>,
+    pub pivot: Point,
+    pub delta: Vec2,
+    pub factor: f64,
+}
+/// Handles of one path, as long as its structure stays the same.
+pub(super) struct Kept(Id, usize, Vec<CurveTarget>);
+
+impl Modal {
+    fn state(&self, start: Point) -> Transforming {
+        let mut delta = self.pointer - start;
+        match self.axis {
+            Some(0) => delta.y = 0.,
+            Some(_) => delta.x = 0.,
+            None => (),
+        }
+        let (old, new) = (
+            start.distance(self.pivot),
+            self.pointer.distance(self.pivot),
+        );
+        // Never reach zero, because a direction would be lost.
+        let factor = (1. + (new - old) / old.max(self.reach)).max(0.01);
+        Transforming {
+            kind: self.kind,
+            axis: self.axis,
+            pivot: self.pivot,
+            delta,
+            factor,
+        }
+    }
+}
+
+impl Editor {
+    /// Selected handles of the edited path. The first one is the base.
+    pub fn selected_handles(&self) -> &[CurveTarget] {
+        if self.curve_id().is_some() {
+            &self.grips
+        } else {
+            &[]
+        }
+    }
+    /// Select existing handles, and no anchors.
+    pub fn select_handles(&mut self, targets: Vec<CurveTarget>) {
+        self.cancel();
+        self.clear_anchors();
+        let Some(id) = self.curve_id() else { return };
+        let path = &self.eval(id).path;
+        let mut grips = targets;
+        grips.retain(|&t| curve::handle_origin(path, t).is_some());
+        self.grips = grips
+    }
+    /// Add a handle to the selection, or take it out.
+    pub fn toggle_handle(&mut self, target: CurveTarget) {
+        let mut grips = self.grips.clone();
+        if grips.contains(&target) {
+            grips.retain(|&t| t != target)
+        } else {
+            grips.push(target)
+        }
+        self.select_handles(grips)
+    }
+    pub(super) fn keep_grips(&mut self) -> Option<Kept> {
+        let id = self.curve_id().filter(|_| !self.grips.is_empty())?;
+        let len = self.eval(id).path.elements().len();
+        Some(Kept(id, len, std::mem::take(&mut self.grips)))
+    }
+    pub(super) fn restore_grips(&mut self, kept: Option<Kept>) {
+        if let Some(Kept(id, len, grips)) = kept
+            && self.curve_id() == Some(id)
+            && self.eval(id).path.elements().len() == len
+        {
+            self.select_handles(grips)
+        }
+    }
+
+    /// Start a transform of the selected handles or anchors at the pointer. It
+    /// follows drag_to until finish or cancel.
+    pub fn begin_transform(
+        &mut self,
+        kind: Transform,
+        p: Point,
+        z: f64,
+    ) -> Result<(), &'static str> {
+        self.cancel();
+        let id = self.curve_id().ok_or("Select one path first")?;
+        let path = self.eval(id).path.clone();
+        let mut targets = self.grips.clone();
+        targets.retain(|&t| curve::handle_origin(&path, t).is_some());
+        if targets.is_empty() && self.points.is_empty() {
+            return Err("Select a handle or a point first");
+        }
+        if targets.is_empty() && kind == Transform::Stretch {
+            targets = curve::handles_of(&path, &self.points);
+            if targets.is_empty() {
+                return Err("These points have no handles   ·   Alt-drag a point to pull them");
+            }
+        }
+        let mut origins: Vec<_> = targets
+            .iter()
+            .filter_map(|&t| curve::handle_origin(&path, t))
+            .collect();
+        if origins.is_empty() {
+            let el = path.elements();
+            origins.extend(self.points.iter().filter_map(|&k| el[k].end_point()))
+        }
+        let sum: Vec2 = origins.iter().map(|o| o.to_vec2()).sum();
+        let modal = Modal {
+            pointer: p,
+            kind,
+            axis: None,
+            path,
+            pivot: (sum / origins.len() as f64).to_point(),
+            targets,
+            reach: 40. / z,
+        };
+        self.other_end = None;
+        self.begin(p, Gesture::Modal(modal), self.state.clone());
+        Ok(())
+    }
+    pub fn transforming(&self) -> Option<Transforming> {
+        let d = self.drag.as_ref()?;
+        match &d.mode {
+            Gesture::Modal(m) => Some(m.state(d.start)),
+            _ => None,
+        }
+    }
+    /// Keep the movement on one axis. The same axis again releases it.
+    pub fn toggle_axis(&mut self, axis: usize) {
+        let Some(mut d) = self.drag.take() else {
+            return;
+        };
+        if let Gesture::Modal(m) = &mut d.mode
+            && m.kind == Transform::Grab
+        {
+            m.axis = (m.axis != Some(axis)).then_some(axis);
+            self.drag_modal(&mut d)
+        }
+        self.drag = Some(d)
+    }
+    pub(super) fn drag_modal(&mut self, d: &mut Drag) {
+        let Gesture::Modal(m) = &d.mode else { return };
+        let Some(id) = self.curve_id() else { return };
+        let original = d.before.doc.items[self.index.slots[&id]].clone();
+        let state = m.state(d.start);
+        let locks = original.g2_locks.clone();
+        let stored = match m.kind {
+            Transform::Grab if state.delta != Vec2::ZERO => {
+                self.grab(id, &m.path, state.delta, locks)
+            }
+            Transform::Stretch if state.factor != 1. => {
+                let new = curve::stretch_handles(&m.path, &m.targets, state.factor, &locks);
+                self.store_curve(id, &new, locks)
+            }
+            _ => false,
+        };
+        if !stored {
+            *self.edit(id) = (*original).clone();
+            self.index.update(&self.state.doc, id);
+        }
+        if self.in_combination(id) {
+            self.index.refresh_effects(&self.state.doc)
+        }
+    }
+    /// Move the selected handles, or else the selected anchors.
+    pub(super) fn grab(
+        &mut self,
+        id: Id,
+        path: &BezPath,
+        delta: Vec2,
+        mut locks: BTreeSet<usize>,
+    ) -> bool {
+        let new = if self.grips.is_empty() {
+            path_tools::move_points(path, &self.points, delta)
+        } else {
+            curve::move_handles(path, &self.grips, delta, &mut locks)
+        };
+        self.replace_with_locks(id, &new, locks)
+    }
+}

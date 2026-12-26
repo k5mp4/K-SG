@@ -175,6 +175,90 @@ pub fn handle_angle(path: &BezPath, a: CurveTarget, b: CurveTarget) -> Option<f6
     let (u, v) = (arm(path, a)?.1, arm(path, b)?.1);
     Some(u.cross(v).abs().atan2(u.dot(v).abs()).to_degrees())
 }
+/// Whether the other handle of the same anchor points exactly the other way.
+fn straight(path: &BezPath, turn: &TangentDrag, target: CurveTarget) -> bool {
+    let other = turn.opposite().and_then(|o| arm(path, o));
+    let (Some((p, v)), Some((q, w))) = (arm(path, target), other) else {
+        return false;
+    };
+    p.distance(q) < 1e-6 && w.cross(v).atan2(-w.dot(v)).abs() < 2e-3
+}
+/// The point that a handle belongs to.
+pub(crate) fn handle_origin(path: &BezPath, target: CurveTarget) -> Option<Point> {
+    arm(path, target).map(|a| a.0)
+}
+/// The index of the anchor that a handle belongs to.
+fn handle_anchor(path: &BezPath, target: CurveTarget) -> Option<usize> {
+    arm(path, target)?;
+    TangentDrag::begin(path, target, false, 1.).map(|t| t.anchor)
+}
+/// All handles of the given anchors.
+pub(crate) fn handles_of(path: &BezPath, anchors: &[usize]) -> Vec<CurveTarget> {
+    curve_handles(path)
+        .into_iter()
+        .filter(|h| h.origin.is_some())
+        .map(|h| h.target)
+        .filter(|&t| handle_anchor(path, t).is_some_and(|k| anchors.contains(&k)))
+        .collect()
+}
+/// Move handles by the same distance. A handle straight across an anchor turns
+/// along unless it moves by itself. Then its anchor also leaves the locks.
+pub(crate) fn move_handles(
+    path: &BezPath,
+    targets: &[CurveTarget],
+    delta: Vec2,
+    locks: &mut std::collections::BTreeSet<usize>,
+) -> BezPath {
+    let mut result = path.clone();
+    for &target in targets {
+        let Some(mut turn) = TangentDrag::begin(path, target, false, 1.) else {
+            continue;
+        };
+        let both = turn.opposite().is_some_and(|o| targets.contains(&o));
+        if both {
+            locks.remove(&turn.anchor);
+        }
+        if both || !straight(path, &turn, target) {
+            turn.mode = TangentMode::Independent
+        }
+        if let Some(new) = turn.apply(&result, delta, false) {
+            result = new
+        }
+    }
+    result
+}
+/// Change the length of handles and keep their direction. Both sides of a
+/// locked anchor change together, which keeps the curvature on them equal.
+pub(crate) fn stretch_handles(
+    path: &BezPath,
+    targets: &[CurveTarget],
+    factor: f64,
+    locks: &std::collections::BTreeSet<usize>,
+) -> BezPath {
+    let mut all = targets.to_vec();
+    for &target in targets {
+        if let Some(turn) = TangentDrag::begin(path, target, false, 1.)
+            && locks.contains(&turn.anchor)
+            && let Some(other) = turn.opposite()
+            && arm(path, other).is_some()
+            && !all.contains(&other)
+        {
+            all.push(other)
+        }
+    }
+    let mut result = path.clone();
+    for target in all {
+        let Some((_, v)) = arm(path, target) else {
+            continue;
+        };
+        if let Some(turn) = TangentDrag::begin(path, target, true, 1.)
+            && let Some(new) = turn.apply(&result, v * (factor - 1.), false)
+        {
+            result = new
+        }
+    }
+    result
+}
 /// Turn a handle to the nearest direction that has the relation to the base.
 /// Its length stays. A handle straight across the same anchor turns along.
 /// Also returns the anchor.
@@ -202,12 +286,7 @@ pub(crate) fn align_handle(
         u = -u
     }
     let mut turn = TangentDrag::begin(path, target, false, 1.)?;
-    let straight = turn.opposite().filter(|&o| o != base).is_some_and(|o| {
-        arm(path, o).is_some_and(|(p, w)| {
-            p.distance(origin) < 1e-6 && w.cross(v).atan2(-w.dot(v)).abs() < 2e-3
-        })
-    });
-    if !straight {
+    if turn.opposite() == Some(base) || !straight(path, &turn, target) {
         turn.mode = TangentMode::Independent
     }
     let new = turn.apply(path, u * v.hypot() - v, false)?;

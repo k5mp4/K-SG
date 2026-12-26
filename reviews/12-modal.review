@@ -1,0 +1,51 @@
+title Stretch and move handles
+open arch.svg
+try Click a round handle, press S and move the pointer. The angle stays.
+try Shift-click more handles, or drag a box around them, then press S or G.
+try After G, press X or Y to keep one axis. The same key again releases it.
+try Click or press Enter to apply. Press Esc or right-click to cancel.
+click 300 120
+key a
+demo
+click 200 120
+expect handles 1
+key s
+move 120 90
+shot 1-stretch
+key escape
+expect unchanged
+move 200 120
+key s
+# Pressing the button and dragging also works, and applies on release.
+down 200 120
+drag 90 120
+up
+move 60 60
+shot 2-stretched
+key ctrl-z
+expect unchanged
+expect handles 1
+down 60 90
+drag 220 215
+shot 3-box
+up
+expect handles 2
+move 200 260
+key s
+move 150 340
+shot 4-two
+key escape
+expect unchanged
+move 200 260
+key g
+move 260 220
+shot 5-free
+key x
+shot 6-x-axis
+key y
+shot 7-y-axis
+click 260 220
+move 60 60
+expect handles 2
+key ctrl-z
+expect unchanged

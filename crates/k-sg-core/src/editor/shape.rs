@@ -48,6 +48,7 @@ impl Editor {
         self.commit(before);
         self.index.refresh_effects(&self.state.doc);
         self.other_end = None;
+        self.grips.clear();
         self.points = added;
         Ok(n)
     }

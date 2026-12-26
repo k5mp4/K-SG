@@ -152,38 +152,39 @@ fn handles_match_a_base_handle() {
     let (base, end) = (Control(1, false), Control(2, true));
     let old = arm(&e, id, end);
     for (relation, goal) in [(Relation::Parallel, 0.), (Relation::Perpendicular, 90.)] {
-        e.align_handles(base, end, relation).unwrap();
+        e.align_handles(base, &[end], relation).unwrap();
         let v = arm(&e, id, end);
         assert!((v.hypot() - old.hypot()).abs() < 1e-6);
         assert!(v.dot(old) > 0., "takes the nearest direction");
         let angle = handle_angle(&e.eval(id).path, base, end).unwrap();
         assert!((angle - goal).abs() < 1e-6);
-        assert!(e.align_handles(base, end, relation).is_err());
+        assert!(e.align_handles(base, &[end], relation).is_err());
         assert!((arm(&e, id, base) - Vec2::new(0., -100.)).hypot() < 1e-6);
         e.undo();
         assert_eq!(e.doc(), &before);
     }
     // From parallel, both right angles are equally near. Stay inside the curve.
-    e.align_handles(base, end, Relation::Parallel).unwrap();
-    e.align_handles(base, end, Relation::Perpendicular).unwrap();
+    e.align_handles(base, &[end], Relation::Parallel).unwrap();
+    e.align_handles(base, &[end], Relation::Perpendicular)
+        .unwrap();
     assert!((arm(&e, id, end) + Vec2::new(old.hypot(), 0.)).hypot() < 1e-6);
     e.undo();
     e.undo();
     // The other side of a smooth anchor turns along and keeps its length.
     let (left, right) = (Control(1, true), Control(2, false));
-    e.align_handles(base, left, Relation::Parallel).unwrap();
+    e.align_handles(base, &[left], Relation::Parallel).unwrap();
     assert!((arm(&e, id, left).hypot() - 100.).abs() < 1e-6);
     assert!((arm(&e, id, right).hypot() - 120.).abs() < 1e-6);
     let v = handle_angle(&e.eval(id).path, left, right).unwrap();
     assert!(v < 1e-6);
     e.undo();
     // Both sides of one anchor can form a right angle.
-    e.align_handles(left, right, Relation::Perpendicular)
+    e.align_handles(left, &[right], Relation::Perpendicular)
         .unwrap();
     assert!((arm(&e, id, left) - Vec2::new(-100., 0.)).hypot() < 1e-6);
     assert!(arm(&e, id, right).x.abs() < 1e-6);
     assert!(
-        e.align_handles(left, Control(9, true), Relation::Parallel)
+        e.align_handles(left, &[Control(9, true)], Relation::Parallel)
             .is_err()
     );
 }
