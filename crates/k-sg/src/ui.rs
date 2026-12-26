@@ -454,9 +454,9 @@ impl Studio {
             )
             .child(div().text_size(px(11.5)).text_color(rgb(t.muted)).child(
                 match pair {
-                    None => "Click a handle, Shift-click more, or drag a box around them. S stretches, G moves, and X or Y keeps one axis.",
-                    Some((_, others)) if others.is_empty() => "S stretches and G moves this handle. Point at another handle and press I or T to match its angle.",
-                    Some(_) => "S stretches and G moves these handles. I or T turns the pink ones to match the amber one.",
+                    None => "Click a handle, Shift-click more, or drag a box around them. S stretches, G moves, and R rotates them.",
+                    Some((_, others)) if others.is_empty() => "S stretches, G moves, and R rotates this handle. Point at another handle and press I or T to match its angle.",
+                    Some(_) => "S stretches, G moves, and R rotates these handles. I or T turns the pink ones to match the amber one.",
                 },
             ))
     }
@@ -1268,6 +1268,9 @@ impl Render for Studio {
                 Transform::Grab => {
                     "X or Y keeps one axis   ·   Click or Enter to apply   ·   Esc or right-click to cancel"
                 }
+                Transform::Rotate => {
+                    "Shift for 15° steps   ·   Click or Enter to apply   ·   Esc or right-click to cancel"
+                }
                 Transform::Stretch => {
                     "Move away from the point to lengthen   ·   Click or Enter to apply   ·   Esc or right-click to cancel"
                 }
@@ -1306,12 +1309,12 @@ impl Render for Studio {
             "Click or drag   ·   Enter to finish   ·   Esc to cancel"
         } else if self.tool == Tool::Direct && !self.editor.selected_handles().is_empty() {
             if self.editor.selected_handles().len() > 1 {
-                "S to stretch   ·   G to move   ·   I for parallel   ·   T for 90°"
+                "S to stretch   ·   G to move   ·   R to rotate   ·   I for parallel   ·   T for 90°"
             } else {
-                "S to stretch   ·   G to move   ·   Shift + click to add handles"
+                "S to stretch   ·   G to move   ·   R to rotate   ·   Shift + click to add handles"
             }
         } else if self.tool == Tool::Direct {
-            "Alt-drag a point to pull handles   ·   E adds a tip point   ·   S and G change handles"
+            "Alt-drag a point to pull handles   ·   E adds a tip point   ·   S, G and R change handles"
         } else if self.tool.shape().is_some() {
             "Drag to draw   ·   Shift for equal sides   ·   Esc to cancel"
         } else if let Some(h) = self.hot {

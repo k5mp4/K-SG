@@ -188,7 +188,7 @@ pub(crate) fn handle_origin(path: &BezPath, target: CurveTarget) -> Option<Point
     arm(path, target).map(|a| a.0)
 }
 /// The index of the anchor that a handle belongs to.
-fn handle_anchor(path: &BezPath, target: CurveTarget) -> Option<usize> {
+pub(crate) fn handle_anchor(path: &BezPath, target: CurveTarget) -> Option<usize> {
     arm(path, target)?;
     TangentDrag::begin(path, target, false, 1.).map(|t| t.anchor)
 }
@@ -258,6 +258,60 @@ pub(crate) fn stretch_handles(
         }
     }
     result
+}
+/// Turn handles around their own anchors. A handle straight across an anchor
+/// turns along, so a smooth anchor stays smooth.
+pub(crate) fn turn_handles(path: &BezPath, targets: &[CurveTarget], angle: f64) -> BezPath {
+    let mut all = targets.to_vec();
+    for &target in targets {
+        if let Some(turn) = TangentDrag::begin(path, target, false, 1.)
+            && let Some(other) = turn.opposite()
+            && !all.contains(&other)
+            && straight(path, &turn, target)
+        {
+            all.push(other)
+        }
+    }
+    let turn = kurbo::Affine::rotate(angle);
+    let mut result = path.clone();
+    for target in all {
+        let Some((_, v)) = arm(path, target) else {
+            continue;
+        };
+        let delta = (turn * v.to_point()).to_vec2() - v;
+        if let Some(drag) = TangentDrag::begin(&result, target, true, 1.)
+            && let Some(new) = drag.apply(&result, delta, false)
+        {
+            result = new
+        }
+    }
+    result
+}
+/// Turn anchors around a common center together with their handles.
+pub(crate) fn turn_anchors(
+    path: &BezPath,
+    anchors: &[usize],
+    center: Point,
+    angle: f64,
+) -> BezPath {
+    let turn = kurbo::Affine::rotate_about(angle, center);
+    let handles = handles_of(path, anchors);
+    let mut result = path.clone();
+    // The two handles of a quadratic share a point. Make them independent.
+    for &target in &handles {
+        if let CurveTarget::Control(i, _) = target
+            && let QuadTo(q, end) = path.elements()[i]
+            && let Some(start) = path.elements()[i - 1].end_point()
+        {
+            result.elements_mut()[i] = CurveTo(start.lerp(q, 2. / 3.), end.lerp(q, 2. / 3.), end)
+        }
+    }
+    for &k in anchors {
+        if let Some(p) = path.elements()[k].end_point() {
+            result = crate::path_tools::move_points(&result, &[k], turn * p - p)
+        }
+    }
+    turn_handles(&result, &handles, angle)
 }
 /// Turn a handle to the nearest direction that has the relation to the base.
 /// Its length stays. A handle straight across the same anchor turns along.

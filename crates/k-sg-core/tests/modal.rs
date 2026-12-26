@@ -182,3 +182,128 @@ fn a_box_selects_handles_when_it_holds_no_anchor() {
         Some(Anchor(1))
     );
 }
+
+#[test]
+fn rotating_turns_handles_around_their_anchors() {
+    let (mut e, id) = curve(ARCH);
+    let before = e.doc().clone();
+    let (first, left, right) = (Control(1, false), Control(1, true), Control(2, false));
+    e.select_handles(vec![left]);
+    let from = p(200., 120.);
+    for finish in [false, true] {
+        e.begin_transform(Transform::Rotate, from, 1.).unwrap();
+        e.drag_to(p(310., 400.), false, 0.);
+        // Axis keys do nothing here. The distance from the anchor is ignored.
+        e.toggle_axis(0);
+        e.drag_to(p(300., 20.), false, 0.);
+        assert!((e.transforming().unwrap().angle.to_degrees() - 90.).abs() < 1e-9);
+        near(arm(&e, id, left), Vec2::new(0., -100.));
+        // The smooth side turns along and keeps its length.
+        near(arm(&e, id, right), Vec2::new(0., 120.));
+        if finish {
+            e.finish()
+        } else {
+            e.cancel();
+            assert_eq!(e.doc(), &before)
+        }
+    }
+    e.undo();
+    assert_eq!(e.doc(), &before);
+    assert_eq!(e.selected_handles(), [left]);
+    // Shift turns in steps of 15 degrees.
+    e.begin_transform(Transform::Rotate, from, 1.).unwrap();
+    e.drag_to(p(201., 100.), true, 0.);
+    assert!((e.transforming().unwrap().angle.to_degrees() - 15.).abs() < 1e-9);
+    e.cancel();
+    // Handles of different anchors turn by the same angle in place.
+    e.select_handles(vec![first, left, right]);
+    e.begin_transform(Transform::Rotate, p(300., 180.), 1.)
+        .unwrap();
+    let pivot = e.transforming().unwrap().pivot;
+    let v = p(300., 180.) - pivot;
+    e.drag_to(pivot + Vec2::new(-v.y, v.x), false, 0.);
+    near(arm(&e, id, first), Vec2::new(100., 0.));
+    near(arm(&e, id, left), Vec2::new(0., -100.));
+    near(arm(&e, id, right), Vec2::new(0., 120.));
+}
+
+#[test]
+fn rotating_from_the_anchor_waits_for_a_direction() {
+    let (mut e, id) = curve(ARCH);
+    let before = e.doc().clone();
+    pick(&mut e, p(300., 120.));
+    e.begin_transform(Transform::Rotate, p(300., 120.), 1.)
+        .unwrap();
+    // A tiny movement over the anchor must not turn anything.
+    e.drag_to(p(299., 121.), false, 0.);
+    assert_eq!(e.doc(), &before);
+    e.drag_to(p(320., 120.), false, 0.);
+    assert_eq!(e.doc(), &before);
+    e.drag_to(p(300., 220.), false, 0.);
+    near(arm(&e, id, Control(1, true)), Vec2::new(0., -100.));
+    near(arm(&e, id, Control(2, false)), Vec2::new(0., 120.));
+    e.cancel();
+    assert_eq!(e.doc(), &before);
+}
+
+#[test]
+fn rotating_several_anchors_is_rigid() {
+    let quad = "M100 100 Q200 0 300 100 T500 100";
+    let closed = "M100 100 C100 40 300 40 300 100 L300 200 C250 260 150 260 100 200 L100 100 Z";
+    for data in [ARCH, quad, closed] {
+        let (mut e, id) = curve(data);
+        let before = e.doc().clone();
+        let old = e.eval(id).path.clone();
+        e.select_all_anchors();
+        let start = p(700., 100.);
+        e.begin_transform(Transform::Rotate, start, 1.).unwrap();
+        let pivot = e.transforming().unwrap().pivot;
+        let v = start - pivot;
+        e.drag_to(pivot + Vec2::new(-v.y, v.x), false, 0.);
+        e.finish();
+        let turn = Affine::rotate_about(std::f64::consts::FRAC_PI_2, pivot);
+        for (a, b) in old.segments().zip(e.eval(id).path.segments()) {
+            use kurbo::ParamCurve;
+            for t in [0., 0.25, 0.5, 1.] {
+                assert!((turn * a.eval(t)).distance(b.eval(t)) < 1e-6, "{data}")
+            }
+        }
+        e.undo();
+        assert_eq!(e.doc(), &before);
+    }
+}
+
+#[test]
+fn rotating_releases_a_g2_lock_only_when_it_has_to() {
+    let (mut e, id) = curve(ARCH);
+    pick(&mut e, p(300., 120.));
+    e.toggle_g2().unwrap();
+    let before = e.doc().clone();
+    let (left, right) = (Control(1, true), Control(2, false));
+    let old = [arm(&e, id, left), arm(&e, id, right)];
+    let turn = Affine::rotate(0.2);
+    let turned = |v: Vec2| (turn * v.to_point()).to_vec2();
+    let start = p(300., 120.) + old[0];
+    e.select_handles(vec![left]);
+    e.begin_transform(Transform::Rotate, start, 1.).unwrap();
+    e.drag_to(p(300., 120.) + turned(old[0]), false, 0.);
+    near(arm(&e, id, left), turned(old[0]));
+    near(arm(&e, id, right), turned(old[1]));
+    assert!(e.item(id).g2_locks.is_empty());
+    // Back at the start, the lock is there again.
+    e.drag_to(start, false, 0.);
+    assert_eq!(e.doc(), &before);
+    e.drag_to(p(300., 200.), false, 0.);
+    e.finish();
+    e.undo();
+    assert_eq!(e.doc(), &before);
+    // A rigid turn of the whole path keeps the curvature and the lock.
+    e.select_all_anchors();
+    e.begin_transform(Transform::Rotate, p(900., 120.), 1.)
+        .unwrap();
+    e.drag_to(p(700., 700.), false, 0.);
+    e.finish();
+    assert!(e.item(id).g2_locks.contains(&1));
+    let j = junctions(&e.eval(id).path);
+    assert_eq!(j[0].continuity, Continuity::Smooth);
+}

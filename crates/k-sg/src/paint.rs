@@ -827,6 +827,11 @@ impl Studio {
                 line.line_to(end);
                 (0x5a6072, format!("× {:.2}", t.factor))
             }
+            (Transform::Rotate, _) => {
+                line.move_to(at);
+                line.line_to(end);
+                (0x5a6072, format!("{:+.1}°", t.angle.to_degrees()))
+            }
             (_, Some(0)) => {
                 line.move_to((self.view.x0, at.y));
                 line.line_to((self.view.x1, at.y));

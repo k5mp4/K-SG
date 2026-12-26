@@ -206,6 +206,15 @@ struct Studio {
     close_ok: bool,
     initial: bool,
 }
+/// Keys that start a transform in the Direct tool.
+fn transform_key(key: &str) -> Option<Transform> {
+    match key {
+        "g" => Some(Transform::Grab),
+        "s" => Some(Transform::Stretch),
+        "r" => Some(Transform::Rotate),
+        _ => None,
+    }
+}
 impl Studio {
     fn new(w: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
@@ -311,7 +320,7 @@ impl Studio {
             hover.filter(|t| matches!(t, CurveTarget::Control(..)) && !selected.contains(t));
         Some((base, hover.map_or(selected[1..].to_vec(), |t| vec![t])))
     }
-    /// Move or stretch the selection, or else the handle under the pointer.
+    /// Move, stretch or rotate the selection, or else the handle under the pointer.
     fn begin_transform(&mut self, kind: Transform) {
         let hover = self.curve_hover;
         self.abort();
@@ -756,9 +765,13 @@ impl Studio {
                 "x" => self.editor.toggle_axis(0),
                 "y" => self.editor.toggle_axis(1),
                 "enter" => self.editor.finish(),
-                "g" if now.kind != Transform::Grab => self.begin_transform(Transform::Grab),
-                "s" if now.kind != Transform::Stretch => self.begin_transform(Transform::Stretch),
-                _ => (),
+                _ => {
+                    if let Some(kind) = transform_key(key)
+                        && kind != now.kind
+                    {
+                        self.begin_transform(kind)
+                    }
+                }
             }
             cx.notify();
             return;
@@ -766,14 +779,13 @@ impl Studio {
         if self.editor.dragging() || self.pan.is_some() {
             return;
         }
-        if self.tool == Tool::Direct && !ctrl && !m.alt && !m.shift && matches!(key, "g" | "s") {
+        if let Some(kind) = transform_key(key)
+            && self.tool == Tool::Direct
+            && !(ctrl || m.alt || m.shift)
+        {
             // The key may still be down after a drag has ended.
             if !e.is_held {
-                self.begin_transform(if key == "g" {
-                    Transform::Grab
-                } else {
-                    Transform::Stretch
-                });
+                self.begin_transform(kind);
                 cx.notify()
             }
             return;

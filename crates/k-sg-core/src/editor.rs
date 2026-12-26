@@ -598,7 +598,7 @@ impl Editor {
             .map_or(&[], |d| d.magnets.guides.as_slice())
     }
     pub fn select_all_anchors(&mut self) {
-        self.other_end = None;
+        self.clear_anchors();
         if let Some(id) = self.curve_id() {
             self.points = curve_handles(&self.eval(id).path)
                 .into_iter()
@@ -1267,7 +1267,7 @@ impl Editor {
             d.toggle_on_click = None
         }
         if let Gesture::Modal(modal) = &mut d.mode {
-            modal.pointer = p;
+            modal.follow(p, shift);
             self.drag_modal(&mut d);
             self.drag = Some(d);
             return;

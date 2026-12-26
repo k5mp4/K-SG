@@ -1,4 +1,5 @@
-//! Selected Bézier handles, and moving or stretching them without a held button.
+//! Selected Bézier handles, and moving, stretching or rotating them without a
+//! held button.
 use super::*;
 use std::collections::BTreeSet;
 
@@ -8,6 +9,8 @@ pub enum Transform {
     Grab,
     /// Change the length of handles and keep their direction.
     Stretch,
+    /// Turn handles around their anchors, or several anchors around their middle.
+    Rotate,
 }
 pub(super) struct Modal {
     pub pointer: Point,
@@ -19,6 +22,11 @@ pub(super) struct Modal {
     targets: Vec<CurveTarget>,
     /// Pointer distances shorter than this do not make stretching faster.
     reach: f64,
+    /// Where turning is measured from. Close to the pivot there is no usable
+    /// direction, so this waits until the pointer has left it.
+    from: Option<Point>,
+    /// Turn in steps of 15 degrees.
+    snap: bool,
 }
 /// What the running transform shows on the canvas.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -28,11 +36,20 @@ pub struct Transforming {
     pub pivot: Point,
     pub delta: Vec2,
     pub factor: f64,
+    /// Radians, clockwise on the screen.
+    pub angle: f64,
 }
 /// Handles of one path, as long as its structure stays the same.
 pub(super) struct Kept(Id, usize, Vec<CurveTarget>);
 
 impl Modal {
+    pub fn follow(&mut self, p: Point, snap: bool) {
+        self.pointer = p;
+        self.snap = snap;
+        if self.from.is_none() && p.distance(self.pivot) >= self.reach / 5. {
+            self.from = Some(p)
+        }
+    }
     fn state(&self, start: Point) -> Transforming {
         let mut delta = self.pointer - start;
         match self.axis {
@@ -46,12 +63,21 @@ impl Modal {
         );
         // Never reach zero, because a direction would be lost.
         let factor = (1. + (new - old) / old.max(self.reach)).max(0.01);
+        let mut angle = self.from.map_or(0., |from| {
+            let (u, v) = (from - self.pivot, self.pointer - self.pivot);
+            u.cross(v).atan2(u.dot(v))
+        });
+        if self.snap {
+            let step = 15_f64.to_radians();
+            angle = (angle / step).round() * step
+        }
         Transforming {
             kind: self.kind,
             axis: self.axis,
             pivot: self.pivot,
             delta,
             factor,
+            angle,
         }
     }
 }
@@ -121,6 +147,13 @@ impl Editor {
                 return Err("These points have no handles   ·   Alt-drag a point to pull them");
             }
         }
+        if targets.is_empty()
+            && kind == Transform::Rotate
+            && self.points.len() == 1
+            && curve::handles_of(&path, &self.points).is_empty()
+        {
+            return Err("This point has no handles   ·   Select more points to rotate them");
+        }
         let mut origins: Vec<_> = targets
             .iter()
             .filter_map(|&t| curve::handle_origin(&path, t))
@@ -130,15 +163,19 @@ impl Editor {
             origins.extend(self.points.iter().filter_map(|&k| el[k].end_point()))
         }
         let sum: Vec2 = origins.iter().map(|o| o.to_vec2()).sum();
-        let modal = Modal {
+        let pivot = (sum / origins.len() as f64).to_point();
+        let mut modal = Modal {
             pointer: p,
             kind,
             axis: None,
             path,
-            pivot: (sum / origins.len() as f64).to_point(),
+            pivot,
             targets,
             reach: 40. / z,
+            from: None,
+            snap: false,
         };
+        modal.follow(p, false);
         self.other_end = None;
         self.begin(p, Gesture::Modal(modal), self.state.clone());
         Ok(())
@@ -168,7 +205,7 @@ impl Editor {
         let Some(id) = self.curve_id() else { return };
         let original = d.before.doc.items[self.index.slots[&id]].clone();
         let state = m.state(d.start);
-        let locks = original.g2_locks.clone();
+        let mut locks = original.g2_locks.clone();
         let stored = match m.kind {
             Transform::Grab if state.delta != Vec2::ZERO => {
                 self.grab(id, &m.path, state.delta, locks)
@@ -176,6 +213,27 @@ impl Editor {
             Transform::Stretch if state.factor != 1. => {
                 let new = curve::stretch_handles(&m.path, &m.targets, state.factor, &locks);
                 self.store_curve(id, &new, locks)
+            }
+            Transform::Rotate if state.angle != 0. => {
+                let new = if m.targets.is_empty() {
+                    curve::turn_anchors(&m.path, &self.points, m.pivot, state.angle)
+                } else {
+                    curve::turn_handles(&m.path, &m.targets, state.angle)
+                };
+                // The lock would turn the handles straight back, so release it
+                // where turning alone does not keep the curvature.
+                let turned = |k: usize| {
+                    self.points.contains(&k)
+                        || m.targets
+                            .iter()
+                            .any(|&t| curve::handle_anchor(&m.path, t) == Some(k))
+                };
+                for j in junctions(&new) {
+                    if j.continuity != Continuity::Smooth && turned(j.index) {
+                        locks.remove(&j.index);
+                    }
+                }
+                self.replace_with_locks(id, &new, locks)
             }
             _ => false,
         };
