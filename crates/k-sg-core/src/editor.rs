@@ -1,5 +1,7 @@
 use super::*;
 use document::Index;
+mod points;
+mod shape;
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
@@ -31,6 +33,8 @@ pub enum Field {
     Radius,
     CornerRound(u32),
     Fillet(usize),
+    /// Anchors of all selected paths together.
+    Points,
     Power,
     Count,
     Inner,
@@ -154,15 +158,44 @@ impl Item {
         }
     }
 }
+/// Whether an outline crosses a rectangle, or its fill covers it.
+fn meets(path: &BezPath, r: Rect, filled: bool) -> bool {
+    use kurbo::{ParamCurve, Shape};
+    let corners = [
+        r.origin(),
+        Point::new(r.x1, r.y0),
+        Point::new(r.x1, r.y1),
+        Point::new(r.x0, r.y1),
+        r.origin(),
+    ];
+    path.segments().any(|s| {
+        r.contains(s.start())
+            || s.bounding_box().overlaps(r)
+                && corners
+                    .windows(2)
+                    .any(|w| !s.intersect_line(kurbo::Line::new(w[0], w[1])).is_empty())
+    }) || filled && path.winding(r.center()) % 2 != 0
+}
 enum Gesture {
     Curve(CurveTarget, BezPath),
     Tangent(TangentDrag, BezPath),
     BoxSelect(Rect, Vec<usize>),
+    Marquee(Marquee),
     Round(RoundGrip),
     Create(Id),
     Move,
     Handle(Handle, f64),
     Scrub(Field, f64),
+    Build(shape::Stroke),
+    Pivot(shape::Pivot),
+}
+/// Selecting objects with a rectangle. Until it moves, the press is a click.
+struct Marquee {
+    rect: Option<Rect>,
+    baseline: Vec<Id>,
+    frame: Option<Id>,
+    extend: bool,
+    clear: f64,
 }
 struct Drag {
     before: State,
@@ -190,6 +223,10 @@ pub struct Editor {
     points: Vec<usize>,
     other_end: Option<(Id, usize)>,
     radial_corner: Option<(Id, u32)>,
+    regions: shape::Cache,
+    built: Option<Id>,
+    detail: Option<crate::simplify::Ladder>,
+    origins: HashMap<Id, points::Origin>,
 }
 impl Editor {
     pub fn new(doc: Document) -> Self {
@@ -473,10 +510,10 @@ impl Editor {
         true
     }
     pub fn marquee(&self) -> Option<Rect> {
-        if let Gesture::BoxSelect(r, _) = self.drag.as_ref()?.mode {
-            Some(r)
-        } else {
-            None
+        match &self.drag.as_ref()?.mode {
+            Gesture::BoxSelect(r, _) => Some(*r),
+            Gesture::Marquee(m) => m.rect,
+            _ => None,
         }
     }
     pub fn guides(&self) -> &[Guide] {
@@ -915,12 +952,14 @@ impl Editor {
         self.drag.is_some()
     }
     pub fn original(&self) -> Option<Rect> {
-        self.drag
-            .as_ref()
-            .and_then(|d| (!matches!(d.mode, Gesture::Create(_))).then_some(d.bounds))
+        self.drag.as_ref().and_then(|d| {
+            (!matches!(d.mode, Gesture::Create(_) | Gesture::Marquee(_))).then_some(d.bounds)
+        })
     }
     fn begin(&mut self, start: Point, mode: Gesture, before: State) {
-        if let Some(bounds) = self.bounds(true) {
+        // Only a marquee may start without a selection.
+        let empty = matches!(mode, Gesture::Marquee(_)).then(|| Rect::from_points(start, start));
+        if let Some(bounds) = self.bounds(true).or(empty) {
             self.drag = Some(Drag {
                 start,
                 mode,
@@ -934,6 +973,9 @@ impl Editor {
         }
     }
     pub fn begin_scrub(&mut self, f: Field, v: f64) {
+        if f == Field::Points {
+            self.begin_points()
+        }
         self.begin(Point::ZERO, Gesture::Scrub(f, v), self.state.clone())
     }
     pub fn in_combination(&self, id: Id) -> bool {
@@ -985,7 +1027,26 @@ impl Editor {
         } else {
             self.selected_source_at(p, z).or_else(|| self.hit(p, z))
         };
-        if shift || hit.is_none_or(|id| !self.selected().contains(&id)) {
+        // The blank area of a frame starts a marquee, unless the frame is selected.
+        let blank = hit.is_none_or(|id| {
+            self.item(id).kind.frame() && (shift || !self.selected().contains(&id))
+        });
+        if blank {
+            if !shift {
+                self.select(None, false)
+            }
+            self.radial_corner = None;
+            let marquee = Marquee {
+                rect: None,
+                baseline: self.state.selection.clone(),
+                frame: hit,
+                extend: shift,
+                clear: 3. / z,
+            };
+            self.begin(p, Gesture::Marquee(marquee), before);
+            return;
+        }
+        if shift || hit.is_some_and(|id| !self.selected().contains(&id)) {
             self.select(hit, shift)
         }
         if !shift && hit.is_some() {
@@ -995,6 +1056,35 @@ impl Editor {
                 d.magnets = targets
             }
         }
+    }
+    /// Visible artwork, except frames, whose paint or outline meets a rectangle.
+    fn touched(&self, r: Rect) -> Vec<Id> {
+        self.visible(r)
+            .into_iter()
+            .filter(|&id| {
+                let item = self.item(id);
+                let mut area = r;
+                if let Some(clip) = self.clip(id) {
+                    area = r.intersect(clip);
+                    if r.x0.max(clip.x0) > r.x1.min(clip.x1)
+                        || r.y0.max(clip.y0) > r.y1.min(clip.y1)
+                    {
+                        return false;
+                    }
+                }
+                let pad = if item.stroke.is_some() {
+                    item.width * 0.5
+                } else {
+                    0.
+                };
+                !item.kind.frame()
+                    && meets(
+                        &self.eval(id).path,
+                        area.inflate(pad, pad),
+                        item.fill.is_some(),
+                    )
+            })
+            .collect()
     }
     pub fn create(&mut self, p: Point, kind: Kind, color: u32) {
         self.create_at(p, kind, color, 1.);
@@ -1055,6 +1145,47 @@ impl Editor {
             self.drag = Some(d);
             return;
         }
+        if let Gesture::Marquee(m) = &mut d.mode {
+            if m.rect.is_some() || delta.hypot() >= m.clear {
+                let rect = Rect::from_points(d.start, p);
+                m.rect = Some(rect);
+                self.state.selection = m.baseline.clone();
+                // A frame is only ever selected alone.
+                if m.baseline.iter().any(|&id| self.item(id).kind.frame()) {
+                    self.state.selection.clear()
+                }
+                let touched = self.touched(rect);
+                let groups: HashSet<_> = touched
+                    .iter()
+                    .filter_map(|&id| self.item(id).group)
+                    .collect();
+                let hits: HashSet<_> = touched.into_iter().collect();
+                let added: Vec<_> = self
+                    .doc()
+                    .items()
+                    .filter(|i| {
+                        !self.selected().contains(&i.id)
+                            && (hits.contains(&i.id)
+                                || i.group.is_some_and(|g| groups.contains(&g))
+                                    && !self.hidden(i.id))
+                    })
+                    .map(|i| i.id)
+                    .collect();
+                self.state.selection.extend(added);
+            }
+            self.drag = Some(d);
+            return;
+        }
+        if let Gesture::Scrub(Field::Points, v) = d.mode {
+            self.drag_points(&d.before, v, p.x - d.start.x);
+            self.drag = Some(d);
+            return;
+        }
+        if matches!(d.mode, Gesture::Build(_) | Gesture::Pivot(_)) {
+            self.drag_shape(&mut d, p, shift);
+            self.drag = Some(d);
+            return;
+        }
         let active = self.snap && !bypass;
         let snap = |v: Point| {
             if active && grid > 0. {
@@ -1110,7 +1241,10 @@ impl Editor {
             let offset = self.index.offset(self.doc(), i.parent);
             let old = i.rect + offset;
             match d.mode {
-                Gesture::BoxSelect(..) => unreachable!(),
+                Gesture::BoxSelect(..)
+                | Gesture::Marquee(_)
+                | Gesture::Build(_)
+                | Gesture::Pivot(_) => unreachable!(),
                 Gesture::Tangent(ref t, ref path) => {
                     if let Some(new) = t.apply(path, delta, shift) {
                         let mut locks = i.g2_locks.clone();
@@ -1279,6 +1413,7 @@ impl Editor {
         self.drag = Some(d);
     }
     pub fn cancel(&mut self) {
+        self.detail = None;
         if let Some(d) = self.drag.take() {
             self.state = d.before;
             self.points = d.previous_points;
@@ -1287,6 +1422,19 @@ impl Editor {
     }
     pub fn finish(&mut self) {
         let Some(d) = self.drag.take() else { return };
+        if matches!(d.mode, Gesture::Scrub(Field::Points, _)) {
+            self.finish_points(&d.before)
+        }
+        if let Gesture::Marquee(m) = d.mode {
+            if m.rect.is_none() && m.frame.is_some() {
+                self.select(m.frame, m.extend)
+            }
+            return;
+        }
+        if let Gesture::Build(stroke) = d.mode {
+            self.apply_stroke(stroke);
+            return;
+        }
         if matches!(d.mode, Gesture::Scrub(..)) && self.state.doc != d.before.doc {
             self.clear_anchors()
         }
@@ -1500,6 +1648,12 @@ impl Editor {
     pub fn command(&mut self, cmd: Command) {
         self.cancel();
         self.clear_anchors();
+        if let Command::Set(Field::Points, v) = cmd {
+            if v.is_finite() {
+                self.set_points(v)
+            }
+            return;
+        }
         let Some(id) = self.primary() else { return };
         let before = self.state.clone();
         use Command::*;

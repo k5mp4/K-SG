@@ -193,6 +193,157 @@ fn canvas_events(view: &gpui::Entity<Studio>, w: &mut Window, cx: &mut App) {
     assert_eq!(view.read(cx).editor.doc(), &before);
 }
 
+fn crossing_events(view: &gpui::Entity<Studio>, w: &mut Window, cx: &mut App) {
+    // One contour with two lobes, and a blade without an anchor on its tip.
+    let shape = |data: &str| {
+        let raw = BezPath::from_svg(data).unwrap();
+        Item::new(Kind::Path(raw), Rect::new(0., 0., 1000., 1000.), INK)
+    };
+    let mut e = Editor::default();
+    e.insert(
+        vec![shape("M0 0 C.3 0 .3 .4 .6 .4 L.6 0 C.3 0 .3 .4 0 .4 Z")],
+        Vec2::ZERO,
+    );
+    let lobes = e.primary().unwrap();
+    view.update(cx, |s, _| {
+        s.editor = e;
+        s.tool = Tool::Select;
+        s.fit(false);
+    });
+    let screen = |p: Point, cx: &App| {
+        let s = view.read(cx);
+        let p = s.view.center() + s.camera.screen(p).to_vec2();
+        point(px(p.x as f32), px(p.y as f32))
+    };
+    let down = |p, w: &mut Window, cx: &mut App| {
+        view.update(cx, |s, cx| {
+            s.down(
+                &MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: p,
+                    click_count: 1,
+                    ..Default::default()
+                },
+                w,
+                cx,
+            )
+        })
+    };
+    let drag = |p, w: &mut Window, cx: &mut App| {
+        view.update(cx, |s, cx| {
+            s.motion(
+                &MouseMoveEvent {
+                    pressed_button: Some(MouseButton::Left),
+                    position: p,
+                    modifiers: Default::default(),
+                },
+                w,
+                cx,
+            )
+        })
+    };
+    let up = |p, w: &mut Window, cx: &mut App| {
+        view.update(cx, |s, cx| {
+            s.up(
+                &MouseUpEvent {
+                    button: MouseButton::Left,
+                    position: p,
+                    click_count: 1,
+                    modifiers: Default::default(),
+                },
+                w,
+                cx,
+            )
+        })
+    };
+    let key = |k: &str, w: &mut Window, cx: &mut App| {
+        w.dispatch_keystroke(gpui::Keystroke::parse(k).unwrap(), cx);
+    };
+    let before = view.read(cx).editor.doc().clone();
+    let (left, right) = (Point::new(40., 200.), Point::new(560., 200.));
+
+    // Click one area to split it off.
+    key("shift-m", w, cx);
+    assert!(view.read(cx).tool == Tool::Build);
+    for cancel in [true, false] {
+        let p = screen(left, cx);
+        down(p, w, cx);
+        assert!(view.read(cx).editor.building().is_some());
+        if cancel {
+            key("escape", w, cx);
+            assert!(view.read(cx).editor.building().is_none());
+            assert_eq!(view.read(cx).editor.doc(), &before);
+        } else {
+            up(p, w, cx);
+            assert_eq!(view.read(cx).editor.doc().items().count(), 2);
+            assert!(view.read(cx).tool == Tool::Build);
+            key("ctrl-z", w, cx);
+            assert_eq!(view.read(cx).editor.doc(), &before);
+        }
+    }
+    key("enter", w, cx);
+    assert_eq!(view.read(cx).editor.doc().items().count(), 2);
+    key("ctrl-z", w, cx);
+    assert_eq!(view.read(cx).editor.doc(), &before);
+
+    // Turn one side and keep a single object.
+    key("shift-r", w, cx);
+    assert!(view.read(cx).tool == Tool::Pivot);
+    for cancel in [true, false] {
+        let (a, b) = (screen(right, cx), screen(Point::new(520., 330.), cx));
+        down(a, w, cx);
+        drag(b, w, cx);
+        let (at, angle) = view.read(cx).editor.pivoting().unwrap();
+        assert!(at.distance(Point::new(300., 200.)) < 1e-3, "{at:?}");
+        assert!(angle > 20. && angle < 45.);
+        assert_ne!(view.read(cx).editor.doc(), &before);
+        if cancel {
+            key("escape", w, cx)
+        } else {
+            up(b, w, cx);
+            assert_eq!(view.read(cx).editor.doc().items().count(), 1);
+            assert!(view.read(cx).tool == Tool::Pivot);
+            key("ctrl-z", w, cx)
+        }
+        assert_eq!(view.read(cx).editor.doc(), &before);
+    }
+    let crossing = screen(Point::new(300., 200.), cx);
+    down(crossing, w, cx);
+    up(crossing, w, cx);
+    assert!(view.read(cx).center.is_some());
+    assert_eq!(view.read(cx).editor.doc(), &before);
+
+    // The tip shortcut uses the segment under the pointer.
+    view.update(cx, |s, _| {
+        s.editor
+            .insert(vec![shape("M.15 .6 C.15 .2 .45 .2 .45 .6 Z")], Vec2::ZERO);
+        s.fit(false);
+    });
+    let blade = view.read(cx).editor.primary().unwrap();
+    assert_ne!(blade, lobes);
+    let count = |cx: &App| {
+        let e = &view.read(cx).editor;
+        curve_handles(&e.eval(blade).path)
+            .iter()
+            .filter(|h| h.origin.is_none())
+            .count()
+    };
+    key("a", w, cx);
+    let anchors = count(cx);
+    // On the curve, 35% along.
+    drag(screen(Point::new(234.525, 327.), cx), w, cx);
+    assert!(matches!(
+        view.read(cx).curve_hover,
+        Some(CurveTarget::Segment(1, _))
+    ));
+    let before = view.read(cx).editor.doc().clone();
+    key("e", w, cx);
+    assert_eq!(count(cx), anchors + 1);
+    assert_eq!(view.read(cx).editor.anchors().len(), 1);
+    key("ctrl-z", w, cx);
+    assert_eq!(view.read(cx).editor.doc(), &before);
+}
+
 #[test]
 #[ignore = "opens a GPUI test window on a graphical desktop"]
 fn captured_motion_outside_window() {
@@ -206,6 +357,7 @@ fn captured_motion_outside_window() {
                 w.on_next_frame(move |w, cx| {
                     scrub_events(&test, w, cx);
                     canvas_events(&test, w, cx);
+                    crossing_events(&test, w, cx);
                     passed.store(true, Ordering::Relaxed);
                     cx.quit()
                 })

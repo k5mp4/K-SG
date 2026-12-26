@@ -1,0 +1,16 @@
+title Tip point
+open blade.svg
+try Hover over the rounded end and press E.
+try Drag the new point, then press L to lock G2.
+try Press Ctrl+Z to go back.
+click 380 420
+key a
+demo
+# On the rounded curve, above the tip.
+move 158 153
+shot 1-before
+key e
+expect points 1
+shot 2-added
+key ctrl-z
+expect unchanged

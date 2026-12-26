@@ -211,24 +211,7 @@ impl Kind {
                     * Affine::scale_non_uniform(r.width(), r.height())
                     * p
             }
-            Self::Superellipse(n) => {
-                let mut p = BezPath::new();
-                let power = |t: f64| {
-                    if t.abs() < 1e-14 {
-                        0.
-                    } else {
-                        t.signum() * t.abs().powf(2. / n)
-                    }
-                };
-                for i in 0..256 {
-                    let a = i as f64 * TAU / 256.;
-                    let v = r.center()
-                        + Vec2::new(power(a.cos()) * r.width(), power(a.sin()) * r.height()) * 0.5;
-                    if i == 0 { p.move_to(v) } else { p.line_to(v) }
-                }
-                p.close_path();
-                p
-            }
+            Self::Superellipse(n) => crate::simplify::superellipse(*n, r),
         }
     }
 }

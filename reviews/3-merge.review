@@ -1,0 +1,26 @@
+title Merge areas
+open overlap.svg
+try Click the overlap to make it a separate shape.
+try Drag across areas to merge them.
+try Press Esc while dragging to cancel.
+click 120 140
+hold shift
+click 480 260
+hold none
+key shift-m
+demo
+move 300 250
+shot 1-hover
+click 300 250
+expect shapes 3
+shot 2-overlap-split
+key ctrl-z
+expect unchanged
+down 120 250
+drag 480 250
+shot 3-dragging
+up
+expect shapes 1
+shot 4-merged
+key ctrl-z
+expect unchanged

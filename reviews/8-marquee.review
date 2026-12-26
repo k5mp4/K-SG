@@ -1,0 +1,24 @@
+title Select with a rectangle
+open overlap.svg
+try Drag from an empty place across shapes.
+try Hold Shift while dragging to add to the selection.
+try Press Esc while dragging to keep the old selection.
+demo
+down 30 40
+drag 200 160
+shot 1-one
+drag 420 200
+shot 2-both
+up
+expect selected 2
+shot 3-released
+down 30 440
+drag 100 300
+key escape
+expect selected 2
+up
+down 30 440
+drag 100 300
+up
+expect selected 1
+expect unchanged

@@ -3,6 +3,29 @@ use gpui::{ClipboardItem, PathPromptOptions, PromptLevel};
 use std::path::Path;
 
 impl Studio {
+    /// Show another document with a fresh history and view.
+    pub(crate) fn replace(&mut self, doc: Document, source: Option<PathBuf>) {
+        let smart = self.editor.smart;
+        self.editor = Editor::new(doc);
+        self.editor.smart = smart;
+        self.layers = Default::default();
+        self.pen = Pen::default();
+        self.target = None;
+        self.cache = Default::default();
+        self.file = source;
+        self.title = self
+            .file
+            .as_ref()
+            .and_then(|p| p.file_stem())
+            .map_or("Untitled".into(), |n| n.to_string_lossy().to_string());
+        self.hover = None;
+        self.hot = None;
+        self.center = None;
+        self.tool = Tool::Select;
+        self.camera = Camera::default();
+        self.fit(false);
+        self.note.clear()
+    }
     pub fn batch_export(&mut self, cx: &mut Context<Self>) {
         let picker = cx.prompt_for_paths(PathPromptOptions {
             files: false,
@@ -88,27 +111,7 @@ impl Studio {
                     Ok(Document::default())
                 };
                 match result {
-                    Ok(doc) => {
-                        let smart = s.editor.smart;
-                        s.editor = Editor::new(doc);
-                        s.editor.smart = smart;
-                        s.layers = Default::default();
-                        s.pen = Pen::default();
-                        s.target = None;
-                        s.cache = Default::default();
-                        s.file = source;
-                        s.title = s
-                            .file
-                            .as_ref()
-                            .and_then(|p| p.file_stem())
-                            .map_or("Untitled".into(), |n| n.to_string_lossy().to_string());
-                        s.hover = None;
-                        s.hot = None;
-                        s.tool = Tool::Select;
-                        s.camera = Camera::default();
-                        s.fit(false);
-                        s.note.clear()
-                    }
+                    Ok(doc) => s.replace(doc, source),
                     Err(e) => s.note = format!("Open failed · {e}"),
                 }
                 cx.notify()

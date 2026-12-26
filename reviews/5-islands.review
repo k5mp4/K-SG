@@ -1,0 +1,25 @@
+title Separate remaining parts
+open star.ksg
+try Hold Alt and click the center. Four shapes remain in Layers.
+try Press Ctrl+Z, then click the center without Alt.
+try Press V and move one part.
+click 20 250
+hold shift
+click 300 100
+hold none
+key shift-m
+demo
+hold alt
+move 300 250
+shot 1-erase-preview
+click 300 250
+hold none
+expect shapes 4
+move 300 100
+shot 2-four-parts
+key a
+# Leaves the shapes alone and shows the points of the left part.
+click 20 250
+shot 3-points
+key ctrl-z
+expect unchanged

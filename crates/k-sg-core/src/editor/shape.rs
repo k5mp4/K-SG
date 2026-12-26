@@ -1,0 +1,482 @@
+//! Tools that work on the crossings of the selected outlines.
+use super::*;
+use crate::planar::{Planar, Source};
+
+/// Derived from one revision and selection. None inside means the artwork is too complex.
+#[derive(Default)]
+pub(super) struct Cache {
+    key: Option<(u64, Vec<Id>)>,
+    ids: Vec<Id>,
+    planar: Option<Planar>,
+}
+/// Areas collected by one pointer stroke of the shape builder.
+pub(super) struct Stroke {
+    chosen: Vec<usize>,
+    erase: bool,
+    last: Point,
+    step: f64,
+}
+pub(super) struct Pivot {
+    at: Point,
+    /// One side of a single shape. None turns the whole items below.
+    part: Option<PivotPart>,
+    ids: Vec<Id>,
+    /// Direction that counts as zero degrees, once the pointer is clear of the center.
+    arm: Option<Vec2>,
+    clear: f64,
+    moved: bool,
+    angle: f64,
+}
+/// Areas that become one object, styled like a source.
+struct Piece {
+    source: usize,
+    regions: Vec<usize>,
+}
+
+impl Editor {
+    /// Insert anchors at the sharpest points without changing the outline.
+    pub fn add_tips(&mut self, hover: Option<usize>) -> Result<usize, &'static str> {
+        self.cancel();
+        let id = self.curve_id().ok_or("Select one path first")?;
+        let (path, added) = tips::add_tips(&self.eval(id).path, &self.points, hover)
+            .ok_or("No tip here   ·   Select two neighboring points or hover over a curve")?;
+        let before = self.state.clone();
+        if !self.replace_curve(id, &path) {
+            return Err("Unable to add a point here");
+        }
+        let n = added.len();
+        self.commit(before);
+        self.index.refresh_effects(&self.state.doc);
+        self.other_end = None;
+        self.points = added;
+        Ok(n)
+    }
+
+    /// Call before reading regions or pivots. Cheap while nothing changes.
+    pub fn refresh_regions(&mut self) {
+        if self.dragging() {
+            return;
+        }
+        let key = (self.state.rev, self.state.selection.clone());
+        if self.regions.key.as_ref() == Some(&key) {
+            return;
+        }
+        let mut ids: Vec<_> = self
+            .selected()
+            .iter()
+            .copied()
+            .filter(|&id| !self.item(id).kind.frame() && !self.hidden(id))
+            .collect();
+        ids.sort_by_key(|id| self.index.slots[id]);
+        let sources: Vec<_> = ids
+            .iter()
+            .map(|&id| Source {
+                path: &self.eval(id).path,
+                filled: self.item(id).fill.is_some(),
+            })
+            .collect();
+        let planar = Planar::new(&sources);
+        self.regions = Cache {
+            key: Some(key),
+            ids,
+            planar,
+        };
+    }
+    fn planar(&self) -> Option<&Planar> {
+        self.regions.planar.as_ref()
+    }
+    pub fn regions(&self) -> &[Region] {
+        self.planar().map_or(&[], |p| p.regions.as_slice())
+    }
+    pub fn region_at(&self, p: Point) -> Option<usize> {
+        self.planar()?.region_at(p)
+    }
+    /// Areas collected so far, and whether they will be removed.
+    pub fn building(&self) -> Option<(&[usize], bool)> {
+        match &self.drag.as_ref()?.mode {
+            Gesture::Build(s) => Some((&s.chosen, s.erase)),
+            _ => None,
+        }
+    }
+    fn buildable(&self) -> Result<(), &'static str> {
+        let ids = &self.regions.ids;
+        if ids.is_empty() {
+            return Err("Select shapes first");
+        }
+        if self.planar().is_none() {
+            return Err("Too many points for the shape builder");
+        }
+        if ids.iter().any(|&id| self.in_combination(id)) {
+            return Err("Release pathfinder operations before building shapes");
+        }
+        if ids
+            .iter()
+            .any(|&id| self.item(id).parent != self.item(ids[0]).parent)
+        {
+            return Err("Choose artwork in the same frame");
+        }
+        Ok(())
+    }
+    /// Begin a stroke on an area of the selection. Ok(false) if there is none here.
+    pub fn press_region(&mut self, p: Point, z: f64, erase: bool) -> Result<bool, &'static str> {
+        self.cancel();
+        self.refresh_regions();
+        let Some(r) = self.region_at(p) else {
+            return Ok(false);
+        };
+        self.buildable()?;
+        self.clear_anchors();
+        let stroke = Stroke {
+            chosen: vec![r],
+            erase,
+            last: p,
+            step: 3. / z,
+        };
+        self.begin(p, Gesture::Build(stroke), self.state.clone());
+        Ok(true)
+    }
+    pub(super) fn apply_stroke(&mut self, stroke: Stroke) {
+        let regions = self.regions();
+        let first = stroke.chosen[0];
+        // An empty area between shapes takes the style of the front shape.
+        let source = regions[first]
+            .covers
+            .last()
+            .copied()
+            .unwrap_or(self.regions.ids.len() - 1);
+        let owners: std::collections::BTreeSet<_> = stroke
+            .chosen
+            .iter()
+            .flat_map(|&r| regions[r].covers.iter().copied())
+            .collect();
+        if stroke.erase {
+            if !owners.is_empty() {
+                self.apply_regions(vec![], &stroke.chosen);
+            }
+            return;
+        }
+        // Clicking a whole, separate shape has nothing to split.
+        let whole = owners.len() == 1
+            && stroke.chosen.iter().all(|&r| !regions[r].covers.is_empty())
+            && regions
+                .iter()
+                .enumerate()
+                .all(|(k, r)| !r.covers.contains(&source) || stroke.chosen.contains(&k));
+        if !whole {
+            let piece = Piece {
+                source,
+                regions: stroke.chosen.clone(),
+            };
+            self.apply_regions(vec![piece], &stroke.chosen);
+        }
+    }
+    /// Separate every visible area into its own object.
+    pub fn divide(&mut self) -> Result<usize, &'static str> {
+        self.cancel();
+        self.refresh_regions();
+        self.buildable()?;
+        let regions = self.regions();
+        let pieces: Vec<_> = regions
+            .iter()
+            .enumerate()
+            .filter_map(|(k, r)| {
+                Some(Piece {
+                    source: *r.covers.last()?,
+                    regions: vec![k],
+                })
+            })
+            .collect();
+        let sources = self.regions.ids.len();
+        let unchanged = pieces.len() == sources
+            && pieces
+                .iter()
+                .all(|p| regions[p.regions[0]].covers.len() == 1)
+            && (0..sources).all(|k| pieces.iter().any(|p| p.source == k));
+        if pieces.is_empty() || unchanged {
+            return Err("No crossings to divide");
+        }
+        let removed: Vec<_> = pieces.iter().map(|p| p.regions[0]).collect();
+        let n = pieces.len();
+        self.apply_regions(pieces, &removed);
+        Ok(n)
+    }
+    /// Cut the removed areas out of all sources, then add the pieces. A source
+    /// that is used up passes its layer on to its first piece.
+    fn apply_regions(&mut self, mut pieces: Vec<Piece>, removed: &[usize]) {
+        let before = self.state.clone();
+        let Cache {
+            ids,
+            planar: Some(planar),
+            ..
+        } = std::mem::take(&mut self.regions)
+        else {
+            return;
+        };
+        let locked: Vec<_> = ids
+            .iter()
+            .flat_map(|&id| {
+                let el = self.eval(id).path.elements();
+                self.item(id).g2_locks.iter().map(|&k| el[k].end_point())
+            })
+            .flatten()
+            .collect();
+        let locks = |path: &BezPath| smooth::transfer(locked.iter().copied(), path);
+        let styles: Vec<_> = ids.iter().map(|&id| self.item(id).clone()).collect();
+        let mut gone = HashSet::new();
+        let mut built = None;
+        // Remaining parts that no longer hang together.
+        let mut loose = Vec::new();
+        for (k, &id) in ids.iter().enumerate() {
+            let covers = |r: usize| planar.regions[r].covers.contains(&k);
+            if !removed.iter().any(|&r| covers(r)) {
+                continue;
+            }
+            let mut islands = planar.islands(k, removed).into_iter();
+            let rest = islands.next().unwrap_or_default();
+            loose.extend(islands.map(|regions| Piece { source: k, regions }));
+            let mut path = planar.outline(|r| rest.contains(&r));
+            if path.elements().is_empty() {
+                let Some(first) = pieces.iter().position(|p| p.source == k) else {
+                    gone.insert(id);
+                    continue;
+                };
+                let piece = pieces.remove(first);
+                path = planar.outline(|r| piece.regions.contains(&r));
+                built = Some(id);
+            }
+            let locks = locks(&path);
+            self.store_curve(id, &path, locks);
+        }
+        // Later pieces of one source go in front of earlier ones.
+        let mut added: Vec<(Id, Item)> = Vec::new();
+        let split = loose.len();
+        for (n, piece) in loose.into_iter().chain(pieces).enumerate() {
+            let path = planar.outline(|r| piece.regions.contains(&r));
+            let Some((kind, rect)) = normalize_path(&path) else {
+                continue;
+            };
+            let mut item = styles[piece.source].clone();
+            item.id = self.state.doc.alloc();
+            item.name = format!("Shape {:02}", item.id);
+            item.rect = rect - self.index.offset(self.doc(), item.parent);
+            item.kind = kind;
+            item.corner_overrides.clear();
+            item.g2_locks = locks(&path);
+            if n >= split {
+                built = Some(item.id)
+            }
+            added.push((ids[piece.source], item));
+        }
+        for (source, item) in added.into_iter().rev() {
+            let items = &mut self.state.doc.items;
+            let at = items.iter().position(|i| i.id == source).unwrap();
+            items.insert(at + 1, Arc::new(item));
+        }
+        self.state.doc.items.retain(|i| !gone.contains(&i.id));
+        self.state.selection = self
+            .doc()
+            .items()
+            .map(|i| i.id)
+            .filter(|id| {
+                let old = before.doc.items().any(|i| i.id == *id);
+                (!old || ids.contains(id)) && !gone.contains(id)
+            })
+            .collect();
+        self.built = built;
+        self.commit(before);
+        self.rebuild();
+    }
+    /// The builder keeps all pieces selected. Other tools continue with the last one.
+    pub fn leave_builder(&mut self) {
+        if let Some(id) = self.built.take()
+            && self.selected().contains(&id)
+        {
+            self.state.selection = vec![id]
+        }
+    }
+
+    /// The artwork chosen last, as a whole group. Empty unless there is other
+    /// selected artwork to turn it against.
+    pub fn turning(&self) -> Vec<Id> {
+        let ids = &self.regions.ids;
+        let Some(&last) = self.selected().iter().rev().find(|id| ids.contains(id)) else {
+            return vec![];
+        };
+        let group = self.item(last).group;
+        let mut result: Vec<_> = ids
+            .iter()
+            .copied()
+            .filter(|&id| id == last || (group.is_some() && self.item(id).group == group))
+            .collect();
+        if result.len() == ids.len() {
+            // Everything belongs to one group, so turn a single member.
+            result = vec![last]
+        }
+        if ids.len() < 2 { vec![] } else { result }
+    }
+    /// Make a selected shape, with its group, the one that turns.
+    pub fn turn_instead(&mut self, id: Id) {
+        if self.dragging() || !self.selected().contains(&id) {
+            return;
+        }
+        let group = self.item(id).group;
+        let mut order = self.state.selection.clone();
+        let together = |k: Id| group.is_some() && self.item(k).group == group;
+        order.sort_by_key(|&k| (k == id || together(k), k == id));
+        self.state.selection = order;
+        self.refresh_regions();
+    }
+    /// Possible centers: where the turning shape touches the others, or where a
+    /// single shape crosses itself.
+    pub fn pivots(&self) -> Vec<Point> {
+        let Some(planar) = self.planar() else {
+            return vec![];
+        };
+        let turning = self.turning();
+        if turning.is_empty() {
+            return planar.pivots().map(|(_, p)| p).collect();
+        }
+        let slots: Vec<_> = (0..self.regions.ids.len())
+            .filter(|&k| turning.contains(&self.regions.ids[k]))
+            .collect();
+        planar.contacts(&slots)
+    }
+    /// The side of a single shape under the pointer, held at one of its crossings.
+    pub fn pivot_at(&self, p: Point, z: f64, center: Point) -> Option<PivotPart> {
+        if !self.turning().is_empty() {
+            return None;
+        }
+        let planar = self.planar()?;
+        let (v, _) = planar
+            .pivots()
+            .filter(|(_, q)| q.distance(center) * z < 0.5)
+            .min_by(|a, b| a.1.distance(center).total_cmp(&b.1.distance(center)))?;
+        let parts = planar.pivot_parts(v);
+        let inside = parts
+            .iter()
+            .filter(|part| part.contains(p))
+            .min_by(|a, b| a.size().total_cmp(&b.size()));
+        inside
+            .or_else(|| {
+                parts
+                    .iter()
+                    .map(|part| (part.distance(p) * z, part))
+                    .filter(|(d, _)| *d <= 6.)
+                    .min_by(|a, b| a.0.total_cmp(&b.0))
+                    .map(|(_, part)| part)
+            })
+            .cloned()
+    }
+    /// Begin turning around a center. With several shapes the press may be
+    /// anywhere, a single shape turns the side under the pointer.
+    pub fn press_pivot(&mut self, p: Point, z: f64, center: Point) -> bool {
+        self.cancel();
+        self.refresh_regions();
+        let ids = self.turning();
+        let known = |q: &Point| q.distance(center) * z < 0.5;
+        let Some(at) = self.pivots().into_iter().find(known) else {
+            return false;
+        };
+        let part = self.pivot_at(p, z, at);
+        if ids.is_empty() && part.is_none() {
+            return false;
+        }
+        self.clear_anchors();
+        let arm = p - at;
+        let pivot = Pivot {
+            at,
+            ids: if part.is_some() {
+                self.regions.ids.clone()
+            } else {
+                ids
+            },
+            part,
+            arm: (arm.hypot() * z >= 12.).then_some(arm),
+            clear: 12. / z,
+            moved: false,
+            angle: 0.,
+        };
+        self.begin(p, Gesture::Pivot(pivot), self.state.clone());
+        true
+    }
+    /// Whether the current press has become a drag rather than a click.
+    pub fn pivot_moved(&self) -> bool {
+        matches!(&self.drag, Some(Drag { mode: Gesture::Pivot(v), .. }) if v.moved)
+    }
+    /// The fixed crossing and the current angle in degrees, clockwise on screen.
+    pub fn pivoting(&self) -> Option<(Point, f64)> {
+        match &self.drag.as_ref()?.mode {
+            Gesture::Pivot(v) => Some((v.at, v.angle.to_degrees())),
+            _ => None,
+        }
+    }
+
+    pub(super) fn drag_shape(&mut self, d: &mut Drag, p: Point, shift: bool) {
+        match &mut d.mode {
+            Gesture::Build(stroke) => {
+                let n = (stroke.last.distance(p) / stroke.step).ceil().min(400.) as usize;
+                for i in 1..=n {
+                    let q = stroke.last.lerp(p, i as f64 / n as f64);
+                    if let Some(r) = self.region_at(q)
+                        && !stroke.chosen.contains(&r)
+                    {
+                        stroke.chosen.push(r)
+                    }
+                }
+                stroke.last = p;
+            }
+            Gesture::Pivot(pivot) => {
+                // A click may shake by a pixel or two.
+                pivot.moved |= p.distance(d.start) >= pivot.clear * 0.25;
+                if !pivot.moved {
+                    return;
+                }
+                let b = p - pivot.at;
+                // A drag that starts on the center has no direction yet.
+                if pivot.arm.is_none() && b.hypot() >= pivot.clear {
+                    pivot.arm = Some(b)
+                }
+                let a = pivot.arm.unwrap_or(b);
+                let mut angle = a.cross(b).atan2(a.dot(b));
+                if shift {
+                    let step = 15_f64.to_radians();
+                    angle = (angle / step).round() * step;
+                }
+                pivot.angle = angle;
+                let mut combined = false;
+                for &id in &pivot.ids {
+                    let original = &d.before.doc.items[self.index.slots[&id]];
+                    let mut stored = false;
+                    if angle != 0. {
+                        let offset = self.index.offset(self.doc(), original.parent);
+                        let source = original
+                            .kind
+                            .path_with_corners(original.rect + offset, &original.corner_overrides);
+                        let turned = match (&pivot.part, &self.regions.planar) {
+                            (Some(part), Some(planar)) => {
+                                let (path, anchors) = planar.rotate(&source, part, angle);
+                                let kept = original.g2_locks.iter().filter_map(|k| anchors.get(k));
+                                let locks = smooth::transfer(kept.copied(), &path);
+                                (path, locks)
+                            }
+                            _ => (
+                                kurbo::Affine::rotate_about(angle, pivot.at) * source,
+                                original.g2_locks.clone(),
+                            ),
+                        };
+                        stored = self.store_curve(id, &turned.0, turned.1);
+                    }
+                    if !stored {
+                        *self.edit(id) = (**original).clone();
+                        self.index.update(&self.state.doc, id);
+                    }
+                    combined |= self.in_combination(id);
+                }
+                if combined {
+                    self.index.refresh_effects(&self.state.doc);
+                }
+            }
+            _ => (),
+        }
+    }
+}

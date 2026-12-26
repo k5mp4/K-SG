@@ -1,0 +1,24 @@
+title Turn one side of a self-crossing shape
+open lobes.svg
+try Drag one side to turn it around the ringed crossing.
+try Hold Shift for 15° steps.
+try Press Esc while dragging, or Ctrl+Z afterwards.
+click 660 570
+key shift-r
+demo
+move 260 350
+shot 1-hover
+down 260 350
+drag 390 280
+shot 2-turning
+key escape
+expect unchanged
+up
+down 260 350
+drag 390 280
+up
+expect shapes 1
+move 840 250
+shot 3-turned
+key ctrl-z
+expect unchanged

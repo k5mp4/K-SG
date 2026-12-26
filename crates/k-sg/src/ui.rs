@@ -558,6 +558,51 @@ impl Studio {
                     }),
             );
         }
+        if self.tool == Tool::Build {
+            let areas = self.editor.regions().len();
+            panel = panel.child(
+                self.section("Shape builder")
+                    .child(if areas == 0 {
+                        "Select overlapping or self-crossing shapes".to_string()
+                    } else {
+                        format!("{areas} area{}", if areas == 1 { "" } else { "s" })
+                    })
+                    .child(
+                        self.text_button(cx, "Divide all   ·   Enter", Action::Divide)
+                            .bg(rgb(t.field)),
+                    )
+                    .child(div().text_size(px(11.5)).text_color(rgb(t.muted)).child(
+                        "Click an area to split it off. Drag across areas to merge them. Hold Alt to erase. Shift-click adds a shape to the selection.",
+                    )),
+            );
+        }
+        if self.tool == Tool::Pivot {
+            let n = self.editor.pivots().len();
+            let turning = self.editor.turning();
+            let several = !turning.is_empty();
+            let name = match turning[..] {
+                [] => None,
+                [id] => Some(self.editor.item(id).name.clone()),
+                _ => Some(format!("Group of {}", turning.len())),
+            };
+            panel = panel.child(
+                self.section("Pivot rotate")
+                    .children(name.map(|name| format!("Turning: {name}")))
+                    .child(match n {
+                        0 if several => "The turning shape touches no other selected shape".to_string(),
+                        0 => "Select two shapes that touch".into(),
+                        1 => "1 crossing".into(),
+                        _ => format!("{n} crossings"),
+                    })
+                    .child(div().text_size(px(11.5)).text_color(rgb(t.muted)).child(
+                        if several {
+                            "The shape selected last turns around the ringed point. Drag anywhere. Click another point to move the center, or another selected shape to turn that one."
+                        } else {
+                            "Shift-click another shape to turn it around a shared point. On a shape that crosses itself, drag one side."
+                        },
+                    )),
+            );
+        }
         if self.tool == Tool::Direct {
             let parametric = self
                 .editor
@@ -593,6 +638,10 @@ impl Studio {
                         } else {
                             t.field
                         })),
+                    )
+                    .child(
+                        self.text_button(cx, "Add tip points     E", Action::Tips(None))
+                            .bg(rgb(t.field)),
                     )
                     .child(self.continuity_controls(cx))
                     .child(div().text_size(px(11.5)).text_color(rgb(t.muted)).child(
@@ -652,6 +701,8 @@ impl Studio {
                             ("Select", "V"),
                             ("Direct selection", "A"),
                             ("Pen", "P"),
+                            ("Shape builder", "Shift M"),
+                            ("Pivot rotate", "Shift R"),
                             ("Frame", "F"),
                             ("Rectangle", "R"),
                             ("Ellipse", "O"),
@@ -709,6 +760,32 @@ impl Studio {
                     )
                 }),
         );
+        if let Some(points) = self.editor.point_count() {
+            panel = panel.child(
+                self.section("Points")
+                    .child(
+                        row()
+                            .child(self.field(
+                                cx,
+                                "Count",
+                                Field::Points,
+                                points as f64,
+                                // Cross the whole range in a few hundred pixels.
+                                (points as f64 / 300.).clamp(0.12, 4.),
+                            ))
+                            .child(
+                                self.text_button(cx, "Simplify", Action::Simplify)
+                                    .bg(rgb(t.field)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(rgb(t.muted))
+                            .child("Drag left for fewer points. Corners and G2 locks stay."),
+                    ),
+            );
+        }
         if count == 2
             && self.tool != Tool::Direct
             && self
@@ -992,6 +1069,7 @@ impl Render for Studio {
             self.fit(false);
             self.initial = false
         }
+        self.sync_crossings();
         if let Some(probe) = self.probe.as_mut() {
             if let Some(result) = probe.step(&mut self.camera, &mut self.editor) {
                 if std::env::args().any(|v| v == "--measure-report") {
@@ -1019,7 +1097,7 @@ impl Render for Studio {
         }
         let entity = cx.entity().clone();
         let preview = self.tool == Tool::Select
-            && w.modifiers().alt
+            && self.held(w).alt
             && !self.editor.dragging()
             && self.editor.curve_id().is_some();
         let cursor = if self.pan.is_some() {
@@ -1034,6 +1112,22 @@ impl Render for Studio {
                 }))
         {
             CursorStyle::PointingHand
+        } else if self.tool == Tool::Pivot {
+            if self.editor.pivoting().is_some() {
+                CursorStyle::ClosedHand
+            } else if self.pivot_marker().is_some() {
+                CursorStyle::PointingHand
+            } else if self.center.is_some_and(|at| {
+                !self.editor.turning().is_empty()
+                    || self
+                        .editor
+                        .pivot_at(self.cursor, self.camera.zoom, at)
+                        .is_some()
+            }) {
+                CursorStyle::OpenHand
+            } else {
+                CursorStyle::Arrow
+            }
         } else if self.tool != Tool::Select {
             CursorStyle::Crosshair
         } else if self.hot.is_some() {
@@ -1060,7 +1154,10 @@ impl Render for Studio {
                         up(e, w, cx)
                     }
                 });
-                entity.update(cx, |s, cx| s.draw(w, cx, b))
+                entity.update(cx, |s, cx| {
+                    s.draw(w, cx, b);
+                    s.draw_script_pointer(w)
+                })
             },
         )
         .size_full();
@@ -1094,6 +1191,7 @@ impl Render for Studio {
             .border_l_1()
             .border_color(rgb(t.edge))
             .child(tabs)
+            .children(self.review_card(cx))
             .child(self.panel(cx));
         let hint = if !self.note.is_empty() {
             self.note.as_str()
@@ -1126,15 +1224,37 @@ impl Render for Studio {
         } else if self.tool == Tool::Direct && (self.editor.rounding() || self.over_round()) {
             "Drag the gold ring away from the corner to increase radius   ·   Esc to cancel"
         } else if self.editor.marquee().is_some() {
-            "Release to select anchors   ·   Esc to cancel"
+            if self.tool == Tool::Direct {
+                "Release to select anchors   ·   Esc to cancel"
+            } else {
+                "Release to select   ·   Esc to cancel"
+            }
         } else if self.editor.dragging() && self.tool == Tool::Direct {
             "Shift locks an axis   ·   Ctrl bypasses snapping   ·   Esc to cancel"
+        } else if let Some((_, erase)) = self.editor.building() {
+            if erase {
+                "Drag across areas to erase them   ·   Esc to cancel"
+            } else {
+                "Drag across areas to merge them   ·   Esc to cancel"
+            }
+        } else if self.editor.pivoting().is_some() {
+            "Shift for 15° steps   ·   Esc to cancel"
         } else if self.editor.dragging() {
             "Release to apply   ·   Esc to cancel"
+        } else if self.tool == Tool::Build {
+            "Click to split   ·   Drag to merge   ·   Alt to erase   ·   Enter divides all"
+        } else if self.tool == Tool::Pivot {
+            if self.center.is_none() {
+                "Select shapes that touch   ·   Shift + click to add"
+            } else if self.editor.turning().is_empty() {
+                "Drag one side to turn it   ·   Shift for 15° steps"
+            } else {
+                "Drag to turn   ·   Click a point to move the center   ·   Shift for 15° steps"
+            }
         } else if self.tool == Tool::Pen {
             "Click or drag   ·   Enter to finish   ·   Esc to cancel"
         } else if self.tool == Tool::Direct {
-            "Alt-drag a point to pull handles   ·   Alt-drag a handle to bend one side"
+            "Alt-drag a point to pull handles   ·   E adds a point at the tip of a curve"
         } else if self.tool.shape().is_some() {
             "Drag to draw   ·   Shift for equal sides   ·   Esc to cancel"
         } else if let Some(h) = self.hot {
@@ -1157,7 +1277,7 @@ impl Render for Studio {
                 "Drag the gold point to reshape   ·   Double-click a value to type"
             }
         } else {
-            "Space + drag to pan   ·   Wheel to zoom   ·   Shift + click to add"
+            "Drag to select   ·   Space + drag to pan   ·   Wheel to zoom   ·   Shift + click to add"
         };
         let footer = row()
             .h(px(BOTTOM as f32))
@@ -1211,6 +1331,8 @@ impl Render for Studio {
             .on_modifiers_changed(cx.listener(|s, _, _, cx| {
                 if s.tool == Tool::Select && !s.editor.dragging() {
                     s.curve_hover = None;
+                    cx.notify()
+                } else if matches!(s.tool, Tool::Build | Tool::Pivot) {
                     cx.notify()
                 }
             }))

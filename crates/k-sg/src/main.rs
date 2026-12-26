@@ -5,6 +5,7 @@ mod icons;
 mod interaction_tests;
 mod measure;
 mod paint;
+mod review;
 mod ui;
 mod workspace;
 
@@ -38,6 +39,8 @@ enum Tool {
     Radial,
     Super,
     Pan,
+    Build,
+    Pivot,
 }
 impl Tool {
     fn name(self) -> &'static str {
@@ -55,6 +58,8 @@ impl Tool {
             Self::Radial => "Radial",
             Self::Super => "Superellipse",
             Self::Pan => "Hand",
+            Self::Build => "Shape builder",
+            Self::Pivot => "Pivot rotate",
         }
     }
     fn shape(self) -> Option<Kind> {
@@ -115,6 +120,10 @@ enum Action {
     Curvature,
     Continuity,
     LockG2,
+    /// Add anchors at tips, preferably on the segment under the pointer.
+    Tips(Option<usize>),
+    Divide,
+    Simplify,
     Hex(Channel),
     Boolean(Channel, Option<Operation>),
 }
@@ -156,6 +165,7 @@ impl Scrub {
 
 struct Studio {
     probe: Option<measure::Probe>,
+    review: Option<review::Review>,
     editor: Editor,
     camera: Camera,
     tool: Tool,
@@ -182,6 +192,8 @@ struct Studio {
     pen: Pen,
     target: Option<CurveTarget>,
     curve_hover: Option<CurveTarget>,
+    /// Crossing that the pivot tool turns artwork around.
+    center: Option<Point>,
     cache: paint::Cache,
     close_ok: bool,
     initial: bool,
@@ -194,7 +206,7 @@ impl Studio {
         editor.smart = true;
         editor.select(Some(3), false);
         cx.observe_window_activation(w, |s, w, cx| {
-            if !w.is_window_active() {
+            if !w.is_window_active() && !s.scripted() {
                 s.space = false;
                 s.pen.release();
                 s.abort();
@@ -204,6 +216,7 @@ impl Studio {
         .detach();
         Self {
             probe: measure::Probe::from_args(),
+            review: None,
             editor,
             camera: Camera::default(),
             tool: Tool::Select,
@@ -230,6 +243,7 @@ impl Studio {
             pen: Pen::default(),
             target: None,
             curve_hover: None,
+            center: None,
             cache: Default::default(),
             close_ok: false,
             initial: true,
@@ -349,6 +363,30 @@ impl Studio {
                     }
                 }
             }
+            Action::Tips(hover) => match self.editor.add_tips(hover) {
+                Ok(n) => {
+                    if let [k] = *self.editor.anchors() {
+                        self.target = Some(CurveTarget::Anchor(k))
+                    }
+                    self.note = format!(
+                        "{n} tip point{} added   ·   Drag to reshape   ·   L locks G2",
+                        if n == 1 { "" } else { "s" }
+                    )
+                }
+                Err(msg) => self.note = msg.into(),
+            },
+            Action::Divide => {
+                self.note = match self.editor.divide() {
+                    Ok(n) => format!("Divided into {n} shapes   ·   Ctrl Z to undo"),
+                    Err(msg) => msg.into(),
+                }
+            }
+            Action::Simplify => {
+                self.note = match self.editor.simplify() {
+                    Ok((old, new)) => format!("{old} points → {new}   ·   Ctrl Z to undo"),
+                    Err(msg) => msg.into(),
+                }
+            }
             Action::Curvature => {
                 self.comb = !self.comb;
                 if self.comb {
@@ -425,10 +463,81 @@ impl Studio {
                 }
             }
         }
+        self.leave_tools();
         self.focus.focus(w);
         cx.notify()
     }
+    /// Drop the state of the crossing tools once another tool is active.
+    fn leave_tools(&mut self) {
+        if self.tool != Tool::Build {
+            self.editor.leave_builder()
+        }
+        if self.tool != Tool::Pivot {
+            self.center = None
+        }
+    }
+    /// Recompute crossings when needed, and keep one of them as the center.
+    fn sync_crossings(&mut self) {
+        if !matches!(self.tool, Tool::Build | Tool::Pivot) {
+            return;
+        }
+        self.editor.refresh_regions();
+        if self.tool == Tool::Pivot && !self.editor.dragging() {
+            // Stays put while the pointer moves. At first, the one next to it.
+            let old = self.center.unwrap_or(self.cursor);
+            self.center = self
+                .editor
+                .pivots()
+                .into_iter()
+                .min_by(|a, b| a.distance(old).total_cmp(&b.distance(old)))
+        }
+    }
+    /// The crossing marker under the pointer.
+    fn pivot_marker(&self) -> Option<Point> {
+        let distance = |p: &Point| p.distance(self.cursor) * self.camera.zoom;
+        let nearest = self
+            .editor
+            .pivots()
+            .into_iter()
+            .min_by(|a, b| distance(a).total_cmp(&distance(b)))?;
+        (distance(&nearest) <= 8.).then_some(nearest)
+    }
+    fn press_pivot(&mut self, q: Point, shift: bool) {
+        self.sync_crossings();
+        self.hover = None;
+        if let Some(p) = self.pivot_marker() {
+            self.center = Some(p)
+        }
+        let z = self.camera.zoom;
+        let started = self
+            .center
+            .is_some_and(|at| self.editor.press_pivot(q, z, at));
+        if !started && self.pivot_marker().is_none() {
+            self.click_pivot(q, shift)
+        }
+    }
+    /// Choose artwork without leaving the pivot tool.
+    fn click_pivot(&mut self, q: Point, shift: bool) {
+        let Some(id) = self.shape_at(q) else { return };
+        if shift || !self.editor.selected().contains(&id) {
+            self.editor.select(Some(id), shift)
+        } else {
+            self.editor.turn_instead(id)
+        }
+        // Another pair of shapes has other crossings.
+        self.center = None;
+        self.sync_crossings();
+    }
+    /// Artwork that a click selects while a crossing tool is active.
+    fn shape_at(&self, q: Point) -> Option<Id> {
+        self.editor
+            .hit(q, self.camera.zoom)
+            .filter(|&id| !self.editor.item(id).kind.frame())
+    }
     fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if self.scripted() {
+            return;
+        }
         let key = e.keystroke.key.as_str();
         let m = e.keystroke.modifiers;
         let ctrl = m.control || m.platform;
@@ -529,6 +638,7 @@ impl Studio {
                 self.editor.clear_anchors();
                 self.tool = Tool::Select;
                 self.target = None;
+                self.leave_tools();
             }
             self.note.clear();
             if idle {
@@ -625,6 +735,13 @@ impl Studio {
                 "k" if self.tool != Tool::Pen => Action::Curvature,
                 "j" if self.tool == Tool::Direct => Action::Continuity,
                 "l" if self.tool == Tool::Direct => Action::LockG2,
+                "e" if self.tool == Tool::Direct => Action::Tips(match self.curve_hover {
+                    Some(CurveTarget::Segment(k, _)) => Some(k),
+                    _ => None,
+                }),
+                "enter" if self.tool == Tool::Build => Action::Divide,
+                "m" if m.shift => Action::Tool(Tool::Build),
+                "r" if m.shift => Action::Tool(Tool::Pivot),
                 "m" => Action::Smart,
                 "v" => Action::Tool(Tool::Select),
                 "a" => Action::Tool(Tool::Direct),
@@ -654,7 +771,7 @@ impl Studio {
     }
     fn down(&mut self, e: &MouseDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let p = pt(e.position);
-        if !self.view.contains(p) || self.editor.dragging() {
+        if !self.view.contains(p) || self.editor.dragging() || self.scripted() {
             return;
         }
         self.focus.focus(w);
@@ -670,6 +787,24 @@ impl Studio {
         self.cursor = q;
         if self.space || self.tool == Tool::Pan || e.button == MouseButton::Middle {
             self.pan = Some((p, self.camera))
+        } else if self.tool == Tool::Build {
+            let started = !e.modifiers.shift
+                && match self
+                    .editor
+                    .press_region(q, self.camera.zoom, e.modifiers.alt)
+                {
+                    Ok(started) => started,
+                    Err(msg) => {
+                        self.note = msg.into();
+                        true
+                    }
+                };
+            self.hover = None;
+            if !started && let Some(id) = self.shape_at(q) {
+                self.editor.select(Some(id), e.modifiers.shift)
+            }
+        } else if self.tool == Tool::Pivot {
+            self.press_pivot(q, e.modifiers.shift)
         } else if self.tool == Tool::Pen {
             if self.pen.closes(q, self.camera.zoom) {
                 self.finish_pen(true);
@@ -736,9 +871,17 @@ impl Studio {
         cx.notify()
     }
     fn motion(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.scripted() {
+            return;
+        }
         let p = pt(e.position);
         if !self.view.contains(p) && self.pan.is_none() && !self.editor.dragging() {
-            if self.hover.take().is_some() || self.hot.take().is_some() {
+            let crossings = matches!(self.tool, Tool::Build | Tool::Pivot);
+            if crossings {
+                // The highlighted part follows the pointer, so let it leave.
+                self.cursor = self.world(p)
+            }
+            if self.hover.take().is_some() || self.hot.take().is_some() || crossings {
                 cx.notify()
             }
             return;
@@ -776,6 +919,14 @@ impl Studio {
             } else {
                 self.editor.curve_at(self.cursor, self.camera.zoom)
             };
+        } else if matches!(self.tool, Tool::Build | Tool::Pivot) {
+            let q = self.cursor;
+            let busy = if self.tool == Tool::Build {
+                !e.modifiers.shift && self.editor.region_at(q).is_some()
+            } else {
+                self.pivot_marker().is_some()
+            };
+            self.hover = if busy { None } else { self.shape_at(q) };
         } else if self.tool == Tool::Select {
             self.hot = self.editor.handle_at(self.cursor, self.camera.zoom);
             self.hover = if self.hot.is_none() {
@@ -787,7 +938,7 @@ impl Studio {
         cx.notify()
     }
     fn up(&mut self, e: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if e.button == MouseButton::Middle && self.pan.is_none() {
+        if self.scripted() || (e.button == MouseButton::Middle && self.pan.is_none()) {
             return;
         }
         if let Some(scrub) = &mut self.scrub {
@@ -805,6 +956,7 @@ impl Studio {
                 self.target = None;
             }
             let round = self.editor.rounding();
+            let click = self.editor.pivoting().is_some() && !self.editor.pivot_moved();
             self.editor.finish();
             if round {
                 self.target = self
@@ -819,17 +971,21 @@ impl Studio {
                 self.target = None
             }
             self.scrub = None;
-            if self.tool != Tool::Direct {
+            if !matches!(self.tool, Tool::Direct | Tool::Build | Tool::Pivot) {
                 self.tool = Tool::Select;
             }
             self.hover = None;
             self.hot = None;
+            if click && self.pivot_marker().is_none() {
+                self.click_pivot(self.world(pt(e.position)), e.modifiers.shift)
+            }
         }
         cx.notify()
     }
     fn wheel(&mut self, e: &ScrollWheelEvent, _: &mut Window, cx: &mut Context<Self>) {
         let p = pt(e.position);
-        if !self.view.contains(p) || self.editor.dragging() || self.pan.is_some() {
+        if !self.view.contains(p) || self.editor.dragging() || self.pan.is_some() || self.scripted()
+        {
             return;
         }
         let dy = f32::from(e.delta.pixel_delta(px(32.)).y) as f64;
@@ -841,9 +997,15 @@ impl Studio {
     }
 }
 fn main() {
+    let review = review::Review::from_args().unwrap_or_else(|e| {
+        eprintln!("{e}");
+        std::process::exit(2)
+    });
+    // Taking pictures must not interrupt typing in another window.
+    let quiet = review.as_ref().is_some_and(|r| r.capture);
     Application::new()
         .with_assets(icons::Icons)
-        .run(|cx: &mut App| {
+        .run(move |cx: &mut App| {
             cx.on_window_closed(|cx| {
                 if cx.windows().is_empty() {
                     cx.quit()
@@ -853,6 +1015,7 @@ fn main() {
             let bounds = Bounds::centered(None, size(px(1280.), px(820.)), cx);
             cx.open_window(
                 WindowOptions {
+                    focus: !quiet,
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     titlebar: Some(TitlebarOptions {
                         title: Some("K-SG".into()),
@@ -861,8 +1024,21 @@ fn main() {
                     window_min_size: Some(size(px(900.), px(540.))),
                     ..Default::default()
                 },
-                |w, cx| {
+                move |w, cx| {
                     let view = cx.new(|cx| Studio::new(w, cx));
+                    if review.is_some() {
+                        view.update(cx, |s, _| {
+                            s.review = review;
+                            s.close_ok = true
+                        });
+                        let view = view.clone();
+                        // The canvas size is known after the first frame.
+                        w.on_next_frame(move |w, _| {
+                            w.on_next_frame(move |w, cx| {
+                                view.update(cx, |s, cx| s.start_review(w, cx))
+                            })
+                        });
+                    }
                     let weak = view.downgrade();
                     w.on_window_should_close(cx, move |w, cx| {
                         let Some(view) = weak.upgrade() else {
@@ -894,7 +1070,9 @@ fn main() {
                 },
             )
             .expect("K-SG window");
-            cx.activate(true)
+            if !quiet {
+                cx.activate(true)
+            }
         });
 }
 
