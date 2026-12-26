@@ -69,14 +69,29 @@ fn set_corner(overrides: &mut std::collections::BTreeMap<u32, f64>, k: u32, valu
 }
 impl Item {
     fn round_path(&mut self, index: usize, value: f64) -> Option<f64> {
-        let path=self.kind.path_with_corners(self.rect,&self.corner_overrides);
-        let (corner,sharp,previous)=LineCorner::source(&path,index)?;
-        let radius=value.clamp(0.,corner.max_radius);
-        if (previous-radius).abs()>1e-9{
-            let mut rounded=if radius>0.{corner.apply(&sharp,radius)}else{sharp.into_owned()};
-            if !self.g2_locks.is_empty(){
-                self.g2_locks=smooth::transfer(self.g2_locks.iter().filter_map(|&i|path.elements()[i].end_point()),&rounded);
-                smooth::constrain(&mut rounded,&self.g2_locks);
+        let path = self
+            .kind
+            .path_with_corners(self.rect, &self.corner_overrides);
+        let (corner, sharp, previous) = LineCorner::source(&path, index)?;
+        let radius = if value < 1e-8 {
+            0.
+        } else {
+            value.min(corner.max_radius)
+        };
+        if (previous - radius).abs() > 1e-9 {
+            let mut rounded = if radius > 0. {
+                corner.apply(&sharp, radius)
+            } else {
+                sharp.into_owned()
+            };
+            if !self.g2_locks.is_empty() {
+                self.g2_locks = smooth::transfer(
+                    self.g2_locks
+                        .iter()
+                        .filter_map(|&i| path.elements()[i].end_point()),
+                    &rounded,
+                );
+                smooth::constrain(&mut rounded, &self.g2_locks);
             }
             let (kind, rect) = normalize_path(&rounded)?;
             self.kind = kind;
@@ -140,7 +155,8 @@ impl Item {
     }
 }
 enum Gesture {
-    Curve(CurveTarget, BezPath, bool),
+    Curve(CurveTarget, BezPath),
+    Tangent(TangentDrag, BezPath),
     BoxSelect(Rect, Vec<usize>),
     Round(RoundGrip),
     Create(Id),
@@ -254,76 +270,148 @@ impl Editor {
         }
         LineCorner::at(&self.eval(id).path, index).map(|_| 0.)
     }
-    pub fn round_grip(&self)->Option<RoundGrip>{
-        if let Some(Drag{mode:Gesture::Round(grip),fillet,..})=&self.drag {
-            let mut g=*grip;
-            if let Some((_,radius))=fillet {g.radius=*radius}
-            return Some(g)
+    pub fn round_grip(&self) -> Option<RoundGrip> {
+        if let Some(Drag {
+            mode: Gesture::Round(grip),
+            fillet,
+            ..
+        }) = &self.drag
+        {
+            let mut g = *grip;
+            if let Some((_, radius)) = fillet {
+                g.radius = *radius
+            }
+            return Some(g);
         }
-        let [index]=self.points[..] else {return None};
-        if self.other_end.is_some() || self.dragging(){return None}
-        let path=&self.eval(self.curve_id()?).path;
-        RoundGrip::find(path,index).or_else(||RoundGrip::find(path,index.checked_sub(1)?))
+        let [index] = self.points[..] else {
+            return None;
+        };
+        if self.other_end.is_some() || self.dragging() {
+            return None;
+        }
+        let path = &self.eval(self.curve_id()?).path;
+        RoundGrip::find(path, index)
+            .or_else(|| RoundGrip::find(path, index.checked_sub(1)?).filter(|g| g.radius > 0.))
     }
-    pub fn rounding(&self)->bool {matches!(self.drag.as_ref().map(|d|&d.mode),Some(Gesture::Round(_)))}
-    pub fn press_round(&mut self,p:Point,zoom:f64)->bool {
-        let Some(grip)=self.round_grip() else {return false};
-        if grip.position(zoom).distance(p)*zoom>8. {return false}
-        self.begin(p,Gesture::Round(grip),self.state.clone());
-        self.points=vec![grip.index];
+    pub fn rounding(&self) -> bool {
+        matches!(self.drag.as_ref().map(|d| &d.mode), Some(Gesture::Round(_)))
+    }
+    pub fn press_round(&mut self, p: Point, zoom: f64) -> bool {
+        let Some(grip) = self.round_grip() else {
+            return false;
+        };
+        if grip.position(zoom).distance(p) * zoom > 8. {
+            return false;
+        }
+        self.begin(p, Gesture::Round(grip), self.state.clone());
+        self.points = vec![grip.index];
         true
+    }
+    pub fn tangent_drag(&self) -> Option<(TangentMode, CurveTarget, bool)> {
+        let d = self.drag.as_ref()?;
+        let Gesture::Tangent(t, _) = &d.mode else {
+            return None;
+        };
+        let id = self.curve_id()?;
+        let locked = d.before.doc.items[self.index.slots[&id]]
+            .g2_locks
+            .contains(&t.anchor);
+        Some((t.mode, t.handle(), locked))
     }
     pub fn curve_at(&self, p: Point, z: f64) -> Option<CurveTarget> {
         curve_hit(&self.eval(self.curve_id()?).path, p, z)
     }
-    pub fn selected_junctions(&self)->Vec<Junction> {
-        let Some(id)=self.curve_id() else {return vec![]};
-        junctions(&self.eval(id).path).into_iter().filter(|j|self.points.binary_search(&j.index).is_ok()).collect()
+    pub fn selected_junctions(&self) -> Vec<Junction> {
+        let Some(id) = self.curve_id() else {
+            return vec![];
+        };
+        junctions(&self.eval(id).path)
+            .into_iter()
+            .filter(|j| self.points.binary_search(&j.index).is_ok())
+            .collect()
     }
-    pub fn selection_locked(&self)->bool{
-        self.curve_id().is_some_and(|id| self.points.iter().any(|k|self.item(id).g2_locks.contains(k)))
+    pub fn selection_locked(&self) -> bool {
+        self.curve_id().is_some_and(|id| {
+            self.points
+                .iter()
+                .any(|k| self.item(id).g2_locks.contains(k))
+        })
     }
-    pub fn toggle_g2(&mut self)->Result<(),&'static str> {
+    pub fn toggle_g2(&mut self) -> Result<(), &'static str> {
         self.cancel();
-        let id=self.curve_id().ok_or("Choose a path and an interior anchor")?;
-        let selected:Vec<_>=self.selected_junctions().into_iter().filter(|j|j.lockable).collect();
-        if selected.is_empty(){return Err("Select a junction with at least one curve")}
-        let before=self.state.clone();
-        let mut locks=self.item(id).g2_locks.clone();
-        let enable= !selected.iter().all(|j|locks.contains(&j.index));
-        for j in selected{
-            if enable {locks.insert(j.index);} else {locks.remove(&j.index);}
+        let id = self
+            .curve_id()
+            .ok_or("Choose a path and an interior anchor")?;
+        let selected: Vec<_> = self
+            .selected_junctions()
+            .into_iter()
+            .filter(|j| j.lockable)
+            .collect();
+        if selected.is_empty() {
+            return Err("Select a junction with at least one curve");
+        }
+        let before = self.state.clone();
+        let mut locks = self.item(id).g2_locks.clone();
+        let enable = !selected.iter().all(|j| locks.contains(&j.index));
+        for j in selected {
+            if enable {
+                locks.insert(j.index);
+            } else {
+                locks.remove(&j.index);
+            }
         }
         if enable {
-            let src=self.eval(id).path.clone();
-            if !self.replace_with_locks(id,&src,locks){return Err("Unable to fit a stable G2 join")}
-        }else{ self.edit(id).g2_locks=locks; }
+            let src = self.eval(id).path.clone();
+            if !self.replace_with_locks(id, &src, locks) {
+                return Err("Unable to fit a stable G2 join");
+            }
+        } else {
+            self.edit(id).g2_locks = locks;
+        }
         self.commit(before);
         self.index.refresh_effects(&self.state.doc);
         Ok(())
     }
-    fn replace_curve(&mut self, id: Id, path:&BezPath)->bool{
-        let mut locks=self.item(id).g2_locks.clone();
-        let old=&self.eval(id).path;
-        if !locks.is_empty() && path.elements().len()!=old.elements().len(){
-            locks=smooth::transfer(locks.iter().filter_map(|&i|old.elements()[i].end_point()),path);
+    fn replace_curve(&mut self, id: Id, path: &BezPath) -> bool {
+        let mut locks = self.item(id).g2_locks.clone();
+        let old = &self.eval(id).path;
+        if !locks.is_empty() && path.elements().len() != old.elements().len() {
+            locks = smooth::transfer(
+                locks.iter().filter_map(|&i| old.elements()[i].end_point()),
+                path,
+            );
         }
-        self.replace_with_locks(id,path,locks)
+        self.replace_with_locks(id, path, locks)
     }
-    fn replace_with_locks(&mut self,id:Id,path:&BezPath,locks:std::collections::BTreeSet<usize>)->bool{
+    fn replace_with_locks(
+        &mut self,
+        id: Id,
+        path: &BezPath,
+        locks: std::collections::BTreeSet<usize>,
+    ) -> bool {
         let mut solved;
-        let data=if locks.is_empty(){path}else{
-            solved=path.clone();
-            smooth::constrain(&mut solved,&locks);
+        let data = if locks.is_empty() {
+            path
+        } else {
+            solved = path.clone();
+            smooth::constrain(&mut solved, &locks);
             &solved
         };
+        self.store_curve(id, data, locks)
+    }
+    fn store_curve(
+        &mut self,
+        id: Id,
+        data: &BezPath,
+        locks: std::collections::BTreeSet<usize>,
+    ) -> bool {
         let Some((kind, r)) = normalize_path(data) else {
             return false;
         };
         let offset = self.index.offset(self.doc(), self.item(id).parent);
         let i = self.edit(id);
         i.kind = kind;
-        i.g2_locks=locks;
+        i.g2_locks = locks;
         i.corner_overrides.clear();
         i.rect = r - offset;
         self.index.update(&self.state.doc, id);
@@ -470,12 +558,17 @@ impl Editor {
                     .and_then(|(_, k)| self.points.first().map(|&first| (first == 0, k != 0)));
                 let p = path_tools::connect(&self.eval(a).path, &self.eval(b).path, oriented)
                     .ok_or("Choose two single, open paths")?;
-                let mut locked_points=Vec::new();
-                for id in [a,b] {
-                    locked_points.extend(self.item(id).g2_locks.iter().filter_map(|&k|self.eval(id).path.elements()[k].end_point()));
+                let mut locked_points = Vec::new();
+                for id in [a, b] {
+                    locked_points.extend(
+                        self.item(id)
+                            .g2_locks
+                            .iter()
+                            .filter_map(|&k| self.eval(id).path.elements()[k].end_point()),
+                    );
                 }
-                let locks=smooth::transfer(locked_points.into_iter(),&p);
-                if !self.replace_with_locks(a, &p,locks) {
+                let locks = smooth::transfer(locked_points.into_iter(), &p);
+                if !self.replace_with_locks(a, &p, locks) {
                     return Err("Cannot join these paths");
                 }
                 self.state.doc.items.retain(|i| i.id != b);
@@ -563,6 +656,17 @@ impl Editor {
             self.points = vec![i];
             return Some(CurveTarget::Anchor(i));
         }
+        if let Some(t) = TangentDrag::begin(&path, target, independent, z) {
+            self.begin(p, Gesture::Tangent(t, path), before);
+            self.points.clear();
+            if let CurveTarget::Anchor(i) = target {
+                self.points.push(i)
+            }
+            if let Some(d) = self.drag.as_mut() {
+                d.previous_points = previous;
+            }
+            return Some(target);
+        }
         let mut toggle = None;
         if let CurveTarget::Anchor(i) = target {
             if self.points.contains(&i) {
@@ -579,7 +683,7 @@ impl Editor {
         } else {
             self.points.clear()
         }
-        self.begin(p, Gesture::Curve(target, path, independent), before);
+        self.begin(p, Gesture::Curve(target, path), before);
         let magnets = if matches!(target, CurveTarget::Anchor(_)) {
             snap::Magnets::collect(self, z, true)
         } else {
@@ -968,16 +1072,10 @@ impl Editor {
                 shift,
                 bypass,
             )
-        } else if let Gesture::Curve(CurveTarget::Anchor(k), ref src, _) = d.mode {
+        } else if let Gesture::Curve(CurveTarget::Anchor(k), ref src) = d.mode {
             let at = src.elements()[k].end_point().unwrap();
             let grid_delta = snap(at + delta) - at;
             delta = d.magnets.adjust(&[at], delta, grid_delta, shift, bypass)
-        } else if let Gesture::Curve(CurveTarget::Control(..), _, _) = d.mode
-            && shift
-        {
-            let t =
-                (delta.atan2() / std::f64::consts::FRAC_PI_4).round() * std::f64::consts::FRAC_PI_4;
-            delta = Vec2::from_angle(t) * delta.hypot();
         } else {
             d.magnets.guides.clear()
         }
@@ -1013,12 +1111,43 @@ impl Editor {
             let old = i.rect + offset;
             match d.mode {
                 Gesture::BoxSelect(..) => unreachable!(),
-                Gesture::Curve(target, ref path, independent) => {
-                    if delta != Vec2::ZERO {
-                        let new = if matches!(target, CurveTarget::Anchor(_)) {
-                            path_tools::move_points(path, &self.points, delta)
+                Gesture::Tangent(ref t, ref path) => {
+                    if let Some(new) = t.apply(path, delta, shift) {
+                        let mut locks = i.g2_locks.clone();
+                        // Alt is an explicit tangent override. An ordinary drag
+                        // retains G2, while Alt only releases this one joint.
+                        if t.mode != TangentMode::Linked {
+                            locks.remove(&t.anchor);
+                        }
+                        if !locks.is_empty() && new.elements().len() != path.elements().len() {
+                            locks = smooth::transfer(
+                                locks.iter().filter_map(|&k| path.elements()[k].end_point()),
+                                &new,
+                            );
+                        }
+                        // A neighboring G2 projection could rewrite the manual
+                        // handle. Leave those locks visible as conflicts instead.
+                        let applied = if t.mode == TangentMode::Linked {
+                            self.replace_with_locks(id, &new, locks)
                         } else {
-                            deform(path, target, delta, independent)
+                            self.store_curve(id, &new, locks)
+                        };
+                        if applied {
+                            continue;
+                        }
+                    }
+                    *self.edit(id) = i;
+                    self.index.update(&self.state.doc, id);
+                    continue;
+                }
+                Gesture::Curve(target, ref path) => {
+                    if delta != Vec2::ZERO {
+                        let new = match target {
+                            CurveTarget::Anchor(_) => {
+                                path_tools::move_points(path, &self.points, delta)
+                            }
+                            CurveTarget::Segment(k, t) => bend_segment(path, k, t, delta),
+                            CurveTarget::Control(..) => unreachable!("handled by Gesture::Tangent"),
                         };
                         self.replace_curve(id, &new);
                     } else {
@@ -1027,9 +1156,9 @@ impl Editor {
                     }
                     continue;
                 }
-                Gesture::Round(grip)=>{
-                    let radius=(grip.radius+delta.dot(grip.axis)).clamp(0.,grip.limit);
-                    d.fillet=i.round_path(grip.index,radius).map(|v|(grip.index,v));
+                Gesture::Round(grip) => {
+                    let radius = (grip.radius + delta.dot(grip.axis)).clamp(0., grip.limit);
+                    d.fillet = i.round_path(grip.index, radius).map(|v| (grip.index, v));
                 }
                 Gesture::Scrub(Field::Fillet(index), _) => {
                     d.fillet = i.round_path(index, delta.x).map(|radius| (index, radius));

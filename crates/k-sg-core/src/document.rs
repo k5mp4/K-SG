@@ -20,8 +20,8 @@ pub struct Item {
     pub kind: Kind,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub corner_overrides: BTreeMap<u32, f64>,
-    #[serde(default,skip_serializing_if="BTreeSet::is_empty")]
-    pub g2_locks:BTreeSet<usize>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub g2_locks: BTreeSet<usize>,
     pub fill: Option<u32>,
     pub stroke: Option<u32>,
     pub width: f64,
@@ -36,7 +36,7 @@ impl Item {
             id: 0,
             hidden: false,
             corner_overrides: BTreeMap::new(),
-            g2_locks:BTreeSet::new(),
+            g2_locks: BTreeSet::new(),
             name: kind.name().into(),
             parent: None,
             group: None,
@@ -51,7 +51,8 @@ impl Item {
     pub fn valid(&self) -> bool {
         valid_rect(self.rect)
             && self.kind.valid()
-            && (self.g2_locks.is_empty() || matches!(&self.kind,Kind::Path(p)
+            && (self.g2_locks.is_empty()
+                || matches!(&self.kind,Kind::Path(p)
                 if junctions(p).iter().filter(|j|j.lockable && self.g2_locks.contains(&j.index)).count()==self.g2_locks.len()))
             && [self.appearance.stroke_alpha, self.appearance.fill_alpha]
                 .iter()

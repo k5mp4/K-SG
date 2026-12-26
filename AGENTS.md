@@ -1,8 +1,47 @@
 # K-SG 開発ガイド
 
-- 変更は K-SG 内に限定し、親リポジトリの別案件のステージを保持する。
-- GPUI の固定版と Cargo.lock を維持する。API はその版のソースで確認する。
-- UI は編集コマンドを発行する。ワールド演算と永続化は GPUI に依存させない。
-- ドラッグは開始値から評価し、確定まで履歴を増やさない。Escape と Undo をテストする。
-- cargo fmt --check、cargo check --workspace、cargo clippy --workspace --all-targets、cargo test --workspace を実行する。
-- 操作と未対応範囲、設計判断、実測環境は docs に反映する。
+Windows 11 優先の Rust + GPUI ベクターエディタ。
+
+## 検証
+
+コードを変更したら、完了前に次をすべて成功させ、結果を報告する。
+
+```powershell
+cargo fmt --all --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --workspace
+```
+
+- `proc-macro-error2` の将来互換性警告は既知で、対応は不要。
+- core だけの変更なら、作業中は `cargo test --locked -p k-sg-core` で素早く確認できる。
+- ウィンドウを開くテストは `#[ignore]` にしてあり、上のコマンドでは実行されない。ポインター入力を変えたら `cargo test --locked -p k-sg captured_motion_outside_window -- --ignored --nocapture` も実行する。
+- 合成イベントのテストは実機確認の代わりにならない。実機で試していない操作は未確認と報告する。
+
+## 設計の制約
+
+- `k-sg` から `k-sg-core` への一方向依存を保つ。ワールド座標の演算、履歴、永続化は core に置き、GPUI に依存させない。
+- UI はドキュメントを直接書き換えず、`Editor` に編集コマンドを発行する。
+- ドラッグは毎回、開始時の値から計算する。前フレームの結果に差分を足さない。履歴は確定時に1件だけ増やす。
+- ドラッグ操作を追加・変更したら、Escape で開始前に戻ることと、1回の Undo で戻ることをテストする。
+- `.ksg` に保存する項目を増やすときは `#[serde(default)]` を付け、既存ファイルを読めるようにする。
+- 画面に表示する文言は英語で統一する。
+
+## 依存関係
+
+- GPUI は 0.2.2 に固定し、`Cargo.lock` の既存の版を変えない。
+- GPUI の API は記憶や Web の情報で判断せず、`~/.cargo/registry/src/*/gpui-0.2.2` のソースで確認する。同じ場所に 0.3.0 もあるので取り違えない。
+- クレートを追加する前に、用途と候補を示してユーザーの確認を取る。
+
+## Git
+
+- コミットはユーザーに指示されたときだけ行う。
+
+## ドキュメント
+
+該当する作業の前に読み、変更で内容が変わったら同じ作業の中で更新する。
+
+- `docs/ARCHITECTURE.md`: 責務の境界、データ構造、計算方法。曲線、拘束、描画キャッシュを触る前に読む。
+- `docs/DECISIONS.md`: 技術選定とその理由。
+- `docs/INTERACTION.md`: 操作方法とショートカット。
+- `docs/ROADMAP.md`: 実装状況、未対応範囲、未検証の項目。
+- `docs/PERFORMANCE.md`: 計測値。日付、機種、ビルド種別、計測に含まない処理も書く。

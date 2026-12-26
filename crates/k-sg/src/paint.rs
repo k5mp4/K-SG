@@ -5,6 +5,17 @@ use gpui::{
 };
 use k_sg_core::{BezPath, PathEl};
 
+pub(crate) fn grade_color(grade: Continuity, dark: bool) -> u32 {
+    match (grade, dark) {
+        (Continuity::Smooth, false) => 0x008369,
+        (Continuity::Smooth, true) => 0x47d7b2,
+        (Continuity::Tangent, false) => 0xc57600,
+        (Continuity::Tangent, true) => 0xffba51,
+        (Continuity::Corner, false) => 0xda3856,
+        (Continuity::Corner, true) => 0xff7684,
+        (Continuity::Singular, _) => 0x9298ab,
+    }
+}
 pub fn pos(p: Point) -> gpui::Point<Pixels> {
     point(px(p.x as f32), px(p.y as f32))
 }
@@ -114,6 +125,52 @@ fn label(w: &mut Window, cx: &mut App, p: Point, text: String, ink: u32) {
     let _ = line.paint(pos(p), px(18.), w, cx);
 }
 impl Studio {
+    pub(crate) fn over_round(&self) -> bool {
+        self.editor.round_grip().is_some_and(|g| {
+            g.position(self.camera.zoom).distance(self.cursor) * self.camera.zoom <= 8.
+        })
+    }
+    /// Use the same screen-space geometry for drawing and hit testing. Do not
+    /// put a badge over a control point, even at a low zoom.
+    pub(crate) fn joint_badge(&self) -> Option<(Rect, Junction, bool)> {
+        let ed = &self.editor;
+        if self.tool != Tool::Direct
+            || ed.dragging()
+            || ed.anchors().len() != 1
+            || ed.join_target().is_some()
+        {
+            return None;
+        }
+        let id = ed.curve_id()?;
+        let j = ed.selected_junctions().into_iter().next()?;
+        if !j.lockable {
+            return None;
+        }
+        let locked = ed.item(id).g2_locks.contains(&j.index);
+        let map = |v| self.view.center() + self.camera.screen(v).to_vec2();
+        let pos = map(j.at);
+        let handles = curve_handles(&ed.eval(id).path);
+        let grip = ed.round_grip().map(|g| map(g.position(self.camera.zoom)));
+        for (dx, dy) in [
+            (18., -42.),
+            (-106., -42.),
+            (18., 20.),
+            (-106., 20.),
+            (-44., -65.),
+            (-44., 43.),
+        ] {
+            let rect = Rect::from_origin_size(pos + Vec2::new(dx, dy), (88., 23.));
+            let area = rect.inflate(7., 7.);
+            if area.intersect(self.view) != area
+                || handles.iter().any(|h| area.contains(map(h.at)))
+                || grip.is_some_and(|p| area.contains(p))
+            {
+                continue;
+            }
+            return Some((rect, j, locked));
+        }
+        None
+    }
     pub fn draw(&mut self, w: &mut Window, cx: &mut App, b: Bounds<Pixels>) {
         let cam = self.camera;
         let z = cam.zoom;
@@ -255,7 +312,11 @@ impl Studio {
                 self.draw_pen(w, map, theme.accent);
                 return;
             }
-            if self.tool == Tool::Direct
+            let preview = self.tool == Tool::Select
+                && w.modifiers().alt
+                && !ed.dragging()
+                && self.pan.is_none();
+            if (self.tool == Tool::Direct || preview)
                 && let Some(id) = ed.curve_id()
             {
                 let data = &ed.eval(id).path;
@@ -273,12 +334,6 @@ impl Studio {
                     if let Some(p) = h.origin {
                         guide.move_to(map(p));
                         guide.line_to(map(h.at));
-                        if let Some(PathEl::QuadTo(_, end)) = match h.target {
-                            CurveTarget::Control(i, _) => data.elements().get(i),
-                            _ => None,
-                        } {
-                            guide.line_to(map(*end));
-                        }
                     }
                 }
                 if !guide.elements().is_empty() {
@@ -295,13 +350,83 @@ impl Studio {
                     path(w, &link, |p| p, Some(1.3), 0xef408c);
                     marker(w, map(end), false, true, theme.accent);
                 }
+                let locks = &ed.item(id).g2_locks;
+                if !preview && (self.diagnostics || !locks.is_empty()) {
+                    for j in junctions(data) {
+                        let locked = locks.contains(&j.index);
+                        if !self.diagnostics && !locked {
+                            continue;
+                        }
+                        let p = map(j.at);
+                        let conflict = locked && j.continuity != Continuity::Smooth;
+                        let color = if conflict {
+                            0xd51b50
+                        } else {
+                            grade_color(j.continuity, self.dark)
+                        };
+                        let d = if locked { 20. } else { 16. };
+                        // The heavy ring plus a separate square marks a persisted lock.
+                        w.paint_quad(quad(
+                            bounds(Rect::from_center_size(p, (d, d))),
+                            px((d / 2.) as f32),
+                            rgba(0),
+                            px(if locked { 2.8 } else { 1.8 }),
+                            rgb(color),
+                            BorderStyle::Solid,
+                        ));
+                        if locked {
+                            let tag = p + Vec2::new(8., -8.);
+                            w.paint_quad(quad(
+                                bounds(Rect::from_center_size(tag, (8., 8.))),
+                                px(2.),
+                                rgb(if conflict { color } else { theme.accent }),
+                                px(1.),
+                                rgb(0xffffff),
+                                BorderStyle::Solid,
+                            ));
+                            if conflict {
+                                label(w, cx, tag + Vec2::new(6., -11.), "!".into(), color)
+                            }
+                        }
+                    }
+                }
+                let tangent = ed.tangent_drag();
                 for h in handles {
-                    let active = match h.target {
-                        CurveTarget::Anchor(k) => ed.anchors().contains(&k),
-                        _ => self.target == Some(h.target),
-                    } || self.curve_hover == Some(h.target);
-                    marker(w, map(h.at), h.origin.is_some(), active, theme.accent);
+                    let editing = tangent.is_some_and(|(_, target, _)| target == h.target);
+                    let active = editing
+                        || match h.target {
+                            CurveTarget::Anchor(k) => ed.anchors().contains(&k),
+                            _ => self.target == Some(h.target),
+                        }
+                        || self.curve_hover == Some(h.target);
+                    let ink = if editing && matches!(tangent, Some((TangentMode::Independent, ..)))
+                    {
+                        0xda3856
+                    } else {
+                        theme.accent
+                    };
+                    marker(w, map(h.at), h.origin.is_some(), active, ink);
+                    if editing && let Some(origin) = h.origin {
+                        let vector = h.at - origin;
+                        let pos = map(h.at) + Vec2::new(14., -32.);
+                        w.paint_quad(
+                            fill(bounds(Rect::from_origin_size(pos, (139., 24.))), rgb(ink))
+                                .corner_radii(px(5.)),
+                        );
+                        label(
+                            w,
+                            cx,
+                            pos + Vec2::new(8., 2.),
+                            format!(
+                                "L {:.1}   ·   {:.1}°",
+                                vector.hypot(),
+                                vector.atan2().to_degrees()
+                            ),
+                            0xffffff,
+                        );
+                    }
                     if ed.dragging()
+                        && tangent.is_none()
                         && ed.marquee().is_none()
                         && self.target == Some(h.target)
                         && let CurveTarget::Anchor(_) = h.target
@@ -322,6 +447,56 @@ impl Studio {
                             0xffffff,
                         );
                     }
+                }
+                if !preview && let Some(g) = ed.round_grip() {
+                    let center = map(g.position(z));
+                    let hot = ed.rounding() || self.over_round();
+                    let mut line = BezPath::new();
+                    line.move_to(map(g.origin));
+                    line.line_to(center);
+                    path(w, &line, |p| p, Some(1.25), 0xf29a17);
+                    let d = if hot { 16. } else { 13. };
+                    w.paint_quad(quad(
+                        bounds(Rect::from_center_size(center, (d, d))),
+                        px(9.),
+                        rgb(0xffffff),
+                        px(3.),
+                        rgb(0xeb9312),
+                        BorderStyle::Solid,
+                    ));
+                    if hot {
+                        let p = center + Vec2::new(13., -12.);
+                        w.paint_quad(
+                            fill(bounds(Rect::from_origin_size(p, (78., 24.))), rgb(0x332c21))
+                                .corner_radii(px(5.)),
+                        );
+                        label(
+                            w,
+                            cx,
+                            p + Vec2::new(8., 3.),
+                            format!("R  {:.1}", g.radius),
+                            0xffce65,
+                        );
+                    }
+                }
+                if let Some((rect, j, locked)) = self.joint_badge() {
+                    let conflict = locked && j.continuity != Continuity::Smooth;
+                    let color = if conflict {
+                        0xd51b50
+                    } else if locked {
+                        0x007b65
+                    } else {
+                        0x303543
+                    };
+                    let text = if conflict {
+                        "!  G2 conflict".into()
+                    } else if locked {
+                        "G2   ·   ON".into()
+                    } else {
+                        format!("{}   ·   OFF", j.continuity.name())
+                    };
+                    w.paint_quad(fill(bounds(rect), rgb(color)).corner_radii(px(6.)));
+                    label(w, cx, rect.origin() + Vec2::new(10., 2.), text, 0xffffff);
                 }
                 return;
             }
