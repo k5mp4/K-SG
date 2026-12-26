@@ -434,6 +434,106 @@ impl Studio {
         }
         section
     }
+    fn continuity_controls(&self, cx: &mut Context<Self>) -> Div {
+        let t = self.theme();
+        let selected = self.editor.selected_junctions();
+        let locks = self
+            .editor
+            .curve_id()
+            .map(|id| &self.editor.item(id).g2_locks);
+        let locked = locks.is_some_and(|locks| {
+            selected.iter().any(|j| j.lockable)
+                && selected
+                    .iter()
+                    .filter(|j| j.lockable)
+                    .all(|j| locks.contains(&j.index))
+        });
+        let mut info = col().gap(px(6.)).child(
+            row()
+                .child(
+                    self.text_button(
+                        cx,
+                        if self.diagnostics {
+                            "Joints on  J"
+                        } else {
+                            "Joints off  J"
+                        },
+                        Action::Continuity,
+                    )
+                    .text_size(px(12.))
+                    .flex_1()
+                    .bg(rgb(if self.diagnostics {
+                        t.selected
+                    } else {
+                        t.field
+                    })),
+                )
+                .child(
+                    self.text_button(
+                        cx,
+                        if locked { "Unlock G2  L" } else { "Lock G2  L" },
+                        Action::LockG2,
+                    )
+                    .flex_1()
+                    .text_size(px(12.))
+                    .bg(rgb(if locked { t.selected } else { t.field })),
+                ),
+        );
+        if self.diagnostics {
+            let mut legend = row().justify_between().text_size(px(11.));
+            for (grade, caption) in [
+                (Continuity::Corner, "G0 corner"),
+                (Continuity::Tangent, "G1 tangent"),
+                (Continuity::Smooth, "G2 smooth"),
+            ] {
+                legend = legend.child(
+                    div()
+                        .text_color(rgb(crate::paint::grade_color(grade, self.dark)))
+                        .child(caption),
+                )
+            }
+            info = info.child(legend);
+            if let [j] = selected.as_slice() {
+                let value = if let (Some(a), Some((l, r))) = (j.angle, j.curvature) {
+                    format!(
+                        "{}   ·   {:.2}°   ·   κ {:+.4} / {:+.4}",
+                        j.continuity.name(),
+                        a,
+                        l,
+                        r
+                    )
+                } else {
+                    "Undefined   ·   Zero tangent".into()
+                };
+                info = info.child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(rgb(t.muted))
+                        .child(value),
+                );
+            }
+        }
+        if let Some(id) = self.editor.curve_id()
+            && let Some(locks) = locks
+            && !locks.is_empty()
+        {
+            let errors = junctions(&self.editor.eval(id).path)
+                .iter()
+                .filter(|j| locks.contains(&j.index) && j.continuity != Continuity::Smooth)
+                .count();
+            info = info.child(
+                div()
+                    .text_size(px(11.5))
+                    .text_color(rgb(if errors > 0 { 0xef435b } else { t.muted }))
+                    .child(format!(
+                        "{} locked    ·    {} conflicts",
+                        locks.len(),
+                        errors
+                    )),
+            );
+        }
+        info
+    }
     fn panel(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let t = self.theme();
         let mut panel = col().id("inspector").overflow_y_scroll().flex_1().min_h_0();
@@ -465,14 +565,44 @@ impl Studio {
                 .is_some_and(|id| !matches!(self.editor.item(id).kind, Kind::Path(_)));
             panel = panel.child(
                 self.section("Direct selection")
-                    .child(row().justify_between().child(format!("{} selected",self.editor.anchors().len()+usize::from(self.editor.join_target().is_some())))
-                        .child(self.text_button(cx,"Join   Ctrl J",Action::JoinPaths).bg(rgb(t.field))))
-                    .child(self.text_button(cx,if self.comb {"Curvature   ·   On     K"}else{"Curvature   ·   Off     K"},Action::Curvature)
-                        .bg(rgb(if self.comb {t.selected}else{t.field})))
-                    .child(div().text_size(px(11.5)).text_color(rgb(t.muted)).child("Shift-click to add points or drag a box. Shift-drag to lock an axis. Ctrl bypasses snapping."))
+                    .child(
+                        row()
+                            .justify_between()
+                            .child(format!(
+                                "{} selected",
+                                self.editor.anchors().len()
+                                    + usize::from(self.editor.join_target().is_some())
+                            ))
+                            .child(
+                                self.text_button(cx, "Join   Ctrl J", Action::JoinPaths)
+                                    .bg(rgb(t.field)),
+                            ),
+                    )
+                    .child(
+                        self.text_button(
+                            cx,
+                            if self.comb {
+                                "Curvature   ·   On     K"
+                            } else {
+                                "Curvature   ·   Off     K"
+                            },
+                            Action::Curvature,
+                        )
+                        .bg(rgb(if self.comb {
+                            t.selected
+                        } else {
+                            t.field
+                        })),
+                    )
+                    .child(self.continuity_controls(cx))
+                    .child(div().text_size(px(11.5)).text_color(rgb(t.muted)).child(
+                        "Alt-drag a point to pull handles or a handle to bend one side. Drag the gold ring to round a corner.",
+                    ))
                     .when_some(
                         self.target.and_then(|target| {
-                            if let CurveTarget::Anchor(index) = target && self.editor.anchors().len()==1 {
+                            if let CurveTarget::Anchor(index) = target
+                                && self.editor.anchors().len() == 1
+                            {
                                 self.editor
                                     .fillet_value(index)
                                     .map(|radius| (index, radius))
@@ -888,11 +1018,21 @@ impl Render for Studio {
             }
         }
         let entity = cx.entity().clone();
+        let preview = self.tool == Tool::Select
+            && w.modifiers().alt
+            && !self.editor.dragging()
+            && self.editor.curve_id().is_some();
         let cursor = if self.pan.is_some() {
             CursorStyle::ClosedHand
         } else if self.space || self.tool == Tool::Pan {
             CursorStyle::OpenHand
-        } else if self.tool == Tool::Direct && self.curve_hover.is_some() {
+        } else if (self.tool == Tool::Direct || preview)
+            && (self.curve_hover.is_some()
+                || self.over_round()
+                || self.joint_badge().is_some_and(|(r, _, _)| {
+                    r.contains(self.view.center() + self.camera.screen(self.cursor).to_vec2())
+                }))
+        {
             CursorStyle::PointingHand
         } else if self.tool != Tool::Select {
             CursorStyle::Crosshair
@@ -903,16 +1043,22 @@ impl Render for Studio {
         };
         // GPUI captures the mouse on Windows, but Div::on_mouse_move only
         // dispatches inside its hitbox. Listen once in the window capture phase.
-        let motion=cx.listener(Self::motion);
-        let up=cx.listener(Self::up);
+        let motion = cx.listener(Self::motion);
+        let up = cx.listener(Self::up);
         let surface = canvas(
             |_, _, _| (),
             move |b, _, w, cx| {
-                w.on_mouse_event(move |e:&MouseMoveEvent,phase,w,cx|{
-                    if phase.capture(){motion(e,w,cx)}
+                w.on_mouse_event(move |e: &MouseMoveEvent, phase, w, cx| {
+                    if phase.capture() {
+                        motion(e, w, cx)
+                    }
                 });
-                w.on_mouse_event(move |e:&MouseUpEvent,phase,w,cx|{
-                    if phase.capture() && matches!(e.button,MouseButton::Left|MouseButton::Middle){up(e,w,cx)}
+                w.on_mouse_event(move |e: &MouseUpEvent, phase, w, cx| {
+                    if phase.capture()
+                        && matches!(e.button, MouseButton::Left | MouseButton::Middle)
+                    {
+                        up(e, w, cx)
+                    }
                 });
                 entity.update(cx, |s, cx| s.draw(w, cx, b))
             },
@@ -961,6 +1107,24 @@ impl Render for Studio {
             "Shift for 5× speed   ·   Double-click to type   ·   Esc to cancel"
         } else if self.editor.join_target().is_some() {
             "Endpoints selected   ·   Ctrl J to join"
+        } else if let Some((mode, _, locked)) = self.editor.tangent_drag() {
+            match mode {
+                TangentMode::Linked if locked => "G2 locked   ·   Esc to cancel",
+                TangentMode::Linked => {
+                    "Linked handles   ·   Shift snaps to 45°   ·   Esc to cancel"
+                }
+                _ if locked => "Manual tangent releases G2 here   ·   Esc to restore",
+                TangentMode::Pull => {
+                    "Symmetric handles   ·   Shift snaps to 45°   ·   Esc to cancel"
+                }
+                TangentMode::Independent => {
+                    "One handle   ·   Shift snaps to 45°   ·   Esc to cancel"
+                }
+            }
+        } else if preview {
+            "Drag a point to pull handles   ·   Drag a handle to bend one side"
+        } else if self.tool == Tool::Direct && (self.editor.rounding() || self.over_round()) {
+            "Drag the gold ring away from the corner to increase radius   ·   Esc to cancel"
         } else if self.editor.marquee().is_some() {
             "Release to select anchors   ·   Esc to cancel"
         } else if self.editor.dragging() && self.tool == Tool::Direct {
@@ -970,7 +1134,7 @@ impl Render for Studio {
         } else if self.tool == Tool::Pen {
             "Click or drag   ·   Enter to finish   ·   Esc to cancel"
         } else if self.tool == Tool::Direct {
-            "Shift-click points   ·   Double-click an edge to split   ·   Alt detaches handles"
+            "Alt-drag a point to pull handles   ·   Alt-drag a handle to bend one side"
         } else if self.tool.shape().is_some() {
             "Drag to draw   ·   Shift for equal sides   ·   Esc to cancel"
         } else if let Some(h) = self.hot {
@@ -1044,6 +1208,12 @@ impl Render for Studio {
             .bg(rgb(t.panel))
             .text_color(rgb(t.ink))
             .track_focus(&self.focus)
+            .on_modifiers_changed(cx.listener(|s, _, _, cx| {
+                if s.tool == Tool::Select && !s.editor.dragging() {
+                    s.curve_hover = None;
+                    cx.notify()
+                }
+            }))
             .on_key_down(cx.listener(Self::key))
             .on_key_up(cx.listener(|s, e: &KeyUpEvent, _, cx| {
                 if e.keystroke.key == "space" {

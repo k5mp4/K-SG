@@ -39,4 +39,28 @@ fn main() {
         black_box(e.eval(3));
     }
     println!("96 lobes preview {:?}", now.elapsed() / 2000);
+
+    // Unequal handle lengths require a new tangent as the anchor moves.
+    let mut e = Editor::default();
+    let curve = BezPath::from_svg("M0 0 C15 30 40 0 50 0 C70 0 95 -30 110 0").unwrap();
+    let item = Item::new(
+        Kind::Path(kurbo::Affine::scale(0.005) * curve),
+        Rect::new(0., 0., 200., 200.),
+        INK,
+    );
+    e.insert(vec![item], Vec2::ZERO);
+    let id = e.primary().unwrap();
+    let p = junctions(&e.eval(id).path)[0].at;
+    e.select_all_anchors();
+    e.toggle_g2().unwrap();
+    e.clear_anchors();
+    e.press_curve(p, 1., false, false);
+    assert!(e.selection_locked());
+    let now = Instant::now();
+    for i in 0..2000 {
+        e.drag_to(p + Vec2::new(12., (i % 90) as f64 - 45.), false, 0.);
+        black_box(e.eval(id));
+    }
+    println!("G2 anchor preview {:?}", now.elapsed() / 2000);
+    assert_eq!(e.selected_junctions()[0].continuity, Continuity::Smooth);
 }

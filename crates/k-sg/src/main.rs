@@ -1,6 +1,8 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 mod files;
 mod icons;
+#[cfg(test)]
+mod interaction_tests;
 mod measure;
 mod paint;
 mod ui;
@@ -111,6 +113,8 @@ enum Action {
     JoinPaths,
     Smart,
     Curvature,
+    Continuity,
+    LockG2,
     Hex(Channel),
     Boolean(Channel, Option<Operation>),
 }
@@ -131,16 +135,22 @@ impl NumberInput {
 /// Coordinates remain relative to the window during native pointer capture,
 /// including negative x and values beyond the right edge.
 struct Scrub {
-    last_x:f64,
-    step:f64,
-    delta:f64,
+    last_x: f64,
+    step: f64,
+    delta: f64,
 }
 impl Scrub {
-    fn new(x:f64,step:f64)->Self{ Self{last_x:x,step,delta:0.} }
-    fn advance(&mut self,x:f64,fast:bool)->Point {
-        self.delta+=(x-self.last_x)*self.step*if fast{5.}else{1.};
-        self.last_x=x;
-        Point::new(self.delta,0.)
+    fn new(x: f64, step: f64) -> Self {
+        Self {
+            last_x: x,
+            step,
+            delta: 0.,
+        }
+    }
+    fn advance(&mut self, x: f64, fast: bool) -> Point {
+        self.delta += (x - self.last_x) * self.step * if fast { 5. } else { 1. };
+        self.last_x = x;
+        Point::new(self.delta, 0.)
     }
 }
 
@@ -166,6 +176,7 @@ struct Studio {
     number: Option<NumberInput>,
     hex: Option<(Channel, String)>,
     comb: bool,
+    diagnostics: bool,
     layers: workspace::Layers,
     palette: bool,
     pen: Pen,
@@ -213,6 +224,7 @@ impl Studio {
             number: None,
             hex: None,
             comb: false,
+            diagnostics: true,
             layers: Default::default(),
             palette: true,
             pen: Pen::default(),
@@ -311,6 +323,8 @@ impl Studio {
                 | Action::Snap
                 | Action::Smart
                 | Action::Curvature
+                | Action::Continuity
+                | Action::LockG2
                 | Action::Theme
         ) {
             self.target = None
@@ -319,6 +333,22 @@ impl Studio {
         match a {
             Action::Hex(channel) => self.hex = Some((channel, String::new())),
             Action::Smart => self.editor.smart = !self.editor.smart,
+            Action::Continuity => self.diagnostics = !self.diagnostics,
+            Action::LockG2 => {
+                if let Err(msg) = self.editor.toggle_g2() {
+                    self.note = msg.into()
+                } else if let Some(id) = self.editor.curve_id() {
+                    self.diagnostics = true;
+                    let locks = &self.editor.item(id).g2_locks;
+                    if junctions(&self.editor.eval(id).path)
+                        .iter()
+                        .any(|j| locks.contains(&j.index) && j.continuity != Continuity::Smooth)
+                    {
+                        self.note =
+                            "G2 conflict   ·   Move an adjacent point or release a lock".into()
+                    }
+                }
+            }
             Action::Curvature => {
                 self.comb = !self.comb;
                 if self.comb {
@@ -593,6 +623,8 @@ impl Studio {
         } else {
             match key {
                 "k" if self.tool != Tool::Pen => Action::Curvature,
+                "j" if self.tool == Tool::Direct => Action::Continuity,
+                "l" if self.tool == Tool::Direct => Action::LockG2,
                 "m" => Action::Smart,
                 "v" => Action::Tool(Tool::Select),
                 "a" => Action::Tool(Tool::Direct),
@@ -654,6 +686,12 @@ impl Studio {
             }
         } else if self.tool == Tool::Direct
             || (self.tool == Tool::Select
+                && e.modifiers.alt
+                && matches!(
+                    self.editor.curve_at(q, self.camera.zoom),
+                    Some(CurveTarget::Anchor(_) | CurveTarget::Control(..))
+                ))
+            || (self.tool == Tool::Select
                 && e.click_count >= 2
                 && self
                     .editor
@@ -661,7 +699,25 @@ impl Studio {
                     .is_some_and(|id| !self.editor.item(id).kind.frame()))
         {
             self.editor.edit_radial_corner(None);
-            let split = self.tool == Tool::Direct && e.click_count >= 2;
+            if self.tool == Tool::Direct {
+                if self
+                    .joint_badge()
+                    .is_some_and(|(rect, _, _)| rect.contains(p))
+                {
+                    self.act(Action::LockG2, w, cx);
+                    return;
+                }
+                if !e.modifiers.alt && self.editor.press_round(q, self.camera.zoom) {
+                    self.curve_hover = None;
+                    self.target = None;
+                    cx.notify();
+                    return;
+                }
+            }
+            let split = self.tool == Tool::Direct && !e.modifiers.alt && e.click_count >= 2;
+            self.hot = None;
+            self.hover = None;
+            self.curve_hover = None;
             self.tool = Tool::Direct;
             self.target = self.editor.press_points(
                 q,
@@ -694,7 +750,8 @@ impl Studio {
             self.pen
                 .drag(self.cursor, self.camera.zoom, e.modifiers.shift)
         } else if let Some(scrub) = &mut self.scrub {
-            self.editor.drag_to(scrub.advance(p.x,e.modifiers.shift),false,0.);
+            self.editor
+                .drag_to(scrub.advance(p.x, e.modifiers.shift), false, 0.);
         } else if self.editor.dragging() {
             self.editor.drag_with_modifiers(
                 self.cursor,
@@ -702,8 +759,23 @@ impl Studio {
                 self.camera.grid(),
                 e.modifiers.control,
             )
+        } else if self.tool == Tool::Select && e.modifiers.alt {
+            self.hover = None;
+            self.hot = None;
+            self.curve_hover = self
+                .editor
+                .curve_at(self.cursor, self.camera.zoom)
+                .filter(|target| !matches!(target, CurveTarget::Segment(..)));
         } else if self.tool == Tool::Direct {
-            self.curve_hover = self.editor.curve_at(self.cursor, self.camera.zoom);
+            self.curve_hover = if (!e.modifiers.alt && self.over_round())
+                || self
+                    .joint_badge()
+                    .is_some_and(|(rect, _, _)| rect.contains(p))
+            {
+                None
+            } else {
+                self.editor.curve_at(self.cursor, self.camera.zoom)
+            };
         } else if self.tool == Tool::Select {
             self.hot = self.editor.handle_at(self.cursor, self.camera.zoom);
             self.hover = if self.hot.is_none() {
@@ -715,9 +787,15 @@ impl Studio {
         cx.notify()
     }
     fn up(&mut self, e: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if e.button==MouseButton::Middle && self.pan.is_none(){return;}
-        if let Some(scrub)=&mut self.scrub {
-            self.editor.drag_to(scrub.advance(pt(e.position).x,e.modifiers.shift),false,0.);
+        if e.button == MouseButton::Middle && self.pan.is_none() {
+            return;
+        }
+        if let Some(scrub) = &mut self.scrub {
+            self.editor.drag_to(
+                scrub.advance(pt(e.position).x, e.modifiers.shift),
+                false,
+                0.,
+            );
         }
         self.pen.release();
         if self.pan.take().is_none() && self.editor.dragging() {
@@ -726,7 +804,16 @@ impl Studio {
             {
                 self.target = None;
             }
+            let round = self.editor.rounding();
             self.editor.finish();
+            if round {
+                self.target = self
+                    .editor
+                    .anchors()
+                    .first()
+                    .copied()
+                    .map(CurveTarget::Anchor)
+            }
             if matches!(self.target,Some(CurveTarget::Anchor(k)) if !self.editor.anchors().contains(&k))
             {
                 self.target = None
@@ -815,13 +902,13 @@ fn main() {
 mod tests {
     use super::*;
     #[test]
-    fn scrub_continues_outside_and_changes_speed_without_jumping(){
-        let mut scrub=Scrub::new(1210.,0.01);
-        assert_eq!(scrub.advance(1410.,false).x,2.);
-        assert_eq!(scrub.advance(1410.,true).x,2.);
-        assert_eq!(scrub.advance(1450.,true).x,4.);
-        assert_eq!(scrub.advance(-50.,false).x,-11.);
-        assert_eq!(scrub.advance(-50.,false).x,-11.);
+    fn scrub_continues_outside_and_changes_speed_without_jumping() {
+        let mut scrub = Scrub::new(1210., 0.01);
+        assert_eq!(scrub.advance(1410., false).x, 2.);
+        assert_eq!(scrub.advance(1410., true).x, 2.);
+        assert_eq!(scrub.advance(1450., true).x, 4.);
+        assert_eq!(scrub.advance(-50., false).x, -11.);
+        assert_eq!(scrub.advance(-50., false).x, -11.);
     }
     #[test]
     fn enter_displayed_units() {

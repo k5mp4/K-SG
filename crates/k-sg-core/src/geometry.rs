@@ -194,7 +194,17 @@ impl Kind {
                 }
                 path
             }
-            Self::Ellipse => Ellipse::from_rect(r).to_path(0.1),
+            Self::Ellipse => {
+                // Kurbo emits a full arc, without a closing command. Use the
+                // exact start point so the seam is one editable anchor.
+                let mut path = Ellipse::from_rect(r).to_path(0.1);
+                let first = path.elements()[0].end_point().unwrap();
+                if let Some(kurbo::PathEl::CurveTo(_, _, end)) = path.elements_mut().last_mut() {
+                    *end = first;
+                    path.close_path();
+                }
+                path
+            }
             Self::Radial(s) => s.path(r, overrides),
             Self::Path(p) => {
                 Affine::translate(r.origin().to_vec2())

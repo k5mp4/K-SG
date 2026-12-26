@@ -197,7 +197,11 @@ pub fn curve_handles(path: &BezPath) -> Vec<CurveHandle> {
                 control(a, previous, false);
                 control(b, v, true)
             }
-            QuadTo(a, _) => control(a, previous, false),
+            QuadTo(q, _) => {
+                // Show the exact cubic equivalents so each end has its own grip.
+                control(previous.lerp(q, 2. / 3.), previous, false);
+                control(v.lerp(q, 2. / 3.), v, true);
+            }
             _ => (),
         }
         let duplicate =
@@ -248,103 +252,160 @@ pub(crate) fn move_anchor(el: &mut [PathEl], i: usize, delta: Vec2) {
     }
 }
 
-pub(crate) fn deform(
-    src: &BezPath,
-    target: CurveTarget,
-    delta: Vec2,
-    independent: bool,
-) -> BezPath {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TangentMode {
+    Pull,
+    Linked,
+    Independent,
+}
+
+/// One anchor and its incident spans, fixed at pointer-down. Incoming is
+/// control 2 of the preceding span, outgoing is control 1 of the next.
+pub(crate) struct TangentDrag {
+    pub mode: TangentMode,
+    pub anchor: usize,
+    center: Point,
+    sides: [Option<usize>; 2], // outgoing, incoming
+    active: usize,
+    threshold: f64,
+}
+
+impl TangentDrag {
+    pub fn begin(src: &BezPath, target: CurveTarget, alt: bool, zoom: f64) -> Option<Self> {
+        let (index, mode, second) = match target {
+            CurveTarget::Anchor(i) if alt => (i, TangentMode::Pull, false),
+            CurveTarget::Control(i, second) => (
+                if second { i } else { i - 1 },
+                if alt {
+                    TangentMode::Independent
+                } else {
+                    TangentMode::Linked
+                },
+                second,
+            ),
+            _ => return None,
+        };
+        let el = src.elements();
+        let (first, last, joined) = contour(el, index);
+        if first == last {
+            return None;
+        }
+        let closed = matches!(el.get(last + 1), Some(ClosePath));
+        let anchor = if joined && index == last {
+            first
+        } else {
+            index
+        };
+        let incoming = if anchor > first {
+            Some(anchor)
+        } else if joined {
+            Some(last)
+        } else {
+            closed.then_some(last + 1)
+        };
+        let outgoing = (anchor < last || closed).then_some(anchor + 1);
+        Some(Self {
+            mode,
+            anchor,
+            center: el[anchor].end_point()?,
+            sides: [outgoing, incoming],
+            active: usize::from(second || outgoing.is_none()),
+            threshold: 2. / zoom,
+        })
+    }
+
+    pub fn handle(&self) -> CurveTarget {
+        CurveTarget::Control(self.sides[self.active].unwrap(), self.active == 1)
+    }
+
+    fn control<'a>(&self, el: &'a mut [PathEl], side: usize) -> Option<&'a mut Point> {
+        let CurveTo(a, b, _) = &mut el[self.sides[side]?] else {
+            return None;
+        };
+        Some(if side == 0 { a } else { b })
+    }
+
+    pub fn apply(&self, src: &BezPath, delta: Vec2, shift: bool) -> Option<BezPath> {
+        if delta == Vec2::ZERO || (self.mode == TangentMode::Pull && delta.hypot() < self.threshold)
+        {
+            return None;
+        }
+        let mut el = src.elements().to_vec();
+        // Insert the missing return span only if this gesture uses it. The
+        // ClosePath itself must remain, including on multi-contour shapes.
+        for (side, span) in self.sides.iter().enumerate() {
+            let Some(i) = *span else { continue };
+            if side != self.active && self.mode == TangentMode::Independent {
+                continue;
+            }
+            let start = el[i - 1].end_point()?;
+            match el[i] {
+                ClosePath => {
+                    let end = if side == 1 {
+                        self.center
+                    } else {
+                        let (first, _, _) = contour(src.elements(), self.anchor);
+                        el[first].end_point()?
+                    };
+                    el.insert(i, CurveTo(start, end, end));
+                }
+                LineTo(end) => el[i] = CurveTo(start, end, end),
+                QuadTo(q, end) => {
+                    el[i] = CurveTo(start.lerp(q, 2. / 3.), end.lerp(q, 2. / 3.), end)
+                }
+                CurveTo(..) => (),
+                MoveTo(_) => return None,
+            }
+        }
+        let mut v = delta;
+        if self.mode != TangentMode::Pull {
+            v += *self.control(&mut el, self.active)? - self.center;
+        }
+        if shift {
+            let step = std::f64::consts::FRAC_PI_4;
+            v = Vec2::from_angle((v.atan2() / step).round() * step) * v.hypot();
+        }
+        *self.control(&mut el, self.active)? = self.center + v;
+        let opposite = 1 - self.active;
+        if self.mode != TangentMode::Independent
+            && v.hypot() > 1e-8
+            && let Some(old) = self.control(&mut el, opposite)
+        {
+            let length = old.distance(self.center);
+            let opposing = if self.mode == TangentMode::Pull || length < 1e-8 {
+                v
+            } else {
+                v.normalize() * length
+            };
+            *old = self.center - opposing;
+        }
+        Some(BezPath::from_vec(el))
+    }
+}
+
+pub(crate) fn bend_segment(src: &BezPath, i: usize, t: f64, delta: Vec2) -> BezPath {
     let mut path = src.clone();
     let el = path.elements_mut();
-    match target {
-        CurveTarget::Anchor(i) => {
-            let (first, last, joined) = contour(el, i);
-            move_anchor(el, i, delta);
-            if joined && i == first && last != first {
-                move_anchor(el, last, delta)
-            }
-        }
-        CurveTarget::Control(i, second) => {
-            let (first, last, joined) = contour(el, i);
-            let anchor = if second { i } else { i - 1 };
-            let Some(center) = el[anchor].end_point() else {
-                return path;
-            };
-            let handle = match &mut el[i] {
-                QuadTo(a, _) => {
-                    *a += delta;
-                    return path;
-                }
-                CurveTo(a, b, _) => {
-                    if second {
-                        b
-                    } else {
-                        a
-                    }
-                }
-                _ => return path,
-            };
-            let old = *handle - center;
-            *handle += delta;
-            let new = *handle - center;
-            // Keep an already smooth junction tangent. Alt breaks the link.
-            if !independent && new.hypot() > 1e-8 {
-                let other = if second {
-                    let j = if i == last && joined {
-                        first + 1
-                    } else {
-                        i + 1
-                    };
-                    if let Some(CurveTo(a, _, _)) = el.get_mut(j) {
-                        Some(a)
-                    } else {
-                        None
-                    }
-                } else {
-                    let j = if anchor == first && joined {
-                        last
-                    } else {
-                        anchor
-                    };
-                    if let CurveTo(_, b, _) = &mut el[j] {
-                        Some(b)
-                    } else {
-                        None
-                    }
-                };
-                if let Some(v) = other {
-                    let opposite = *v - center;
-                    if old.dot(opposite) < 0.
-                        && old.cross(opposite).abs() <= 1e-5 * old.hypot() * opposite.hypot()
-                    {
-                        *v = center - new.normalize() * opposite.hypot()
-                    }
-                }
-            }
-        }
-        CurveTarget::Segment(i, t) => {
-            let Some(seg) = src.get_seg(i) else {
-                return path;
-            };
-            use kurbo::ParamCurve;
-            let (a, b) = (seg.start(), seg.end());
-            // Elevate lines/quadratics exactly, then move both cubic controls.
-            let (u, v) = match el[i] {
-                CurveTo(u, v, _) => (u, v),
-                QuadTo(q, _) => (a.lerp(q, 2. / 3.), b.lerp(q, 2. / 3.)),
-                _ => (a.lerp(b, 1. / 3.), a.lerp(b, 2. / 3.)),
-            };
-            let t = t.clamp(0.05, 0.95);
-            let shift = delta / (3. * t * (1. - t));
-            let replacement = CurveTo(u + shift, v + shift, b);
-            if el[i] == ClosePath {
-                let mut all = el.to_vec();
-                all.insert(i, replacement);
-                return BezPath::from_vec(all);
-            }
-            el[i] = replacement
-        }
+    let Some(seg) = src.get_seg(i) else {
+        return path;
+    };
+    use kurbo::ParamCurve;
+    let (a, b) = (seg.start(), seg.end());
+    // Elevate lines/quadratics exactly, then move both cubic controls.
+    let (u, v) = match el[i] {
+        CurveTo(u, v, _) => (u, v),
+        QuadTo(q, _) => (a.lerp(q, 2. / 3.), b.lerp(q, 2. / 3.)),
+        _ => (a.lerp(b, 1. / 3.), a.lerp(b, 2. / 3.)),
+    };
+    let t = t.clamp(0.05, 0.95);
+    let shift = delta / (3. * t * (1. - t));
+    let replacement = CurveTo(u + shift, v + shift, b);
+    if el[i] == ClosePath {
+        let mut all = el.to_vec();
+        all.insert(i, replacement);
+        return BezPath::from_vec(all);
     }
+    el[i] = replacement;
     path
 }
 
@@ -470,54 +531,85 @@ impl LineCorner {
     }
 }
 
-#[derive(Clone,Copy,Debug)]
-pub struct RoundGrip{
-    pub index:usize,
-    pub origin:Point,
-    pub axis:Vec2,
-    pub radius:f64,
-    pub limit:f64,
+#[derive(Clone, Copy, Debug)]
+pub struct RoundGrip {
+    pub index: usize,
+    pub origin: Point,
+    pub axis: Vec2,
+    pub radius: f64,
+    pub limit: f64,
 }
 impl RoundGrip {
-    pub fn position(self,zoom:f64)->Point{
-        self.origin+self.axis*(19./zoom+self.radius)
+    pub fn position(self, zoom: f64) -> Point {
+        self.origin + self.axis * (19. / zoom + self.radius)
     }
-    pub(crate) fn find(path:&BezPath,index:usize)->Option<Self>{
-        let (corner,_,radius)=LineCorner::source(path,index)?;
-        Some(Self{index,origin:corner.point,axis:(corner.outgoing-corner.incoming).normalize(),
-            radius,limit:corner.max_radius})
+    pub(crate) fn find(path: &BezPath, index: usize) -> Option<Self> {
+        let (corner, _, radius) = LineCorner::source(path, index)?;
+        Some(Self {
+            index,
+            origin: corner.point,
+            axis: (corner.outgoing - corner.incoming).normalize(),
+            radius,
+            limit: corner.max_radius,
+        })
     }
 }
 impl LineCorner {
     /// Recover a previous circular fillet only if its tangents intersect at
     /// equal distances and regenerating the arc reproduces both controls.
-    pub(crate) fn source(path:&BezPath,index:usize)->Option<(Self,std::borrow::Cow<'_,BezPath>,f64)>{
+    pub(crate) fn source(
+        path: &BezPath,
+        index: usize,
+    ) -> Option<(Self, std::borrow::Cow<'_, BezPath>, f64)> {
         use std::borrow::Cow;
-        if let Some(corner)=Self::at(path,index){return Some((corner,Cow::Borrowed(path),0.))}
-        let el=path.elements();
-        let a=el.get(index)?.end_point()?;
-        let CurveTo(c,d,b)=*el.get(index+1)? else {return None};
-        let u=c-a;
-        let v=b-d;
-        if u.hypot()<1e-8 || v.hypot()<1e-8 {return None}
-        let (u,v)=(u.normalize(),v.normalize());
-        let det=u.cross(v);
-        if det.abs()<1e-6 {return None}
-        let dist=(b-a).cross(v)/det;
-        let other=u.cross(b-a)/det;
-        let tolerance=(dist*1e-6).max(1e-7);
-        if dist<=0. || (dist-other).abs()>tolerance {return None}
-        let tip=a+u*dist;
-        let mut raw=el.to_vec();
-        raw[index]=match raw[index]{MoveTo(_)=>MoveTo(tip),LineTo(_)=>LineTo(tip),_=>return None};
-        raw.remove(index+1);
-        let sharp=BezPath::from_vec(raw);
-        let corner=Self::at(&sharp,index)?;
-        let radius=dist/(corner.turn*0.5).tan();
-        if !radius.is_finite() || radius>corner.max_radius+tolerance {return None}
-        let verify=corner.apply(&sharp,radius);
-        let CurveTo(x,y,end)=verify.elements()[index+1] else{return None};
-        if c.distance(x)>tolerance || d.distance(y)>tolerance || b.distance(end)>tolerance {return None}
-        Some((corner,Cow::Owned(sharp),radius))
+        if let Some(corner) = Self::at(path, index) {
+            return Some((corner, Cow::Borrowed(path), 0.));
+        }
+        let el = path.elements();
+        let a = el.get(index)?.end_point()?;
+        let CurveTo(c, d, b) = *el.get(index + 1)? else {
+            return None;
+        };
+        let u = c - a;
+        let v = b - d;
+        if u.hypot() < 1e-8 || v.hypot() < 1e-8 {
+            return None;
+        }
+        let (u, v) = (u.normalize(), v.normalize());
+        let det = u.cross(v);
+        if det.abs() < 1e-6 {
+            return None;
+        }
+        let dist = (b - a).cross(v) / det;
+        let other = u.cross(b - a) / det;
+        let tolerance = (dist * 1e-6).max(1e-7);
+        if dist <= 0. || (dist - other).abs() > tolerance {
+            return None;
+        }
+        let tip = a + u * dist;
+        let mut raw = el.to_vec();
+        raw[index] = match raw[index] {
+            MoveTo(_) => MoveTo(tip),
+            LineTo(_) => LineTo(tip),
+            _ => return None,
+        };
+        raw.remove(index + 1);
+        let sharp = BezPath::from_vec(raw);
+        let mut corner = Self::at(&sharp, index)?;
+        let radius = dist / (corner.turn * 0.5).tan();
+        if !radius.is_finite() {
+            return None;
+        }
+        // Rounding a neighbor can shorten the shared edge after this arc was
+        // made. Allow the existing radius to shrink without a jump on re-grab.
+        corner.max_radius = corner.max_radius.max(radius);
+        let verify = corner.apply(&sharp, radius);
+        let CurveTo(x, y, end) = verify.elements()[index + 1] else {
+            return None;
+        };
+        if c.distance(x) > tolerance || d.distance(y) > tolerance || b.distance(end) > tolerance {
+            return None;
+        }
+        Some((corner, Cow::Owned(sharp), radius))
     }
 }
