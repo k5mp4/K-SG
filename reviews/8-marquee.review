@@ -1,8 +1,8 @@
-title Select with a rectangle
+title 範囲選択
 open overlap.svg
-try Drag from an empty place across shapes.
-try Hold Shift while dragging to add to the selection.
-try Press Esc while dragging to keep the old selection.
+try 何もない場所から、図形をまたぐようにドラッグします。
+try Shift を押しながらドラッグして、選択に追加します。
+try ドラッグ中に Esc を押すと、元の選択に戻ります。
 demo
 down 30 40
 drag 200 160

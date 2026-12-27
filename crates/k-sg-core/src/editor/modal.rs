@@ -191,6 +191,8 @@ impl Editor {
                 self.store_curve(id, &result, locks);
             }
         }
+        let grips = self.grips.clone();
+        self.link(id, &before.doc, Some(Lead::Controls(&grips)));
         if self.in_combination(id) {
             self.index.refresh_effects(&self.state.doc)
         }
@@ -218,17 +220,19 @@ impl Editor {
         z: f64,
     ) -> Result<(), &'static str> {
         self.cancel();
-        let id = self.curve_id().ok_or("Select one path first")?;
+        let id = self.curve_id().ok_or("先にパスを1つ選択してください")?;
         let path = self.eval(id).path.clone();
         let mut targets = self.grips.clone();
         targets.retain(|&t| curve::handle_origin(&path, t).is_some());
         if targets.is_empty() && self.points.is_empty() {
-            return Err("Select a handle or a point first");
+            return Err("先にハンドルか点を選択してください");
         }
         if targets.is_empty() && kind == Transform::Stretch {
             targets = curve::handles_of(&path, &self.points);
             if targets.is_empty() {
-                return Err("These points have no handles   ·   Alt-drag a point to pull them");
+                return Err(
+                    "選択した点にハンドルがありません   ·   点を Alt＋ドラッグすると引き出せます",
+                );
             }
         }
         if targets.is_empty()
@@ -236,7 +240,7 @@ impl Editor {
             && self.points.len() == 1
             && curve::handles_of(&path, &self.points).is_empty()
         {
-            return Err("This point has no handles   ·   Select more points to rotate them");
+            return Err("この点にハンドルがありません   ·   回すには点を2つ以上選択してください");
         }
         let mut origins: Vec<_> = targets
             .iter()
@@ -319,6 +323,13 @@ impl Editor {
             *self.edit(id) = (*original).clone();
             self.index.update(&self.state.doc, id);
         }
+        let points = self.points.clone();
+        let lead = if m.targets.is_empty() {
+            Lead::Anchors(&points)
+        } else {
+            Lead::Controls(&m.targets)
+        };
+        self.link(id, &d.before.doc, Some(lead));
         if self.in_combination(id) {
             self.index.refresh_effects(&self.state.doc)
         }

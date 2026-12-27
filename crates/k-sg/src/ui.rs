@@ -21,6 +21,14 @@ fn col() -> Div {
 fn cell() -> Div {
     row().justify_center().h(px(30.)).px(px(9.)).rounded(px(5.))
 }
+fn relation(s: Symmetry) -> &'static str {
+    match s {
+        _ if s.vertical() => "左右対称",
+        _ if s.horizontal() => "上下対称",
+        Symmetry::Line { .. } => "斜めの軸で線対称",
+        Symmetry::Point(_) => "点対称",
+    }
+}
 impl Studio {
     pub fn theme(&self) -> Theme {
         if self.dark {
@@ -347,7 +355,7 @@ impl Studio {
             div()
                 .text_color(rgb(t.muted))
                 .text_size(px(11.))
-                .child("Uses the back layer’s color. Edit sources in Layers."),
+                .child("背面の図形の色を使います。元の図形は Layers から編集できます。"),
         )
     }
     fn paint_panel(&self, cx: &mut Context<Self>, item: &Item, ch: Channel) -> Div {
@@ -423,7 +431,7 @@ impl Studio {
                     div()
                         .text_size(px(11.))
                         .text_color(rgb(t.muted))
-                        .child("Open paths always use the center."),
+                        .child("開いたパスは常に中央になります。"),
                 );
             }
             let mut caps = row()
@@ -502,11 +510,56 @@ impl Studio {
             )
             .child(div().text_size(px(11.5)).text_color(rgb(t.muted)).child(
                 match pair {
-                    None => "Click a handle, Shift-click more, or drag a box around them. S stretches, G moves, and R rotates them.",
-                    Some((_, others)) if others.is_empty() => "S stretches, G moves, and R rotates this handle. Double-click Angle or Length to type a value. Point at another handle and press I or T to match its angle.",
-                    Some(_) => "S stretches, G moves, and R rotates these handles. Angle and Length show the amber one, and a typed value applies to all. I or T turns the pink ones to match the amber one.",
+                    None => "ハンドルをクリックで選択。Shift＋クリックか範囲選択で追加できます。S で伸縮、G で移動、R で回転します。",
+                    Some((_, others)) if others.is_empty() => "S で伸縮、G で移動、R で回転します。Angle と Length はダブルクリックで数値を入力できます。別のハンドルにポインターを重ねて I か T を押すと、角度をそろえます。",
+                    Some(_) => "S で伸縮、G で移動、R で回転します。Angle と Length は琥珀色のハンドルの値で、入力した値は全体に適用されます。I か T で、ピンクのハンドルを琥珀色に合わせます。",
                 },
             ))
+    }
+    fn symmetry_controls(&self, cx: &mut Context<Self>) -> Div {
+        let t = self.theme();
+        let on = self.editor.mirror;
+        let found = self.editor.mirroring();
+        let text = match &found {
+            _ if !on => "点やハンドルを、図形ごとに単独で編集します。".to_string(),
+            None => "対称な相手がないため、単独で編集します。".to_string(),
+            Some(m) => match (&m.partners[..], m.own) {
+                (_, Some(s)) => format!("{}なこの図形の、反対側が連動します。", relation(s)),
+                ([(id, s)], _) => {
+                    let name = &self.editor.item(*id).name;
+                    format!("{}な「{name}」が連動します。", relation(*s))
+                }
+                (all, _) => format!("対称な{}個の図形が連動します。", all.len()),
+            },
+        };
+        let toggle = if on {
+            "Symmetry on  B"
+        } else {
+            "Symmetry off  B"
+        };
+        col()
+            .gap(px(6.))
+            .child(
+                row()
+                    .child(
+                        self.text_button(cx, toggle, Action::Symmetry)
+                            .text_size(px(12.))
+                            .flex_1()
+                            .bg(rgb(if on { t.selected } else { t.field })),
+                    )
+                    .children(found.filter(|m| m.count > 1).map(|m| {
+                        self.button(cx, "next-symmetry", Action::NextSymmetry)
+                            .text_size(px(12.))
+                            .bg(rgb(t.field))
+                            .child(format!("Next  {} / {}", m.index + 1, m.count))
+                    })),
+            )
+            .child(
+                div()
+                    .text_size(px(11.5))
+                    .text_color(rgb(t.muted))
+                    .child(text),
+            )
     }
     fn continuity_controls(&self, cx: &mut Context<Self>) -> Div {
         let t = self.theme();
@@ -577,7 +630,7 @@ impl Studio {
                         r
                     )
                 } else {
-                    "Undefined   ·   Zero tangent".into()
+                    "判定できません   ·   接線の長さが 0".into()
                 };
                 info = info.child(
                     div()
@@ -600,7 +653,7 @@ impl Studio {
                     .text_size(px(11.5))
                     .text_color(rgb(if errors > 0 { 0xef435b } else { t.muted }))
                     .child(format!(
-                        "{} locked    ·    {} conflicts",
+                        "G2 固定 {}か所    ·    競合 {}か所",
                         locks.len(),
                         errors
                     )),
@@ -614,10 +667,10 @@ impl Studio {
         if self.tool == Tool::Pen {
             return panel.child(
                 self.section("Pen")
-                    .child(format!("{} anchors", self.pen.nodes().len()))
-                    .child("Click for a corner. Drag for a curve.")
-                    .child("Click the first anchor to close.")
-                    .child("Backspace removes the last point.")
+                    .child(format!("アンカー {}個", self.pen.nodes().len()))
+                    .child("クリックで角、ドラッグで曲線を作ります。")
+                    .child("最初の点をクリックすると閉じます。")
+                    .child("Backspace で最後の点を消します。")
                     .when(self.pen.nodes().len() >= 2, |b| {
                         b.child(
                             self.text_button(cx, "Finish open  ·  Enter", Action::EndPen(false))
@@ -637,16 +690,16 @@ impl Studio {
             panel = panel.child(
                 self.section("Shape builder")
                     .child(if areas == 0 {
-                        "Select overlapping or self-crossing shapes".to_string()
+                        "重なった図形か、自己交差した図形を選択してください".to_string()
                     } else {
-                        format!("{areas} area{}", if areas == 1 { "" } else { "s" })
+                        format!("領域 {areas}個")
                     })
                     .child(
                         self.text_button(cx, "Divide all   ·   Enter", Action::Divide)
                             .bg(rgb(t.field)),
                     )
                     .child(div().text_size(px(11.5)).text_color(rgb(t.muted)).child(
-                        "Click an area to split it off. Drag across areas to merge them. Hold Alt to erase. Shift-click adds a shape to the selection.",
+                        "領域をクリックすると切り離し、ドラッグでなぞると合体します。Alt を押すと消去です。Shift＋クリックで図形を選択に追加します。",
                     )),
             );
         }
@@ -657,22 +710,22 @@ impl Studio {
             let name = match turning[..] {
                 [] => None,
                 [id] => Some(self.editor.item(id).name.clone()),
-                _ => Some(format!("Group of {}", turning.len())),
+                _ => Some(format!("{}個のグループ", turning.len())),
             };
             panel = panel.child(
                 self.section("Pivot rotate")
-                    .children(name.map(|name| format!("Turning: {name}")))
+                    .children(name.map(|name| format!("回す図形: {name}")))
                     .child(match n {
-                        0 if several => "The turning shape touches no other selected shape".to_string(),
-                        0 => "Select two shapes that touch".into(),
-                        1 => "1 crossing".into(),
-                        _ => format!("{n} crossings"),
+                        0 if several => "回す図形が、選択中のほかの図形に接していません".to_string(),
+                        0 => "接している図形を2つ選択してください".into(),
+                        1 => "交点 1か所".into(),
+                        _ => format!("交点 {n}か所"),
                     })
                     .child(div().text_size(px(11.5)).text_color(rgb(t.muted)).child(
                         if several {
-                            "The shape selected last turns around the ringed point. Drag anywhere. Click another point to move the center, or another selected shape to turn that one."
+                            "最後に選んだ図形が、輪の付いた点を中心に回ります。どこからでもドラッグできます。別の点をクリックすると中心が、選択中の別の図形をクリックすると回す図形が替わります。"
                         } else {
-                            "Shift-click another shape to turn it around a shared point. On a shape that crosses itself, drag one side."
+                            "Shift＋クリックで別の図形を加えると、共有する点を中心に回せます。自己交差した図形では、片側をドラッグします。"
                         },
                     )),
             );
@@ -688,7 +741,7 @@ impl Studio {
                         row()
                             .justify_between()
                             .child(format!(
-                                "{} selected",
+                                "{}個を選択中",
                                 self.editor.anchors().len()
                                     + self.editor.selected_handles().len()
                                     + usize::from(self.editor.join_target().is_some())
@@ -718,10 +771,11 @@ impl Studio {
                         self.text_button(cx, "Add tip points     E", Action::Tips(None))
                             .bg(rgb(t.field)),
                     )
+                    .child(self.symmetry_controls(cx))
                     .child(self.continuity_controls(cx))
                     .child(self.handle_controls(cx))
                     .child(div().text_size(px(11.5)).text_color(rgb(t.muted)).child(
-                        "Alt-drag a point to pull handles, or Alt-click it to remove them. Alt-drag a handle to bend one side. Drag the gold ring to round a corner.",
+                        "点を Alt＋ドラッグするとハンドルを引き出し、Alt＋クリックで消します。ハンドルを Alt＋ドラッグすると片側だけ曲がります。金色のリングをドラッグすると角が丸くなります。",
                     ))
                     .when_some(
                         self.target.and_then(|target| {
@@ -747,13 +801,13 @@ impl Studio {
                                 div()
                                     .text_size(px(11.))
                                     .text_color(rgb(t.muted))
-                                    .child("Applies as a Bézier curve."),
+                                    .child("ベジェ曲線として適用します。"),
                             )
                         },
                     )
                     .when(parametric, |b| {
                         b.child(div().text_color(rgb(t.accent)).child(
-                            "Editing points converts this shape to a path. Undo restores it.",
+                            "点を編集すると通常のパスに変わります。Undo で戻せます。",
                         ))
                     }),
             );
@@ -807,7 +861,7 @@ impl Studio {
         } else if count == 1 {
             item.name.clone()
         } else {
-            format!("{count} selected")
+            format!("{count}個を選択中")
         };
         panel = panel.child(
             row()
@@ -858,7 +912,7 @@ impl Studio {
                         div()
                             .text_size(px(11.))
                             .text_color(rgb(t.muted))
-                            .child("Drag left for fewer points. Corners and G2 locks stay."),
+                            .child("左にドラッグすると点が減ります。角と G2 の固定は残ります。"),
                     ),
             );
         }
@@ -974,7 +1028,7 @@ impl Studio {
                                 div()
                                     .text_size(px(11.))
                                     .text_color(rgb(t.muted))
-                                    .child("Drag a point left or right to round it."),
+                                    .child("点を左右にドラッグすると丸みが変わります。"),
                             );
                     } else {
                         radial = radial.child(
@@ -1153,6 +1207,9 @@ impl Render for Studio {
             });
         }
         self.sync_crossings();
+        if self.tool == Tool::Direct {
+            self.editor.refresh_symmetry()
+        }
         if let Some(probe) = self.probe.as_mut() {
             if let Some(result) = probe.step(&mut self.camera, &mut self.editor) {
                 if std::env::args().any(|v| v == "--measure-report") {
@@ -1288,99 +1345,99 @@ impl Render for Studio {
         let hint = if !self.note.is_empty() {
             self.note.as_str()
         } else if self.hex.is_some() {
-            "Type six hex digits   ·   Enter to apply   ·   Esc to cancel"
+            "16進数を6桁入力   ·   Enter で確定   ·   Esc で取り消し"
         } else if self.number.is_some() {
-            "Type a value   ·   Enter to apply   ·   Esc to cancel"
+            "数値を入力   ·   Enter で確定   ·   Esc で取り消し"
         } else if self.rename.is_some() {
-            "Type name   ·   Enter to finish"
+            "名前を入力   ·   Enter で確定"
         } else if self.scrub.is_some() {
-            "Shift for 5× speed   ·   Double-click to type   ·   Esc to cancel"
+            "Shift で5倍速   ·   ダブルクリックで数値入力   ·   Esc で取り消し"
         } else if self.editor.join_target().is_some() {
-            "Endpoints selected   ·   Ctrl J to join"
+            "端点を選択中   ·   Ctrl J で結合"
         } else if let Some((mode, _, locked)) = self.editor.tangent_drag() {
             match mode {
-                TangentMode::Linked if locked => "G2 locked   ·   Esc to cancel",
+                TangentMode::Linked if locked => "G2 を保って編集中   ·   Esc で取り消し",
                 TangentMode::Linked => {
-                    "Linked handles   ·   Shift snaps to 45°   ·   Esc to cancel"
+                    "両側のハンドルが連動   ·   Shift で45°単位   ·   Esc で取り消し"
                 }
-                _ if locked => "Manual tangent releases G2 here   ·   Esc to restore",
+                _ if locked => "この点の G2 固定を外して編集中   ·   Esc で元に戻す",
                 TangentMode::Pull => {
-                    "Symmetric handles   ·   Shift snaps to 45°   ·   Esc to cancel"
+                    "左右同じ長さのハンドルを引き出し中   ·   Shift で45°単位   ·   Esc で取り消し"
                 }
                 TangentMode::Independent => {
-                    "One handle   ·   Shift snaps to 45°   ·   Esc to cancel"
+                    "片側だけを編集中   ·   Shift で45°単位   ·   Esc で取り消し"
                 }
             }
         } else if preview {
-            "Drag the shape to duplicate   ·   Drag a point or handle to bend"
+            "図形をドラッグで複製   ·   点やハンドルをドラッグで変形"
         } else if self.tool == Tool::Direct && (self.editor.rounding() || self.over_round()) {
-            "Drag the gold ring away from the corner to increase radius   ·   Esc to cancel"
+            "金色のリングを角から離すと半径が大きくなります   ·   Esc で取り消し"
         } else if let Some(t) = self.editor.transforming() {
             match t.kind {
                 Transform::Grab => {
-                    "X or Y keeps one axis   ·   Click or Enter to apply   ·   Esc or right-click to cancel"
+                    "X か Y で軸を固定   ·   クリックか Enter で確定   ·   Esc か右クリックで取り消し"
                 }
                 Transform::Rotate => {
-                    "Shift for 15° steps   ·   Click or Enter to apply   ·   Esc or right-click to cancel"
+                    "Shift で15°単位   ·   クリックか Enter で確定   ·   Esc か右クリックで取り消し"
                 }
                 Transform::Stretch => {
-                    "Move away from the point to lengthen   ·   Click or Enter to apply   ·   Esc or right-click to cancel"
+                    "点から離すと長くなります   ·   クリックか Enter で確定   ·   Esc か右クリックで取り消し"
                 }
             }
         } else if self.editor.marquee().is_some() {
             if self.tool == Tool::Direct {
-                "Release to select points or handles   ·   Esc to cancel"
+                "離すと点やハンドルを選択   ·   Esc で取り消し"
             } else {
-                "Release to select   ·   Esc to cancel"
+                "離すと選択   ·   Esc で取り消し"
             }
         } else if self.editor.copying() {
-            "Release to place the copy   ·   Shift locks an axis   ·   Esc to cancel"
+            "離すと複製を配置   ·   Shift で水平・垂直に固定   ·   Esc で取り消し"
         } else if self.editor.dragging() && self.tool == Tool::Direct {
-            "Shift locks an axis   ·   Ctrl bypasses snapping   ·   Esc to cancel"
+            "Shift で水平・垂直に固定   ·   Ctrl で吸着を解除   ·   Esc で取り消し"
         } else if let Some((_, erase)) = self.editor.building() {
             if erase {
-                "Drag across areas to erase them   ·   Esc to cancel"
+                "ドラッグでなぞった領域を消去   ·   Esc で取り消し"
             } else {
-                "Drag across areas to merge them   ·   Esc to cancel"
+                "ドラッグでなぞった領域を合体   ·   Esc で取り消し"
             }
         } else if self.editor.pivoting().is_some() {
-            "Shift for 15° steps   ·   Esc to cancel"
+            "Shift で15°単位   ·   Esc で取り消し"
         } else if self.editor.creating() {
-            "Alt draws from the center   ·   Shift for equal sides   ·   Esc to cancel"
+            "Alt で中心から作成   ·   Shift で縦横同寸   ·   Esc で取り消し"
         } else if self.editor.dragging() {
-            "Release to apply   ·   Esc to cancel"
+            "離すと確定   ·   Esc で取り消し"
         } else if self.tool == Tool::Build {
-            "Click to split   ·   Drag to merge   ·   Alt to erase   ·   Enter divides all"
+            "クリックで切り離し   ·   ドラッグで合体   ·   Alt で消去   ·   Enter ですべて分割"
         } else if self.tool == Tool::Pivot {
             if self.center.is_none() {
-                "Select shapes that touch   ·   Shift + click to add"
+                "接している図形を選択   ·   Shift＋クリックで追加"
             } else if self.editor.turning().is_empty() {
-                "Drag one side to turn it   ·   Shift for 15° steps"
+                "片側をドラッグして回転   ·   Shift で15°単位"
             } else {
-                "Drag to turn   ·   Click a point to move the center   ·   Shift for 15° steps"
+                "ドラッグで回転   ·   点をクリックで中心を変更   ·   Shift で15°単位"
             }
         } else if self.tool == Tool::Pen {
-            "Click or drag   ·   Enter to finish   ·   Esc to cancel"
+            "クリックかドラッグで点を追加   ·   Enter で確定   ·   Esc で取り消し"
         } else if self.tool == Tool::Direct && !self.editor.selected_handles().is_empty() {
             if self.editor.selected_handles().len() > 1 {
-                "S to stretch   ·   G to move   ·   R to rotate   ·   I for parallel   ·   T for 90°"
+                "S で伸縮   ·   G で移動   ·   R で回転   ·   I で平行   ·   T で直角"
             } else {
-                "S to stretch   ·   G to move   ·   R to rotate   ·   Shift + click to add handles"
+                "S で伸縮   ·   G で移動   ·   R で回転   ·   Shift＋クリックでハンドルを追加"
             }
         } else if self.tool == Tool::Direct {
-            "A selects all   ·   Alt-drag a point pulls handles, Alt-click removes them   ·   E adds a tip point"
+            "A で全選択   ·   点を Alt＋ドラッグでハンドルを引き出し、Alt＋クリックで消去   ·   E で先端に点を追加"
         } else if self.tool.shape().is_some() {
-            "Drag to draw   ·   Alt from the center   ·   Shift for equal sides   ·   Esc to cancel"
+            "ドラッグで作成   ·   Alt で中心から   ·   Shift で縦横同寸   ·   Esc で取り消し"
         } else if self.turn_cursor(w).is_some() {
-            "Drag to rotate   ·   Shift for 15° steps"
+            "ドラッグで回転   ·   Shift で15°単位"
         } else if let Some(h) = self.hot {
             match h {
-                Handle::Inner => "Drag to change inner radius",
-                Handle::Rotate => "Drag to rotate   ·   Shift for 15° steps",
-                Handle::Radius(_) => "Drag to round this corner   ·   Shift for all four",
-                Handle::Round(_) => "Drag left or right to change this corner",
-                Handle::Power => "Drag to change exponent",
-                Handle::Corner(_) => "Drag to resize   ·   Shift to lock ratio",
+                Handle::Inner => "ドラッグで内径を変更",
+                Handle::Rotate => "ドラッグで回転   ·   Shift で15°単位",
+                Handle::Radius(_) => "ドラッグでこの角を丸める   ·   Shift で四隅すべて",
+                Handle::Round(_) => "左右にドラッグしてこの角を変更",
+                Handle::Power => "ドラッグで指数を変更",
+                Handle::Corner(_) => "ドラッグで拡縮   ·   Shift で比率を固定",
             }
         } else if self
             .editor
@@ -1388,12 +1445,12 @@ impl Render for Studio {
             .is_some_and(|id| matches!(self.editor.item(id).kind, Kind::Radial(_)))
         {
             if self.editor.radial_corner().is_some() {
-                "Drag a corner horizontally   ·   Esc to finish"
+                "角を左右にドラッグ   ·   Esc で終了"
             } else {
-                "Drag the gold point to reshape   ·   Double-click a value to type"
+                "金色の点をドラッグして変形   ·   数値はダブルクリックで入力"
             }
         } else {
-            "Drag to select   ·   Alt + drag to duplicate   ·   Arrows to move   ·   Space + drag to pan"
+            "ドラッグで範囲選択   ·   Alt＋ドラッグで複製   ·   矢印キーで移動   ·   Space＋ドラッグで画面移動"
         };
         let footer = row()
             .h(px(BOTTOM as f32))

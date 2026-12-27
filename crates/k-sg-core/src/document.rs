@@ -118,7 +118,7 @@ impl Document {
     pub fn validate(&self) -> Result<(), String> {
         if self.version != 1 || self.next == 0 || self.next > 1 << 60 || self.items.len() > 100_000
         {
-            return Err("Unsupported K-SG version or size".into());
+            return Err("対応していない K-SG のバージョンか、図形が多すぎます".into());
         }
         let mut ids = HashMap::new();
         for i in self.items() {
@@ -127,7 +127,7 @@ impl Document {
                 || i.id >= self.next
                 || ids.insert(i.id, i.kind.frame()).is_some()
             {
-                return Err(format!("Invalid object #{}", i.id));
+                return Err(format!("図形 #{} のデータが正しくありません", i.id));
             }
         }
         for i in self.items() {
@@ -137,7 +137,7 @@ impl Document {
                     i.kind.frame() || g == 0 || g >= self.next || ids.contains_key(&g)
                 })
             {
-                return Err("Invalid frame or group".into());
+                return Err("フレームかグループのデータが正しくありません".into());
             }
         }
         self.validate_combinations()

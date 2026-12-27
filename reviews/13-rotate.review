@@ -1,10 +1,10 @@
-title Rotate handles and points
+title ハンドルと点の回転
 open arch.svg
-try Click a round handle, press R and circle the pointer around its point.
-try Hold Shift while turning for 15 degree steps.
-try Shift-click handles of other points. Each one turns around its own point.
-try Press Ctrl A, then R, to turn all points and handles together.
-try Click or press Enter to apply. Press Esc or right-click to cancel.
+try 丸いハンドルをクリックし、R を押して、点の周りでポインターを回します。
+try Shift を押すと15°単位で回ります。
+try 別の点のハンドルを Shift＋クリックします。それぞれの点を中心に回ります。
+try Ctrl A のあとに R を押すと、すべての点とハンドルがまとめて回ります。
+try クリックか Enter で確定し、Esc か右クリックで取り消します。
 click 300 120
 key a
 demo

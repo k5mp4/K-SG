@@ -14,7 +14,7 @@ impl Editor {
             .filter(|i| i.kind.frame() && !i.hidden)
             .collect();
         if frames.is_empty() {
-            return Err("Create a frame first".into());
+            return Err("先にフレームを作成してください".into());
         }
         let dir = tempfile::Builder::new()
             .prefix("K-SG-")
@@ -46,7 +46,7 @@ impl Editor {
                 .doc()
                 .items()
                 .find(|i| i.id == id && i.kind.frame() && !i.hidden)
-                .ok_or("Select a frame")?;
+                .ok_or("フレームを選択してください")?;
             let mut ids = vec![id];
             ids.extend(
                 self.doc()
@@ -76,7 +76,7 @@ impl Editor {
                 extent = Some(extent.map_or(rect, |e| e.union(rect)));
                 ids.push(i.id);
             }
-            (extent.ok_or("Select artwork or a frame")?, ids)
+            (extent.ok_or("図形かフレームを選択してください")?, ids)
         };
         let mut out = format!(
             r#"<svg xmlns="http://www.w3.org/2000/svg" width="{0}" height="{1}" viewBox="0 0 {0} {1}">"#,
@@ -142,7 +142,7 @@ fn number(s: &str) -> Result<f64, String> {
         .parse::<f64>()
         .ok()
         .filter(|n| n.is_finite() && n.abs() <= 1e10)
-        .ok_or_else(|| format!("Invalid SVG number: {s}"))
+        .ok_or_else(|| format!("SVG の数値が正しくありません: {s}"))
 }
 fn numbers(s: &str) -> Result<Vec<f64>, String> {
     s.split(|c: char| c == ',' || c.is_whitespace())
@@ -156,9 +156,9 @@ fn color(s: &str) -> Result<Option<u32>, String> {
     }
     let c = s
         .parse::<svgtypes::Color>()
-        .map_err(|_| format!("Unsupported paint: {s}"))?;
+        .map_err(|_| format!("対応していない塗りの指定です: {s}"))?;
     if c.alpha != 255 {
-        return Err("Unsupported SVG opacity".into());
+        return Err("対応していない SVG の不透明度です".into());
     }
     Ok(Some(u32::from_be_bytes([0, c.red, c.green, c.blue])))
 }
@@ -178,7 +178,7 @@ fn read_node(
     depth: usize,
 ) -> Result<(), String> {
     if depth > 64 {
-        return Err("SVG nesting limit".into());
+        return Err("SVG の入れ子が深すぎます".into());
     }
     let tag = n.tag_name().name();
     if matches!(tag, "title" | "desc" | "metadata") {
@@ -195,7 +195,7 @@ fn read_node(
                     "round" => Cap::Round,
                     "butt" => Cap::Butt,
                     "square" => Cap::Square,
-                    _ => return Err("Unsupported line cap".into()),
+                    _ => return Err("対応していない線端です".into()),
                 }
             }
             "stroke-linejoin" => {
@@ -203,7 +203,7 @@ fn read_node(
                     "round" => Join::Round,
                     "miter" => Join::Miter,
                     "bevel" => Join::Bevel,
-                    _ => return Err("Unsupported line join".into()),
+                    _ => return Err("対応していない線の結合です".into()),
                 }
             }
             "stroke-width" => style.width = number(a.value())?,
@@ -216,14 +216,14 @@ fn read_node(
             }
             "id" | "x" | "y" | "width" | "height" | "cx" | "cy" | "rx" | "ry" | "r" | "viewBox"
             | "d" | "points" | "version" | "fill-rule" => (),
-            other => return Err(format!("Unsupported SVG attribute: {other}")),
+            other => return Err(format!("対応していない SVG の属性です: {other}")),
         }
     }
     let attr = |key: &str| number(n.attribute(key).unwrap_or("0"));
     let path = match tag {
         "g" | "svg" => {
             if tag == "svg" && depth > 0 {
-                return Err("Nested SVG not supported".into());
+                return Err("入れ子の svg 要素には対応していません".into());
             }
             if depth > 0 && style.group.is_none() {
                 style.group = Some(d.alloc())
@@ -233,15 +233,14 @@ fn read_node(
             }
             return Ok(());
         }
-        "path" => {
-            BezPath::from_svg(n.attribute("d").ok_or("Missing path")?).map_err(|e| e.to_string())?
-        }
+        "path" => BezPath::from_svg(n.attribute("d").ok_or("パスのデータがありません")?)
+            .map_err(|e| e.to_string())?,
         "rect" => {
             let rect =
                 Rect::from_origin_size((attr("x")?, attr("y")?), (attr("width")?, attr("height")?));
             let (rx, ry) = (attr("rx")?, attr("ry")?);
             if rx != ry && rx * ry != 0. {
-                return Err("Elliptical corners not supported".into());
+                return Err("縦横で半径が違う角丸には対応していません".into());
             }
             Kind::Rectangle { radius: rx.max(ry) }.path(rect)
         }
@@ -259,7 +258,7 @@ fn read_node(
         "polygon" | "polyline" => {
             let nums = numbers(n.attribute("points").unwrap_or(""))?;
             if nums.len() < 4 || nums.len() % 2 != 0 {
-                return Err("Invalid SVG points".into());
+                return Err("SVG の点のデータが正しくありません".into());
             }
             let mut p = BezPath::new();
             p.move_to((nums[0], nums[1]));
@@ -271,18 +270,18 @@ fn read_node(
             }
             p
         }
-        _ => return Err(format!("Unsupported SVG element: {tag}")),
+        _ => return Err(format!("対応していない SVG の要素です: {tag}")),
     };
     if n.children()
         .any(|c| c.is_element() && !matches!(c.tag_name().name(), "title" | "desc"))
     {
-        return Err("Unsupported SVG child".into());
+        return Err("対応していない SVG の子要素があります".into());
     }
     let path = style.transform * path;
     if !path.is_finite() || path.segments().next().is_none() {
-        return Err("Invalid SVG path".into());
+        return Err("SVG のパスが正しくありません".into());
     }
-    let (kind, r) = normalize_path(&path).ok_or("Invalid path bounds")?;
+    let (kind, r) = normalize_path(&path).ok_or("パスの大きさが正しくありません")?;
     let mut i = Item::new(kind, r, 0);
     i.appearance = style.appearance;
     i.fill = style.fill;
@@ -297,7 +296,7 @@ pub fn import_svg(text: &str) -> Result<Document, String> {
     let xml = roxmltree::Document::parse(text).map_err(|e| e.to_string())?;
     let root = xml.root_element();
     if root.tag_name().name() != "svg" {
-        return Err("Expected SVG root".into());
+        return Err("svg 要素で始まるファイルではありません".into());
     }
     let mut d = Document::default();
     read_node(
@@ -318,11 +317,11 @@ pub fn import_svg(text: &str) -> Result<Document, String> {
         .items()
         .map(|i| i.rect)
         .reduce(|a, b| a.union(b))
-        .ok_or("Empty SVG")?;
+        .ok_or("SVG に図形がありません")?;
     let rect = if let Some(v) = root.attribute("viewBox") {
         let values = numbers(v)?;
         if values.len() != 4 {
-            return Err("Invalid viewBox".into());
+            return Err("viewBox が正しくありません".into());
         }
         Rect::from_origin_size((values[0], values[1]), (values[2], values[3]))
     } else if let (Some(w), Some(h)) = (root.attribute("width"), root.attribute("height")) {

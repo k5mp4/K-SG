@@ -1,8 +1,8 @@
-title Turn one side of a self-crossing shape
+title 自己交差した図形の片側を回転
 open lobes.svg
-try Drag one side to turn it around the ringed crossing.
-try Hold Shift for 15° steps.
-try Press Esc while dragging, or Ctrl+Z afterwards.
+try 片側をドラッグすると、輪の付いた交点を中心に回ります。
+try Shift で15°単位になります。
+try ドラッグ中は Esc、確定後は Ctrl+Z で元に戻します。
 click 660 570
 key shift-r
 demo

@@ -1,8 +1,8 @@
-title Tip point
+title 先端に点を追加
 open blade.svg
-try Hover over the rounded end and press E.
-try Drag the new point, then press L to lock G2.
-try Press Ctrl+Z to go back.
+try 丸い端にポインターを重ねて E を押します。
+try 新しい点をドラッグし、L で G2 を固定します。
+try Ctrl+Z で元に戻します。
 click 380 420
 key a
 demo

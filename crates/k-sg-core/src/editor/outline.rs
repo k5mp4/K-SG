@@ -16,10 +16,10 @@ impl Editor {
             })
             .collect();
         if ids.is_empty() {
-            return Err("Select a shape with a line first");
+            return Err("先に、線のある図形を選択してください");
         }
         if ids.iter().any(|&id| self.in_combination(id)) {
-            return Err("Release pathfinder operations before outlining lines");
+            return Err("先に Pathfinder を Release してください");
         }
         let shapes: Vec<_> = ids
             .iter()
@@ -30,7 +30,7 @@ impl Editor {
             })
             .collect();
         if shapes.is_empty() {
-            return Err("This line is too thin to outline");
+            return Err("線が細すぎて、シェイプに変換できません");
         }
         self.clear_anchors();
         let before = self.state.clone();

@@ -232,7 +232,12 @@ impl Studio {
                     .overflow_hidden()
                     .p(px(7.))
                     .when(n == 0, |b| {
-                        b.child(div().p(px(12.)).text_color(rgb(t.muted)).child("No layers"))
+                        b.child(
+                            div()
+                                .p(px(12.))
+                                .text_color(rgb(t.muted))
+                                .child("レイヤーはありません"),
+                        )
                     })
                     .when(n > 0, |b| b.child(list)),
             )

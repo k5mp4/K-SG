@@ -1,8 +1,8 @@
-title Line side and outlines
+title 線の位置とシェイプ化
 open lines.svg
-try In the Stroke panel, set Align to Inside, Center or Outside.
-try Change Width, then press Ctrl Shift O to turn the line into a shape.
-try Press V and drag the new shape away from its fill.
+try 右の Stroke で Align を Inside、Center、Outside に切り替えます。
+try Width を変え、Ctrl Shift O で線をシェイプに変換します。
+try V を押し、新しい図形をドラッグして塗りから離します。
 click 170 200
 demo
 shot 1-center

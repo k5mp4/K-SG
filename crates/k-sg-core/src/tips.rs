@@ -133,11 +133,13 @@ fn spans(path: &BezPath) -> Vec<(usize, usize, usize)> {
 
 /// Add anchors without changing the outline. Two or more anchors choose the
 /// spans between them. Next comes the span under the pointer, then the spans
-/// beside a single anchor, then the whole path. Returns the new anchor indices.
+/// beside a single anchor, then the whole path. Twins of these spans get anchors
+/// as well. Returns the new anchor indices without those of the twins.
 pub(crate) fn add_tips(
     path: &BezPath,
     anchors: &[usize],
     hover: Option<usize>,
+    twin: impl Fn(usize) -> Option<usize>,
 ) -> Option<(BezPath, Vec<usize>)> {
     let selected = |k: &usize| anchors.contains(k);
     let explicit = anchors.len() >= 2 || hover.is_some();
@@ -154,10 +156,12 @@ pub(crate) fn add_tips(
         })
         .map(|s| s.0)
         .collect();
+    let twins = chosen.iter().filter_map(|&i| twin(i));
+    let all: std::collections::BTreeSet<_> = chosen.iter().copied().chain(twins).collect();
     let mut result = path.clone();
-    let mut added: Vec<usize> = Vec::new();
+    let mut added: Vec<(usize, bool)> = Vec::new();
     // Work backwards so earlier element indices stay valid.
-    for i in chosen.into_iter().rev() {
+    for i in all.into_iter().rev() {
         let Some(seg) = path.get_seg(i).filter(|s| !matches!(s, PathSeg::Line(_))) else {
             continue;
         };
@@ -171,13 +175,14 @@ pub(crate) fn add_tips(
             if let Some(next) = split_segment(&result, i, t / end) {
                 result = next;
                 end = t;
-                for k in &mut added {
+                for (k, _) in &mut added {
                     *k += 1
                 }
-                added.push(i);
+                added.push((i, chosen.contains(&i)));
             }
         }
     }
+    let mut added: Vec<_> = added.into_iter().filter(|a| a.1).map(|a| a.0).collect();
     added.sort_unstable();
     (!added.is_empty()).then_some((result, added))
 }

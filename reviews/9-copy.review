@@ -1,9 +1,9 @@
-title Duplicate and move
+title 複製と移動
 open overlap.svg
-try Hold Alt and drag a shape to duplicate it.
-try Click the blank area of the frame, then hold Alt and drag it to duplicate the frame.
-try Press arrow keys to move by 1. Hold Shift for 10.
-try Press Esc while dragging, or Ctrl+Z afterwards.
+try 図形を Alt＋ドラッグして複製します。
+try フレームの余白をクリックしてから Alt＋ドラッグすると、フレームごと複製します。
+try 矢印キーで1ずつ動かします。Shift 併用で10ずつ動きます。
+try ドラッグ中は Esc、確定後は Ctrl+Z で元に戻します。
 demo
 hold alt
 down 110 140

@@ -1,9 +1,9 @@
-title Match the angle of handles
+title ハンドルの角度をそろえる
 open arch.svg
-try Click a round handle to make it the base. It turns amber.
-try Point at another handle and press I for parallel or T for a right angle.
-try Or Shift-click other handles, then use the buttons on the right.
-try Press Ctrl+Z to go back.
+try 丸いハンドルをクリックして基準にします。琥珀色に変わります。
+try 別のハンドルにポインターを重ね、I で平行、T で直角にします。
+try Shift＋クリックでハンドルを加え、右のボタンを使う方法もあります。
+try Ctrl+Z で元に戻します。
 click 300 120
 key a
 demo

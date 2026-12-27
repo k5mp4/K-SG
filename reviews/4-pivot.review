@@ -1,9 +1,9 @@
-title Turn around a shared point
+title 共有する点を中心に回転
 open overlap.svg
-try The shape selected last turns. Drag anywhere to turn it around the ringed point.
-try Click the other pink point to move the center.
-try Click the orange square to turn it instead.
-try Hold Shift for 15° steps. Press Esc or Ctrl+Z to go back.
+try 最後に選んだ図形が回ります。どこからドラッグしても、輪の付いた点が中心になります。
+try もう一方のピンクの点をクリックして、中心を変えます。
+try オレンジの四角をクリックして、回す図形を替えます。
+try Shift で15°単位になります。Esc か Ctrl+Z で元に戻します。
 click 120 140
 hold shift
 click 480 260

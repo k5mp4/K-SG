@@ -1,8 +1,8 @@
-title Remove handles
+title ハンドルを消す
 open arch.svg
-try Press A twice. The second A selects all points.
-try Alt-click a selected point to remove all handles.
-try Alt-click a single point to remove only its handles. Alt-drag it to pull new ones.
+try A を2回押します。2回目ですべての点を選択します。
+try 選択した点を Alt＋クリックして、すべてのハンドルを消します。
+try 1点だけを Alt＋クリックすると、その点のハンドルが消えます。Alt＋ドラッグで引き出せます。
 click 300 120
 key a
 demo
