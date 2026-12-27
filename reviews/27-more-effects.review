@@ -1,0 +1,90 @@
+title Bend、Wave、Bulge、Offset、Pucker / Bloat、Extrude、Repeat
+open effects.svg
+try 図形を選び、右パネルの + Add effect から種類を選びます。数値は左右にドラッグするか、ダブルクリックして入力します。
+try 青い帯に Bend をかけて Angle を −360〜360 の間で動かします。Vertical にすると縦方向に曲がります。
+try 緑の帯の Wave で Phase を動かすと、波が横に流れます。
+try 星に Offset をかけ、Miter と Round を切り替えます。マイナスにすると細くなります。
+try 紫の四角の Pucker / Bloat は、マイナスで星形、プラスで花形になります。
+try 赤い星の Extrude は Angle で向き、Depth で奥行き、Shade で側面の暗さが変わります。塗りの色を変えると側面の色も付いてきます。
+try 小さい楕円の Repeat で Count と Radius を動かします。A で元の楕円を編集すると、すべてのコピーに反映されます。
+demo
+say 右パネルの + Add effect で一覧が開きます
+click 180 110
+effects
+shot 1-list
+effects
+say Bend は図形を弧に曲げます
+effect bend
+param angle 0 180
+shot 2-bend
+param angle 0 -100
+shot 3-bend-back
+param angle 0 180
+say Bulge は中央を膨らませ、マイナスでつまみます
+click 390 60
+effect bulge
+param amount 0 1
+shot 4-bulge
+param amount 0 -1
+shot 5-pinch
+param amount 0 0.7
+say Wave は波打たせます
+click 740 115
+effect wave
+shot 6-wave
+param phase 0 90
+param count 0 4
+shot 7-wave-more
+say Offset は輪郭を均等に太らせます。Miter は角を保ちます
+click 150 350
+effect offset
+param distance 0 14
+shot 8-offset
+effect second 0
+shot 9-offset-round
+param distance 0 -12
+shot 10-offset-inside
+param distance 0 14
+say Pucker は辺を中心へすぼめ、Bloat は膨らませます
+click 450 340
+effect pucker
+shot 11-pucker
+param amount 0 0.5
+shot 12-bloat
+say Repeat は中心の周りか等間隔にコピーを並べます
+click 740 300
+effect repeat
+param count 0 10
+param radius 0 0.75
+shot 13-repeat
+click 410 560
+effect repeat
+effect second 0
+param count 0 5
+param x 0 1.3
+param y 0 0.2
+shot 14-row
+say Extrude は奥行きの側面を付けます
+click 150 560
+effect extrude
+shot 15-extrude
+param angle 0 -30
+param depth 0 50
+shot 16-extrude-angle
+say 重ねると、並びの全体にも奥行きが付きます
+click 740 300
+effect extrude
+param depth 1 14
+effect twist
+shot 17-together
+say 順番を入れ替えて Repeat を先に戻しても、元の図形は残っています
+key a
+shot 18-direct
+key v
+say Expand で側面は別の図形になります
+click 150 560
+effect expand
+shot 19-expand
+expect shapes 9
+key escape
+shot 20-all

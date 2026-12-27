@@ -1,0 +1,53 @@
+title どの図形でも角を丸める
+open corners.svg
+try 図形をクリックすると、すべての角に金色のリングが出ます。V のままリングをドラッグします。
+try Shift を押しながらドラッグすると、その図形のすべての角が丸くなります。
+try 緑の葉のように曲線でできた角も丸められます。リングを角へ戻すと元の形に戻ります。
+try 囲んで選んだ複数の図形や、グループの中の図形も、同じリングで丸められます。
+demo
+say 図形を選ぶと、丸められる角すべてにリングが出ます
+click 210 205
+expect selected 1
+shot 1-star
+say リングをドラッグすると、その角だけが丸くなります
+down 210 95
+drag 210 120
+shot 2-one
+up
+say Shift を押しながらドラッグすると、すべての角が丸くなります
+key ctrl-z
+hold shift
+down 210 95
+drag 210 125
+shot 3-all
+up
+hold none
+expect points 0
+say 曲線でできた角も、同じように丸められます
+click 600 180
+move 725 85
+shot 4-leaf
+down 725 85
+drag 690 120
+shot 5-curved
+up
+say リングを角へ戻すと、元の形に戻ります
+key ctrl-z
+key ctrl-z
+expect unchanged
+say 複数を選んでも、グループにしても使えます
+down 40 615
+drag 860 30
+up
+expect selected 4
+key ctrl-g
+shot 6-group
+hold shift
+down 725 85
+drag 710 100
+shot 7-together
+up
+hold none
+key ctrl-z
+key ctrl-z
+expect unchanged

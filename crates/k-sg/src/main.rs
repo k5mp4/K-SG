@@ -10,7 +10,7 @@ mod ui;
 mod workspace;
 
 use gpui::{
-    App, Application, Bounds, Context, FocusHandle, KeyDownEvent, ModifiersChangedEvent,
+    App, Application, Bounds, Context, FocusHandle, KeyDownEvent, Modifiers, ModifiersChangedEvent,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, ScrollWheelEvent,
     TitlebarOptions, Window, WindowBounds, WindowOptions, prelude::*, px, size,
 };
@@ -23,6 +23,9 @@ const TOP: f64 = 54.;
 const BOTTOM: f64 = 30.;
 /// Seconds in which the view covers most of the way to its goal.
 const GLIDE: f64 = 0.055;
+/// One step of the range of proportional editing.
+const RANGE: f64 = 1.15;
+const PINNING: &str = "4つの点をドラッグして変形   ·   Shift で対称な台形   ·   Esc で終了";
 fn pt(p: gpui::Point<Pixels>) -> Point {
     Point::new(f32::from(p.x) as f64, f32::from(p.y) as f64)
 }
@@ -43,6 +46,7 @@ enum Tool {
     Pan,
     Build,
     Pivot,
+    Serif,
 }
 impl Tool {
     fn name(self) -> &'static str {
@@ -62,6 +66,7 @@ impl Tool {
             Self::Pan => "Hand",
             Self::Build => "Shape builder",
             Self::Pivot => "Pivot rotate",
+            Self::Serif => "Serif",
         }
     }
     fn shape(self) -> Option<Kind> {
@@ -124,6 +129,33 @@ enum Action {
     LockG2,
     Symmetry,
     NextSymmetry,
+    /// Mirror the selection, upside down if true.
+    Flip(bool),
+    Group,
+    Ungroup,
+    Mask,
+    ReleaseMask,
+    Metaball,
+    ReleaseMetaball,
+    ExpandMetaball,
+    /// Circular joins of a metaball, or those of a squircle.
+    Squircle(bool),
+    GroupVisibility(Id),
+    Effect(EffectEdit),
+    /// Show or hide the effects to choose from.
+    AddEffect,
+    /// Pull the pins of one effect on the canvas, or stop.
+    Pins(Option<usize>),
+    /// The same for the last pins, which are added if there are none.
+    CornerPin,
+    /// Give the chosen sides this ending, and those chosen next.
+    SerifStyle(SerifStyle),
+    SwapSerif,
+    FlipSerif,
+    RemoveSerif,
+    Proportional,
+    /// Multiply the range of proportional editing, or go back to automatic.
+    Range(Option<f64>),
     /// Add anchors at tips, preferably on the segment under the pointer.
     Tips(Option<usize>),
     /// Turn the handle under the pointer, or the paired one, to match the base.
@@ -196,6 +228,8 @@ struct Studio {
     hex: Option<(Channel, String)>,
     comb: bool,
     diagnostics: bool,
+    /// Whether the effects to choose from are shown.
+    adding: bool,
     layers: workspace::Layers,
     palette: bool,
     pen: Pen,
@@ -209,7 +243,7 @@ struct Studio {
     close_ok: bool,
     initial: bool,
 }
-/// Keys that start a transform in the Direct tool.
+/// Keys that start a transform in the Direct and Serif tools.
 fn transform_key(key: &str) -> Option<Transform> {
     match key {
         "g" => Some(Transform::Grab),
@@ -260,6 +294,7 @@ impl Studio {
             hex: None,
             comb: false,
             diagnostics: true,
+            adding: false,
             layers: Default::default(),
             palette: true,
             pen: Pen::default(),
@@ -336,10 +371,13 @@ impl Studio {
             self.editor.select_handles(vec![t])
         }
         self.note.clear();
-        if let Err(msg) = self
-            .editor
-            .begin_transform(kind, self.cursor, self.camera.zoom)
-        {
+        let (at, z) = (self.cursor, self.camera.zoom);
+        let started = if self.tool == Tool::Serif {
+            self.editor.begin_serif_transform(kind, at, z)
+        } else {
+            self.editor.begin_transform(kind, at, z)
+        };
+        if let Err(msg) = started {
             self.note = msg.into()
         }
     }
@@ -407,6 +445,21 @@ impl Studio {
                     | Action::Open
                     | Action::Edit(_)
                     | Action::Outline
+                    | Action::Flip(_)
+                    | Action::Group
+                    | Action::Ungroup
+                    | Action::Mask
+                    | Action::ReleaseMask
+                    | Action::Metaball
+                    | Action::ReleaseMetaball
+                    | Action::ExpandMetaball
+                    | Action::GroupVisibility(_)
+                    | Action::Effect(_)
+                    | Action::CornerPin
+                    | Action::SerifStyle(_)
+                    | Action::SwapSerif
+                    | Action::FlipSerif
+                    | Action::RemoveSerif
                     | Action::Paste
                     | Action::Visibility(_)
             ) {
@@ -431,6 +484,8 @@ impl Studio {
                 | Action::LockG2
                 | Action::Symmetry
                 | Action::NextSymmetry
+                | Action::Proportional
+                | Action::Range(_)
                 | Action::Align(..)
                 | Action::Theme
         ) {
@@ -442,6 +497,137 @@ impl Studio {
             Action::Smart => self.editor.smart = !self.editor.smart,
             Action::Symmetry => self.editor.mirror = !self.editor.mirror,
             Action::NextSymmetry => self.editor.next_symmetry(),
+            Action::Flip(vertical) => {
+                self.note = match self.editor.flip(vertical) {
+                    Ok(()) if vertical => "上下に反転しました".into(),
+                    Ok(()) => "左右に反転しました".into(),
+                    Err(msg) => msg.into(),
+                }
+            }
+            Action::Group => {
+                self.note = match self.editor.group() {
+                    Ok(()) => "グループにしました   ·   ダブルクリックで中の図形を選択".into(),
+                    Err(msg) => msg.into(),
+                }
+            }
+            Action::Ungroup => {
+                self.note = match self.editor.ungroup() {
+                    Ok(()) => "グループを1段解除しました".into(),
+                    Err(msg) => msg.into(),
+                }
+            }
+            Action::Mask => {
+                self.note = match self.editor.mask() {
+                    Ok(()) => {
+                        "一番手前の図形で切り抜きました   ·   ダブルクリックで中の図形を選択".into()
+                    }
+                    Err(msg) => msg.into(),
+                }
+            }
+            Action::ReleaseMask => {
+                self.note = match self.editor.release_mask() {
+                    Ok(()) => "マスクを外しました".into(),
+                    Err(msg) => msg.into(),
+                }
+            }
+            Action::Metaball => {
+                self.note = match self.editor.metaball() {
+                    Ok(()) => {
+                        "メタボールにしました   ·   右の丸いハンドルをドラッグしてつながり方を調整"
+                            .into()
+                    }
+                    Err(msg) => msg.into(),
+                }
+            }
+            Action::ReleaseMetaball => {
+                self.note = match self.editor.release_metaball() {
+                    Ok(()) => "メタボールを外しました".into(),
+                    Err(msg) => msg.into(),
+                }
+            }
+            Action::Squircle(on) => {
+                let amount = if on { 1. } else { 0. };
+                self.editor.command(Command::Set(Field::Smooth, amount))
+            }
+            Action::ExpandMetaball => {
+                self.note = match self.editor.expand_metaball() {
+                    Ok(()) => "1つのパスに変換しました   ·   Undo で戻せます".into(),
+                    Err(msg) => msg.into(),
+                }
+            }
+            Action::GroupVisibility(g) => self.editor.toggle_group_visible(g),
+            Action::AddEffect => self.adding = !self.adding,
+            Action::Effect(edit) => {
+                self.adding &= !matches!(edit, EffectEdit::Add(_));
+                self.note = match self.editor.edit_effects(edit) {
+                    Ok(()) => {
+                        if self.editor.pinned().is_some() {
+                            self.tool = Tool::Select
+                        }
+                        match edit {
+                            EffectEdit::Add(Effect::CornerPin { .. }) => PINNING.into(),
+                            EffectEdit::Expand => {
+                                "見た目のままパスに変換しました   ·   Undo で戻せます".into()
+                            }
+                            _ => String::new(),
+                        }
+                    }
+                    Err(msg) => msg.into(),
+                }
+            }
+            Action::Pins(effect) => {
+                self.tool = Tool::Select;
+                self.editor.show_pins(effect);
+                if effect.is_some() {
+                    self.note = PINNING.into()
+                }
+            }
+            Action::CornerPin => {
+                self.note = match self.editor.toggle_pins() {
+                    Ok(shown) => {
+                        self.tool = Tool::Select;
+                        if shown { PINNING.into() } else { String::new() }
+                    }
+                    Err(msg) => msg.into(),
+                }
+            }
+            Action::SerifStyle(style) => {
+                self.tool = Tool::Serif;
+                if let Err(msg) = self.editor.set_serif_style(style) {
+                    self.note = msg.into()
+                }
+            }
+            Action::SwapSerif => {
+                if let Err(msg) = self.editor.swap_serifs() {
+                    self.note = msg.into()
+                }
+            }
+            Action::FlipSerif => {
+                self.note = match self.editor.flip_serifs() {
+                    Ok(true) => "Serif の向きを反転しました".into(),
+                    Ok(false) => "左右対称な形なので、反転しても変わりません".into(),
+                    Err(msg) => msg.into(),
+                }
+            }
+            Action::RemoveSerif => {
+                self.note = match self.editor.remove_serifs() {
+                    Ok(()) => "Serif を外しました   ·   Undo で戻せます".into(),
+                    Err(msg) => msg.into(),
+                }
+            }
+            Action::Proportional => {
+                self.editor.proportional = !self.editor.proportional;
+                self.note = if self.editor.proportional {
+                    "点を動かすと隣の点も連動します   ·   [ と ] で範囲を変更   ·   D で解除"
+                } else {
+                    "選択した点だけを動かします   ·   D で隣の点も連動"
+                }
+                .into()
+            }
+            Action::Range(factor) => match factor {
+                Some(f) => self.editor.scale_range(f),
+                None => self.editor.range = None,
+            },
             Action::Continuity => self.diagnostics = !self.diagnostics,
             Action::LockG2 => {
                 if let Err(msg) = self.editor.toggle_g2() {
@@ -601,6 +787,9 @@ impl Studio {
         if self.tool != Tool::Pivot {
             self.center = None
         }
+        if self.tool != Tool::Serif {
+            self.editor.clear_serif_edges();
+        }
     }
     /// Recompute crossings when needed, and keep one of them as the center.
     fn sync_crossings(&mut self) {
@@ -653,6 +842,18 @@ impl Studio {
         // Another pair of shapes has other crossings.
         self.center = None;
         self.sync_crossings();
+    }
+    fn press_serif(&mut self, q: Point, m: Modifiers) {
+        self.hover = None;
+        match self.editor.press_serif(q, self.camera.zoom, m.shift, m.alt) {
+            Ok(true) => (),
+            Ok(false) => {
+                let hit = self.shape_at(q);
+                self.editor
+                    .press_serif_marquee(q, self.camera.zoom, m.shift, hit)
+            }
+            Err(msg) => self.note = msg.into(),
+        }
     }
     /// Artwork that a click selects while a crossing tool is active.
     fn shape_at(&self, q: Point) -> Option<Id> {
@@ -755,6 +956,25 @@ impl Studio {
                 self.act(Action::Corners(None), w, cx);
                 return;
             }
+            if self.editor.pinned().is_some()
+                && !self.editor.dragging()
+                && self.pan.is_none()
+                && self.tool == Tool::Select
+            {
+                self.act(Action::Pins(None), w, cx);
+                return;
+            }
+            if self.tool == Tool::Serif
+                && !self.editor.dragging()
+                && self.pan.is_none()
+                && (self.editor.clear_serif_handles() || self.editor.clear_serif_edges())
+            {
+                // The next Escape leaves the tool.
+                self.abort();
+                self.note.clear();
+                cx.notify();
+                return;
+            }
             let idle = !self.editor.dragging() && self.pan.is_none() && self.tool == Tool::Select;
             let canceled = self.editor.dragging() || self.pan.is_some();
             self.abort();
@@ -767,7 +987,7 @@ impl Studio {
                 self.leave_tools();
             }
             self.note.clear();
-            if idle {
+            if idle && !self.editor.leave_group() {
                 self.editor.select(None, false)
             }
             cx.notify();
@@ -778,6 +998,10 @@ impl Studio {
             cx.notify();
             return;
         }
+        if self.editor.proportional_drag() && !ctrl && matches!(key, "[" | "]") {
+            self.change_range(if key == "]" { RANGE } else { 1. / RANGE }, m, cx);
+            return;
+        }
         if let Some(now) = self.editor.transforming() {
             match key {
                 _ if e.is_held || ctrl => (),
@@ -785,10 +1009,12 @@ impl Studio {
                 "y" => self.editor.toggle_axis(1),
                 "enter" => self.editor.finish(),
                 _ => {
-                    if let Some(kind) = transform_key(key)
-                        && kind != now.kind
-                    {
-                        self.begin_transform(kind)
+                    if let Some(kind) = transform_key(key) {
+                        if kind != now.kind {
+                            self.begin_transform(kind)
+                        } else if kind == Transform::Rotate {
+                            self.editor.toggle_sliding()
+                        }
                     }
                 }
             }
@@ -799,7 +1025,7 @@ impl Studio {
             return;
         }
         if let Some(kind) = transform_key(key)
-            && self.tool == Tool::Direct
+            && matches!(self.tool, Tool::Direct | Tool::Serif)
             && !(ctrl || m.alt || m.shift)
         {
             // The key may still be down after a drag has ended.
@@ -892,11 +1118,12 @@ impl Studio {
                 "c" if m.shift => Action::CopySvg,
                 "c" => Action::Copy,
                 "v" => Action::Paste,
-                "g" => Action::Edit(if m.shift {
-                    Command::Ungroup
-                } else {
-                    Command::Group
-                }),
+                "g" if m.shift => Action::Ungroup,
+                "g" => Action::Group,
+                "m" if m.shift => Action::ReleaseMask,
+                "m" => Action::Mask,
+                "b" if m.shift => Action::ReleaseMetaball,
+                "b" => Action::Metaball,
                 "]" => Action::Edit(Command::Raise),
                 "[" => Action::Edit(Command::Lower),
                 _ => return,
@@ -918,16 +1145,34 @@ impl Studio {
                 "t" if self.tool == Tool::Direct => {
                     Action::Align(Relation::Perpendicular, self.curve_hover)
                 }
+                // A held key must not switch back and forth.
+                "o" | "d" | "q" if e.is_held => return,
+                "q" if self.tool != Tool::Pen => Action::CornerPin,
+                "o" if self.tool == Tool::Serif && !self.editor.serif_edges().is_empty() => {
+                    if m.shift {
+                        Action::SwapSerif
+                    } else {
+                        Action::FlipSerif
+                    }
+                }
+                "o" if self.tool != Tool::Pen => Action::Flip(self.flips_vertically() != m.shift),
+                "d" if self.tool == Tool::Direct => Action::Proportional,
+                "[" | "]" if self.tool == Tool::Direct && self.editor.proportional => {
+                    Action::Range(Some(if key == "]" { RANGE } else { 1. / RANGE }))
+                }
                 "enter" if self.tool == Tool::Build => Action::Divide,
                 "m" if m.shift => Action::Tool(Tool::Build),
                 "r" if m.shift => Action::Tool(Tool::Pivot),
+                "s" if m.shift => Action::Tool(Tool::Serif),
+                // Never the whole shape while its endings are edited.
+                "delete" | "backspace" if self.tool == Tool::Serif => Action::RemoveSerif,
                 "m" => Action::Smart,
                 "v" => Action::Tool(Tool::Select),
                 "a" => Action::Tool(Tool::Direct),
                 "p" => Action::Tool(Tool::Pen),
                 "f" => Action::Tool(Tool::Frame),
                 "r" => Action::Tool(Tool::Rect),
-                "o" => Action::Tool(Tool::Ellipse),
+                "e" => Action::Tool(Tool::Ellipse),
                 "s" => Action::Tool(Tool::Radial),
                 "u" => Action::Tool(Tool::Super),
                 "h" => Action::Tool(Tool::Pan),
@@ -944,6 +1189,11 @@ impl Studio {
             }
         };
         self.act(action, w, cx)
+    }
+    /// The direction of O: upside down with the pointer above or below the
+    /// selection, left to right beside it or outside of the canvas.
+    fn flips_vertically(&self) -> bool {
+        self.pointing() && self.editor.flips_vertically(self.cursor)
     }
     fn world(&self, p: Point) -> Point {
         self.camera.world((p - self.view.center()).to_point())
@@ -985,6 +1235,8 @@ impl Studio {
             }
         } else if self.tool == Tool::Pivot {
             self.press_pivot(q, e.modifiers.shift)
+        } else if self.tool == Tool::Serif {
+            self.press_serif(q, e.modifiers)
         } else if self.tool == Tool::Pen {
             if self.pen.closes(q, self.camera.zoom) {
                 self.finish_pen(true);
@@ -999,6 +1251,13 @@ impl Studio {
                 };
                 self.pen.push(anchor);
             }
+        } else if self.tool == Tool::Select
+            && e.click_count >= 2
+            && !(e.modifiers.alt || e.modifiers.shift)
+            && self.editor.enter_group(q, self.camera.zoom)
+        {
+            // Each double click goes one group deeper, and then to the points.
+            self.hover = None
         } else if self.tool == Tool::Direct
             || (self.tool == Tool::Select
                 && e.modifiers.alt
@@ -1052,6 +1311,8 @@ impl Studio {
             self.editor.create_at(q, kind, color, self.camera.zoom)
         } else if e.modifiers.alt {
             self.editor.press_copy(q, self.camera.zoom)
+        } else if self.editor.press_grip(q, self.camera.zoom, false) {
+            self.hover = None
         } else if e.modifiers.shift || !self.editor.press_turn(q, self.camera.zoom) {
             self.editor.press(q, self.camera.zoom, e.modifiers.shift)
         }
@@ -1064,12 +1325,10 @@ impl Studio {
         }
         let p = pt(e.position);
         if !self.view.contains(p) && self.pan.is_none() && !self.editor.dragging() {
-            let crossings = matches!(self.tool, Tool::Build | Tool::Pivot);
-            if crossings || self.tool == Tool::Direct {
-                // The highlighted part follows the pointer, so let it leave. A
-                // transform may also start while the pointer is outside.
-                self.cursor = self.world(p)
-            }
+            let crossings = matches!(self.tool, Tool::Build | Tool::Pivot | Tool::Serif);
+            // The highlighted part and the direction of O follow the pointer, so
+            // let it leave. A transform may also start while it is outside.
+            self.cursor = self.world(p);
             if self.hover.take().is_some() || self.hot.take().is_some() || crossings {
                 cx.notify()
             }
@@ -1128,9 +1387,15 @@ impl Studio {
                 self.pivot_marker().is_some()
             };
             self.hover = if busy { None } else { self.shape_at(q) };
+        } else if self.tool == Tool::Serif {
+            let (q, z) = (self.cursor, self.camera.zoom);
+            let busy = self.editor.serif_handle_at(q, z).is_some()
+                || self.editor.serif_edge_at(q, z).is_some();
+            self.hover = if busy { None } else { self.shape_at(q) };
         } else if self.tool == Tool::Select {
             self.hot = self.editor.handle_at(self.cursor, self.camera.zoom);
             self.hover = if self.hot.is_none()
+                && !self.over_round()
                 && (e.modifiers.shift || !self.editor.turn_at(self.cursor, self.camera.zoom))
             {
                 self.editor.hit(self.cursor, self.camera.zoom)
@@ -1186,7 +1451,10 @@ impl Studio {
                 self.target = None
             }
             self.scrub = None;
-            if !matches!(self.tool, Tool::Direct | Tool::Build | Tool::Pivot) {
+            if !matches!(
+                self.tool,
+                Tool::Direct | Tool::Build | Tool::Pivot | Tool::Serif
+            ) {
                 self.tool = Tool::Select;
             }
             self.hover = None;
@@ -1211,7 +1479,7 @@ impl Studio {
         } else if self.tool == Tool::Select && !self.editor.dragging() {
             self.curve_hover = None;
             cx.notify()
-        } else if matches!(self.tool, Tool::Build | Tool::Pivot) {
+        } else if matches!(self.tool, Tool::Build | Tool::Pivot | Tool::Serif) {
             cx.notify()
         }
     }
@@ -1229,17 +1497,29 @@ impl Studio {
             && self.pan.is_none()
             && !(self.space || m.alt || m.shift)
             && self.pointing()
+            && !self.over_round()
             && self.editor.turn_at(self.cursor, self.camera.zoom);
         let r = self.editor.bounds(true).filter(|_| near)?;
         Some(self.cursor - r.center())
     }
+    /// Change the range during a drag and repeat the movement with it.
+    fn change_range(&mut self, factor: f64, m: Modifiers, cx: &mut Context<Self>) {
+        self.editor.scale_range(factor);
+        self.editor
+            .drag_with_modifiers(self.cursor, m.shift, self.camera.grid(), m.control);
+        cx.notify()
+    }
     fn wheel(&mut self, e: &ScrollWheelEvent, _: &mut Window, cx: &mut Context<Self>) {
         let p = pt(e.position);
+        let dy = f32::from(e.delta.pixel_delta(px(32.)).y) as f64;
+        if self.editor.proportional_drag() && !self.scripted() {
+            self.change_range((dy * 0.0015).clamp(-1., 1.).exp(), e.modifiers, cx);
+            return;
+        }
         if !self.view.contains(p) || self.editor.dragging() || self.pan.is_some() || self.scripted()
         {
             return;
         }
-        let dy = f32::from(e.delta.pixel_delta(px(32.)).y) as f64;
         // Hold what the pointer shows now, even while the view still moves.
         let at = (p - self.view.center()).to_point();
         let zoom = self.goal().zoom / self.camera.zoom;

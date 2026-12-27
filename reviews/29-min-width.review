@@ -1,0 +1,59 @@
+title Min width: 細すぎる部分だけを太くする
+open width.svg
+try 図形を選び、右パネルの Min width を右へドラッグします。設定した線幅より細い部分だけが太くなります。
+try オレンジの星は先端だけ、青い枠は線全体が太くなり、外側の角は四角のままです。
+try 緑の波のように太さが変わる線では、細い両端だけが太くなります。
+try 黒い縦線の上端に Serif を付けて、先端の太さが変わるのを確かめます。Shift S で辺をクリックします。
+try Off で元に戻り、Expand でふつうのパスになります。Escape はドラッグ中の変更を取り消します。
+demo
+say もとの図形です。線や先端がとても細くなっています
+key shift-s
+click 218 400
+serif harai
+click 218 96
+serif serif
+click 498 80
+serif brush
+click 366 403
+serif harai
+key v
+key escape
+shot 1-thin
+say 細い横線を選んで Min width を上げます
+click 120 93
+minimum 18
+shot 2-bar
+say 枠は線全体が太くなり、角はそのままです
+click 92 520
+minimum 18
+shot 3-frame
+say 星は先端だけが太くなります
+click 700 200
+minimum 14
+shot 4-star
+say 太さが変わる線は、細い所だけが変わります
+click 622 545
+minimum 14
+shot 5-wave
+say Serif の先端は、辺をまっすぐに保ったまま厚くなります
+click 218 250
+minimum 10
+shot 6-serif
+key shift-s
+click 218 96
+shot 7-serif-tool
+key v
+click 490 200
+minimum 10
+shot 8-brush
+key escape
+shot 9-all
+say 上げすぎても、元の図形は残っています
+click 700 200
+minimum 40
+shot 10-much
+minimum 14
+effect expand
+key a
+shot 11-expanded
+expect shapes 6

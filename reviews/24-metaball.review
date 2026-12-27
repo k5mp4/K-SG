@@ -1,0 +1,49 @@
+title 図形どうしを滑らかにつなぐ
+open metaball.svg
+try 全体をドラッグで囲んで Ctrl+B。離れた図形が、くびれた1つの形になります。
+try 右側のオレンジのハンドルを左右に動かすと、つながり方が変わります。右パネルの Reach でも同じです。
+try ダブルクリックで中の図形を選んで動かすと、つながり方がその場で変わります。
+try 右パネルの Soften を上げると、四角の角も丸くなります。Expand で1つのパスに、Release か Ctrl+Shift+B で元に戻ります。
+demo
+say 離れた5つの図形を選びます
+down 60 60
+drag 860 610
+up
+expect selected 5
+shot 1-ready
+say Ctrl + B でメタボールにします。1回の操作でつながります
+key ctrl-b
+expect selected 5
+shot 2-joined
+say 右のハンドルを左右に動かして、つながり方を決めます
+reach 20
+shot 3-separate
+down 771 322
+drag 801 322
+shot 4-reach
+drag 851 322
+shot 5-far
+up
+say 元の図形は残っているので、あとから動かせます
+double 500 210
+expect selected 1
+down 500 210
+drag 600 170
+shot 6-move
+drag 560 150
+up
+say Soften を上げると、四角の角も丸くなります
+key escape
+soften 40
+shot 7-soften
+say Ctrl + Shift + B で、元の図形に戻ります
+key ctrl-shift-b
+expect selected 5
+shot 8-release
+key ctrl-z
+key ctrl-z
+key ctrl-z
+key ctrl-z
+key ctrl-z
+key ctrl-z
+expect unchanged

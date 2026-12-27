@@ -183,6 +183,59 @@ fn canvas_events(view: &gpui::Entity<Studio>, w: &mut Window, cx: &mut App) {
         assert_eq!(view.read(cx).editor.doc(), &before);
     }
 
+    // The same rings work in V, without choosing a point first.
+    view.update(cx, |s, _| s.tool = Tool::Select);
+    let s = view.read(cx);
+    let (z, id) = (s.camera.zoom, s.editor.primary());
+    let grips = s.editor.round_grips(z, false);
+    let grip = grips.iter().find(|g| g.origin == grip.origin).unwrap();
+    let ring = screen(grip.position(z), cx);
+    let end = ring + grip.axis * 30.;
+    for key in ["escape", "ctrl-z"] {
+        press(ring, w, cx);
+        drag(end, w, cx);
+        assert!(view.read(cx).editor.rounding());
+        assert_ne!(view.read(cx).editor.doc(), &before);
+        if key == "ctrl-z" {
+            release(end, w, cx)
+        }
+        w.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
+        assert_eq!(view.read(cx).editor.doc(), &before);
+        assert!(view.read(cx).tool == Tool::Select);
+        assert_eq!(view.read(cx).editor.primary(), id);
+    }
+    w.dispatch_keystroke(gpui::Keystroke::parse("ctrl-b").unwrap(), cx);
+    let reach = |cx: &App| view.read(cx).editor.selected_metaball().unwrap().1.reach;
+    let start = reach(cx);
+    let handles = view.read(cx).editor.handles(z);
+    let at = handles.iter().find(|h| h.0 == Handle::Reach).unwrap().1;
+    let at = screen(at, cx);
+    for key in ["escape", "ctrl-z"] {
+        press(at, w, cx);
+        drag(at + Vec2::new(20., 0.), w, cx);
+        assert!((reach(cx) - start - 20. / z).abs() < 0.01);
+        if key == "ctrl-z" {
+            release(at + Vec2::new(20., 0.), w, cx)
+        }
+        w.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
+        assert_eq!(reach(cx), start);
+    }
+    let smooth = |cx: &App| view.read(cx).editor.selected_metaball().unwrap().1.smooth;
+    for on in [true, false] {
+        view.update(cx, |s, cx| s.act(Action::Squircle(on), w, cx));
+        assert_eq!(smooth(cx), if on { 1. } else { 0. });
+    }
+    for left in [1., 0.] {
+        w.dispatch_keystroke(gpui::Keystroke::parse("ctrl-z").unwrap(), cx);
+        assert_eq!(smooth(cx), left);
+    }
+    w.dispatch_keystroke(gpui::Keystroke::parse("ctrl-shift-b").unwrap(), cx);
+    assert!(view.read(cx).editor.doc().items().eq(before.items()));
+    for _ in 0..2 {
+        w.dispatch_keystroke(gpui::Keystroke::parse("ctrl-z").unwrap(), cx);
+    }
+    assert_eq!(view.read(cx).editor.doc(), &before);
+
     // V + Alt should go straight to tangent editing, even at a box corner.
     view.update(cx, |s, _| {
         s.tool = Tool::Select;
@@ -400,6 +453,50 @@ fn crossing_events(view: &gpui::Entity<Studio>, w: &mut Window, cx: &mut App) {
     key("escape", w, cx);
     assert_eq!(view.read(cx).editor.doc(), &before);
 
+    // O mirrors in both selection tools, and D takes neighbors along.
+    view.update(cx, |s, _| s.editor.select(Some(blade), false));
+    for tool in ["v", "a"] {
+        key(tool, w, cx);
+        for flip in ["o", "shift-o"] {
+            key(flip, w, cx);
+            assert_ne!(view.read(cx).editor.doc(), &before);
+            key("ctrl-z", w, cx);
+            assert_eq!(view.read(cx).editor.doc(), &before);
+        }
+    }
+    // The pointer beside or above the shape chooses the direction.
+    let r = view.read(cx).editor.bounds(true).unwrap();
+    let results = [
+        (Vec2::new(r.width() * 0.4, 0.), "o"),
+        (Vec2::new(0., r.height() * -0.4), "o"),
+        (Vec2::new(0., r.height() * -0.4), "shift-o"),
+    ]
+    .map(|(away, name)| {
+        drag(screen(r.center() + away, cx), w, cx);
+        key(name, w, cx);
+        let doc = view.read(cx).editor.doc().clone();
+        key("ctrl-z", w, cx);
+        doc
+    });
+    assert_eq!(results[0], results[2]);
+    assert_ne!(results[0], results[1]);
+    key("d", w, cx);
+    let s = view.read(cx);
+    let at = s.editor.eval(blade).path.elements()[0].end_point().unwrap();
+    down(screen(at, cx), w, cx);
+    drag(screen(at + Vec2::new(-40., 30.), cx), w, cx);
+    assert!(view.read(cx).editor.proportional_drag());
+    assert_eq!(view.read(cx).editor.range, None);
+    let wide = view.read(cx).editor.doc().clone();
+    key("[", w, cx);
+    key("[", w, cx);
+    assert!(view.read(cx).editor.range.is_some());
+    assert_ne!(view.read(cx).editor.doc(), &wide);
+    key("escape", w, cx);
+    assert_eq!(view.read(cx).editor.doc(), &before);
+    key("d", w, cx);
+    assert!(!view.read(cx).editor.proportional);
+
     // Outside a corner a drag turns, but a click selects as usual.
     key("v", w, cx);
     view.update(cx, |s, _| s.editor.select(Some(blade), false));
@@ -420,6 +517,231 @@ fn crossing_events(view: &gpui::Entity<Studio>, w: &mut Window, cx: &mut App) {
     assert_eq!(view.read(cx).editor.doc(), &before);
 }
 
+/// Groups open with a double click and close with Escape. Masks cut their content.
+fn group_events(view: &gpui::Entity<Studio>, w: &mut Window, cx: &mut App) {
+    let mut e = Editor::default();
+    for x in [0., 80., 400.] {
+        let r = Rect::new(x, 0., x + 100., 100.);
+        e.insert(
+            vec![Item::new(Kind::Rectangle { radius: 0. }, r, INK)],
+            Vec2::ZERO,
+        );
+    }
+    let ids: Vec<_> = e.doc().items().map(|i| i.id).collect();
+    e.select(Some(ids[0]), false);
+    e.select(Some(ids[1]), true);
+    let before: Vec<_> = e.doc().items().cloned().collect();
+    view.update(cx, |s, _| {
+        s.editor = e;
+        s.tool = Tool::Select;
+        s.fit(false);
+    });
+    let click = |x: f64, count: usize, w: &mut Window, cx: &mut App| {
+        view.update(cx, |s, cx| {
+            let p = s.view.center() + s.camera.screen(Point::new(x, 50.)).to_vec2();
+            let position = point(px(p.x as f32), px(p.y as f32));
+            for click_count in 1..=count {
+                let down = MouseDownEvent {
+                    button: MouseButton::Left,
+                    position,
+                    click_count,
+                    ..Default::default()
+                };
+                s.down(&down, w, cx);
+                let up = MouseUpEvent {
+                    button: MouseButton::Left,
+                    position,
+                    click_count,
+                    modifiers: Default::default(),
+                };
+                s.up(&up, w, cx);
+            }
+        })
+    };
+    let key = |k: &str, w: &mut Window, cx: &mut App| {
+        w.dispatch_keystroke(gpui::Keystroke::parse(k).unwrap(), cx);
+    };
+    let selected = |cx: &App| view.read(cx).editor.selected().to_vec();
+    key("ctrl-g", w, cx);
+    key("escape", w, cx);
+    assert!(selected(cx).is_empty());
+    click(20., 1, w, cx);
+    assert_eq!(selected(cx), ids[..2]);
+    click(20., 2, w, cx);
+    assert_eq!(selected(cx), ids[..1]);
+    assert!(view.read(cx).tool == Tool::Select);
+    key("escape", w, cx);
+    assert_eq!(selected(cx), ids[..2]);
+    // The next double click edits points, as for any plain shape.
+    click(20., 2, w, cx);
+    click(20., 2, w, cx);
+    assert!(view.read(cx).tool == Tool::Direct);
+    key("v", w, cx);
+    key("escape", w, cx);
+    key("ctrl-shift-g", w, cx);
+    assert!(view.read(cx).editor.doc().items().eq(&before));
+
+    key("ctrl-m", w, cx);
+    assert!(view.read(cx).editor.is_mask(ids[1]));
+    click(20., 1, w, cx);
+    assert!(selected(cx).is_empty());
+    click(90., 1, w, cx);
+    assert_eq!(selected(cx), ids[..2]);
+    key("ctrl-shift-m", w, cx);
+    assert!(view.read(cx).editor.doc().items().eq(&before));
+}
+
+fn serif_events(view: &gpui::Entity<Studio>, w: &mut Window, cx: &mut App) {
+    let mut e = Editor::default();
+    let r = Rect::new(0., 0., 40., 300.);
+    e.insert(
+        vec![Item::new(Kind::Rectangle { radius: 0. }, r, INK)],
+        Vec2::ZERO,
+    );
+    e.snap = false;
+    e.smart = false;
+    let id = e.primary().unwrap();
+    let before = e.doc().clone();
+    view.update(cx, |s, _| {
+        s.editor = e;
+        s.tool = Tool::Direct;
+        s.fit(false);
+    });
+    let key = |k: &str, w: &mut Window, cx: &mut App| {
+        w.dispatch_keystroke(gpui::Keystroke::parse(k).unwrap(), cx);
+    };
+    let send = |p: Point, what: &str, w: &mut Window, cx: &mut App| {
+        view.update(cx, |s, cx| {
+            let p = s.view.center() + s.camera.screen(p).to_vec2();
+            let position = point(px(p.x as f32), px(p.y as f32));
+            let (button, modifiers) = (MouseButton::Left, Default::default());
+            match what {
+                "down" => s.down(
+                    &MouseDownEvent {
+                        button,
+                        position,
+                        click_count: 1,
+                        ..Default::default()
+                    },
+                    w,
+                    cx,
+                ),
+                "move" => s.motion(
+                    &MouseMoveEvent {
+                        position,
+                        pressed_button: Some(button),
+                        modifiers,
+                    },
+                    w,
+                    cx,
+                ),
+                _ => s.up(
+                    &MouseUpEvent {
+                        button,
+                        position,
+                        modifiers,
+                        click_count: 1,
+                    },
+                    w,
+                    cx,
+                ),
+            }
+        })
+    };
+    let tip = |cx: &App| {
+        let all = view.read(cx).editor.serif_handles();
+        let mut tips = all.iter().filter(|h| h.part == SerifPart::Tip);
+        tips.next().unwrap().at
+    };
+    let doc = |cx: &App| view.read(cx).editor.doc().clone();
+    let count = |cx: &App| view.read(cx).editor.item(id).serifs().len();
+    // S alone stretches handles in the Direct tool.
+    key("shift-s", w, cx);
+    assert!(view.read(cx).tool == Tool::Serif);
+    let side = Point::new(20., 0.);
+    send(side, "down", w, cx);
+    send(side, "up", w, cx);
+    assert_eq!(count(cx), 1);
+    assert!(view.read(cx).tool == Tool::Serif);
+    // A tip follows the pointer out of the window, and Escape brings it back.
+    let shaped = doc(cx);
+    let at = tip(cx);
+    send(at, "down", w, cx);
+    send(at + Vec2::new(-5000., -20.), "move", w, cx);
+    assert!(tip(cx).x < at.x - 1000.);
+    key("escape", w, cx);
+    assert_eq!(doc(cx), shaped);
+    send(at, "up", w, cx);
+    send(at, "down", w, cx);
+    send(at + Vec2::new(-20., -20.), "move", w, cx);
+    send(at + Vec2::new(-20., -20.), "up", w, cx);
+    assert!(view.read(cx).tool == Tool::Serif);
+    assert_ne!(doc(cx), shaped);
+    key("ctrl-z", w, cx);
+    assert_eq!(doc(cx), shaped);
+    // S stretches the point that the last drag has chosen, until a click.
+    let at = tip(cx);
+    send(at, "move", w, cx);
+    key("s", w, cx);
+    assert!(view.read(cx).editor.transforming().is_some());
+    send(at + Vec2::new(-40., 0.), "move", w, cx);
+    assert!(tip(cx).x < at.x - 5.);
+    send(at + Vec2::new(-40., 0.), "down", w, cx);
+    send(at + Vec2::new(-40., 0.), "up", w, cx);
+    assert!(view.read(cx).editor.transforming().is_none());
+    assert!(view.read(cx).tool == Tool::Serif);
+    key("ctrl-z", w, cx);
+    assert_eq!(doc(cx), shaped);
+    // The first Escape only forgets the point. Then R slants the side.
+    key("escape", w, cx);
+    assert!(view.read(cx).editor.chosen_serif_handles().is_empty());
+    let above = Point::new(120., -60.);
+    send(above, "move", w, cx);
+    key("r", w, cx);
+    send(above + Vec2::new(60., 60.), "move", w, cx);
+    let sliding = |cx: &App| view.read(cx).editor.transforming().unwrap().sliding;
+    assert_eq!(sliding(cx), Some(true));
+    let xs = |cx: &App| {
+        let b = view.read(cx).editor.eval(id).rect;
+        (b.x0, b.x1)
+    };
+    assert!((xs(cx).0).abs() < 1e-6 && (xs(cx).1 - 40.).abs() < 1e-6);
+    key("r", w, cx);
+    assert_eq!(sliding(cx), Some(false));
+    key("escape", w, cx);
+    assert_eq!(doc(cx), shaped);
+    // A drag from the blank area chooses endings, and keeps the tool.
+    send(Point::new(-60., -60.), "down", w, cx);
+    send(Point::new(100., 30.), "move", w, cx);
+    send(Point::new(100., 30.), "up", w, cx);
+    assert!(view.read(cx).tool == Tool::Serif);
+    assert_eq!(view.read(cx).editor.serif_edges().len(), 1);
+    // O turns the chosen ending over, or without one the shape.
+    let brush = |s: &mut Studio, _: &mut Context<Studio>| {
+        s.editor.set_serif_style(SerifStyle::Brush).unwrap()
+    };
+    view.update(cx, brush);
+    let brushed = doc(cx);
+    key("o", w, cx);
+    assert!(view.read(cx).tool == Tool::Serif);
+    assert_ne!(doc(cx), brushed);
+    key("ctrl-z", w, cx);
+    assert_eq!(doc(cx), brushed);
+    key("ctrl-z", w, cx);
+    assert_eq!(doc(cx), shaped);
+    // Delete takes the ending away, never the shape.
+    key("delete", w, cx);
+    assert_eq!(count(cx), 0);
+    key("delete", w, cx);
+    assert_eq!(doc(cx).items().count(), 1);
+    key("ctrl-z", w, cx);
+    key("ctrl-z", w, cx);
+    assert_eq!(doc(cx), before);
+    key("escape", w, cx);
+    key("escape", w, cx);
+    assert!(view.read(cx).tool == Tool::Select);
+}
+
 #[test]
 #[ignore = "opens a GPUI test window on a graphical desktop"]
 fn captured_motion_outside_window() {
@@ -435,6 +757,8 @@ fn captured_motion_outside_window() {
                     glide_events(&test, w, cx);
                     canvas_events(&test, w, cx);
                     crossing_events(&test, w, cx);
+                    group_events(&test, w, cx);
+                    serif_events(&test, w, cx);
                     passed.store(true, Ordering::Relaxed);
                     cx.quit()
                 })

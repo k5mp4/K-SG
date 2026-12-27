@@ -1,0 +1,72 @@
+title Corner pin と、重ねて使える Effects
+open deform.svg
+try 青い四角を選んで Q。4つの丸い点をドラッグすると、自由な四角形に変形します。
+try Shift を押しながら点を横に動かすと左右対称の台形、縦に動かすと上下対称の台形になります。Esc で終了します。
+try 右パネルの Effects で Twist と Bevel を足し、矢印で順番を入れ替えると結果が変わります。目のアイコンでかけていない状態に戻ります。
+try 緑と黄色の図形を Shift＋クリックで両方選んでから Q。2つをまとめて1つの形として変形します。
+try A で元の点を編集しても、変形はかかったままです。Expand で通常のパスになります。
+demo
+say 四角を選び、Q で Corner pin をかけます
+click 210 180
+key q
+shot 1-pins
+say Shift を押しながら点を横に動かすと、左右対称の台形になります
+hold shift
+down 80 90
+drag 150 95
+shot 2-trapezoid
+up
+hold none
+say Shift なしでは、4つの点を別々に動かせます
+down 340 270
+drag 400 310
+shot 3-free
+up
+say Twist を重ねます。上にある Effects から順にかかります
+effect twist
+twist 1 70
+shot 4-twist
+say 順番を入れ替えると、結果が変わります
+effect later 0
+shot 5-reordered
+say 非表示にすると、かけていない状態になります
+effect toggle 0
+effect toggle 1
+shot 6-hidden
+effect toggle 0
+effect toggle 1
+say 角には Bevel を使えます。Round で丸みを変えます
+click 560 180
+effect bevel
+bevel 0 24
+shot 7-bevel
+round 0 1
+shot 8-round
+round 0 -1
+shot 9-hollow
+say 複数選ぶと、全体を1つの形として変形します
+click 130 450
+hold shift
+click 260 450
+hold none
+key q
+hold shift
+down 80 370
+drag 130 370
+up
+hold none
+shot 10-together
+say 元の図形は残っているので、A で点を編集できます
+key escape
+click 560 480
+key q
+down 420 370
+drag 480 330
+up
+key a
+shot 11-direct
+say Expand で、見た目のまま通常のパスになります
+key v
+effect expand
+shot 12-expand
+expect shapes 5

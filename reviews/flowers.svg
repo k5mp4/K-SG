@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="640" viewBox="0 0 900 640">
+<circle fill="#ff8a5c" cx="250" cy="170" r="50"/>
+<circle fill="#ff6f6f" cx="320" cy="240" r="50"/>
+<circle fill="#ff8a5c" cx="250" cy="310" r="50"/>
+<circle fill="#ff6f6f" cx="180" cy="240" r="50"/>
+<circle fill="#ffd166" cx="250" cy="240" r="42"/>
+<g id="Leaves">
+<path fill="#00ae85" d="M640 420 C560 400 530 330 540 270 C610 280 650 340 640 420 Z"/>
+<path fill="#0b8a6c" d="M650 420 C660 340 700 270 780 250 C790 330 740 400 650 420 Z"/>
+<rect fill="#0b6e57" x="636" y="410" width="18" height="120"/>
+</g>
+</svg>

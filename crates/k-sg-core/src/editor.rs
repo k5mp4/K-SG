@@ -1,9 +1,20 @@
 use super::*;
 use document::Index;
+mod deform;
+pub use deform::EffectEdit;
+mod falloff;
+mod flip;
+mod groups;
+mod metaball;
+pub use falloff::Influence;
+use groups::Wrap;
 mod modal;
 mod outline;
 mod points;
+mod rounding;
 pub use modal::{Transform, Transforming};
+mod serif;
+pub use serif::{SerifEdge, SerifHandle};
 mod shape;
 mod symmetry;
 use crate::symmetry::Lead;
@@ -27,6 +38,10 @@ pub enum Handle {
     Radius(u32),
     Round(u32),
     Power,
+    /// How far the shapes of a metaball reach out to each other.
+    Reach,
+    /// A corner of the pin effect that is being edited.
+    Pin(usize),
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Field {
@@ -44,6 +59,10 @@ pub enum Field {
     /// Direction of the selected handles in degrees, as in `handle_value`.
     HandleAngle,
     HandleLength,
+    /// Settings of the metaball around the selection.
+    Reach,
+    Soften,
+    Smooth,
     Power,
     Count,
     Inner,
@@ -53,6 +72,12 @@ pub enum Field {
     Valley,
     Twist,
     Rotation,
+    /// A number of one effect, counted from the first.
+    Effect(usize, Param),
+    /// The least width of strokes in the filled area.
+    MinWidth,
+    /// A number of the chosen endings, for one of their ends.
+    Serif(usize, SerifParam),
 }
 #[derive(Clone, Debug)]
 pub enum Command {
@@ -119,24 +144,12 @@ impl Item {
             value.min(corner.max_radius)
         };
         if (previous - radius).abs() > 1e-9 {
-            let mut rounded = if radius > 0. {
+            let rounded = if radius > 0. {
                 corner.apply(&sharp, radius)
             } else {
                 sharp.into_owned()
             };
-            if !self.g2_locks.is_empty() {
-                self.g2_locks = smooth::transfer(
-                    self.g2_locks
-                        .iter()
-                        .filter_map(|&i| path.elements()[i].end_point()),
-                    &rounded,
-                );
-                smooth::constrain(&mut rounded, &self.g2_locks);
-            }
-            let (kind, rect) = normalize_path(&rounded)?;
-            self.kind = kind;
-            self.corner_overrides.clear();
-            self.rect = rect;
+            self.store_rounded(&path, rounded)?
         }
         Some(radius)
     }
@@ -154,11 +167,18 @@ impl Item {
                     Channel::Stroke => self.appearance.stroke_alpha = alpha,
                 }
             }
+            (Effect(k, param), _) => {
+                if let Some(d) = self.deformers.get_mut(k) {
+                    d.effect.set(param, v)
+                }
+            }
+            (MinWidth, kind) if !kind.frame() => self.min_width = v.clamp(0., Self::WIDEST),
             (Width, _) => self.width = v.clamp(0., 1024.),
             (Radius, Kind::Rectangle { radius }) => {
                 *radius = v.clamp(0., self.rect.width().min(self.rect.height()) / 2.);
                 self.corner_overrides.clear();
             }
+            (Radius, Kind::Path(_)) => self.round_corners(None, v.max(0.)),
             (CornerRound(k), Kind::Rectangle { radius }) if k < 4 => {
                 let value = v.clamp(0., self.rect.width().min(self.rect.height()) * 0.5);
                 set_corner(&mut self.corner_overrides, k, value, *radius);
@@ -218,7 +238,8 @@ enum Gesture {
     BoxSelect(Rect, Vec<usize>, Vec<CurveTarget>),
     Modal(modal::Modal),
     Marquee(Marquee),
-    Round(RoundGrip),
+    /// Rounding one corner, or all of the chosen anchors.
+    Round(RoundGrip, Option<Vec<usize>>),
     /// The flag keeps the center, instead of a corner, at the start.
     Create(Id, bool),
     Move,
@@ -226,6 +247,8 @@ enum Gesture {
     Scrub(Field, f64),
     Build(shape::Stroke),
     Pivot(shape::Pivot),
+    Serif(serif::Pull),
+    SerifMarquee(serif::Marquee),
 }
 /// Selecting objects with a rectangle. Until it moves, the press is a click.
 struct Marquee {
@@ -249,6 +272,7 @@ struct Drag {
     /// Anchors that lose their handles if this press stays a click.
     retract: Option<Vec<usize>>,
     fillet: Option<(usize, f64)>,
+    falloff: Option<falloff::Falloff>,
 }
 #[derive(Default)]
 pub struct Editor {
@@ -261,22 +285,35 @@ pub struct Editor {
     /// Revision made by the last arrow key.
     nudged: Option<u64>,
     saved: u64,
-    clipboard: (Vec<Item>, Vec<Combination>),
+    clipboard: groups::Copied,
+    /// Clicks select single parts of this group.
+    scope: Option<Id>,
     pub snap: bool,
     pub smart: bool,
     /// Repeat edits of points and handles on symmetric artwork.
     pub mirror: bool,
+    /// Moving anchors takes their neighbors along.
+    pub proportional: bool,
+    /// How far this reaches along the outline. None fits the direct neighbors.
+    pub range: Option<f64>,
     pub guide_view: Option<Rect>,
     points: Vec<usize>,
     /// Selected Bézier handles, the base first. Never together with points.
     grips: Vec<CurveTarget>,
     other_end: Option<(Id, usize)>,
     radial_corner: Option<(Id, u32)>,
+    /// An effect whose pins are shown, as long as the selection stays.
+    pinned: Option<(Vec<Id>, usize)>,
     regions: shape::Cache,
     built: Option<Id>,
     detail: Option<crate::simplify::Ladder>,
     origins: HashMap<Id, points::Origin>,
     links: symmetry::Links,
+    /// Sides chosen for their endings.
+    picks: Vec<serif::Pick>,
+    /// Points chosen on these endings.
+    tips: Vec<serif::Chosen>,
+    style: SerifStyle,
 }
 impl Editor {
     pub fn new(doc: Document) -> Self {
@@ -359,7 +396,7 @@ impl Editor {
     }
     pub fn round_grip(&self) -> Option<RoundGrip> {
         if let Some(Drag {
-            mode: Gesture::Round(grip),
+            mode: Gesture::Round(grip, _),
             fillet,
             ..
         }) = &self.drag
@@ -376,23 +413,27 @@ impl Editor {
         if self.other_end.is_some() || self.dragging() {
             return None;
         }
-        let path = &self.eval(self.curve_id()?).path;
+        let id = self.curve_id()?;
+        let path = &self.eval(id).path;
+        if !matches!(self.item(id).kind, Kind::Path(_)) {
+            return None;
+        }
         RoundGrip::find(path, index)
             .or_else(|| RoundGrip::find(path, index.checked_sub(1)?).filter(|g| g.radius > 0.))
+            .filter(|g| {
+                let mut ends = crate::deform::serif::corners(path, self.item(id).serifs());
+                !ends.any(|p| p.distance(g.origin) * 1e6 < g.side)
+            })
+            .map(|g| RoundGrip { id, ..g })
     }
     pub fn rounding(&self) -> bool {
-        matches!(self.drag.as_ref().map(|d| &d.mode), Some(Gesture::Round(_)))
+        matches!(
+            self.drag.as_ref().map(|d| &d.mode),
+            Some(Gesture::Round(..))
+        )
     }
     pub fn press_round(&mut self, p: Point, zoom: f64) -> bool {
-        let Some(grip) = self.round_grip() else {
-            return false;
-        };
-        if grip.position(zoom).distance(p) * zoom > 8. {
-            return false;
-        }
-        self.begin(p, Gesture::Round(grip), self.state.clone());
-        self.points = vec![grip.index];
-        true
+        self.press_grip(p, zoom, true)
     }
     pub fn tangent_drag(&self) -> Option<(TangentMode, CurveTarget, bool)> {
         let d = self.drag.as_ref()?;
@@ -506,10 +547,18 @@ impl Editor {
         };
         let offset = self.index.offset(self.doc(), self.item(id).parent);
         let i = self.edit(id);
+        if !i.serifs.is_empty()
+            && let Kind::Path(old) = &i.kind
+            && old.elements().len() != data.elements().len()
+        {
+            let old = i.kind.path(i.rect + offset);
+            i.serifs = crate::deform::serif::transfer(&i.serifs, &old, data, 1e-6)
+        }
         i.kind = kind;
         i.g2_locks = locks;
         i.corner_overrides.clear();
-        i.rect = r - offset;
+        let before = std::mem::replace(&mut i.rect, r - offset);
+        i.carry(before, Affine::IDENTITY);
         self.index.update(&self.state.doc, id);
         true
     }
@@ -629,7 +678,10 @@ impl Editor {
         let before = self.state.clone();
         let path = self.eval(id).path.clone();
         let locks = self.item(id).g2_locks.clone();
-        if !self.grab(id, &path, delta, locks) {
+        let falloff = self
+            .falloff(&path, &self.points)
+            .filter(|_| self.grips.is_empty());
+        if !self.grab(id, &path, delta, locks, falloff.as_ref()) {
             return false;
         }
         let (points, grips) = (self.points.clone(), self.grips.clone());
@@ -649,6 +701,7 @@ impl Editor {
         match &self.drag.as_ref()?.mode {
             Gesture::BoxSelect(r, ..) => Some(*r),
             Gesture::Marquee(m) => m.rect,
+            Gesture::SerifMarquee(m) => m.rect,
             _ => None,
         }
     }
@@ -731,6 +784,11 @@ impl Editor {
                     .any(|fx| fx.sources.contains(&a) || fx.sources.contains(&b))
                 {
                     return Err("先に Pathfinder を Release してから結合してください");
+                }
+                if self.has_effects(a) || self.has_effects(b) {
+                    return Err(
+                        "先に Effects、Serif、Min width を Expand してから結合してください",
+                    );
                 }
                 let oriented = self
                     .other_end
@@ -927,9 +985,11 @@ impl Editor {
         Arc::make_mut(&mut self.state.doc.items[self.index.slots[&id]])
     }
     fn rebuild(&mut self) {
-        self.index = Index::new(self.doc())
+        let blobs = std::mem::take(&mut self.index.blobs);
+        self.index = Index::reusing(self.doc(), blobs)
     }
     fn commit(&mut self, before: State) {
+        self.state.doc.prune_groups();
         if before.doc == self.state.doc {
             return;
         }
@@ -984,6 +1044,7 @@ impl Editor {
                 self.clip(id).is_none_or(|r| r.contains(p))
                     && self.eval(id).hit(self.item(id), p, t)
             })
+            .map(|id| self.source_at(id, p, t))
     }
     fn frame_at(&self, p: Point) -> Option<Id> {
         self.visible(Rect::from_center_size(p, (1., 1.)))
@@ -1009,8 +1070,13 @@ impl Editor {
     }
     pub fn bounds(&self, selection: bool) -> Option<Rect> {
         if selection {
-            self.selected()
-                .iter()
+            // A selected mask stands for everything that it clips. Hidden parts
+            // of a selection do not count beside visible ones.
+            let all = self.selected();
+            let any = all.iter().any(|&id| !self.hidden(id));
+            all.iter()
+                .filter(|&&id| !any || !self.hidden(id))
+                .filter(|&&id| self.masked_by(id).is_none_or(|m| !all.contains(&m)))
                 .map(|&id| self.eval(id).rect)
                 .reduce(|a, b| a.union(b))
         } else {
@@ -1026,23 +1092,16 @@ impl Editor {
         self.radial_corner = None;
         self.clear_anchors();
         let Some(id) = target else {
+            self.scope = None;
             self.state.selection.clear();
             return;
         };
         if !self.index.slots.contains_key(&id) {
             return;
         }
-        let group = self.item(id).group;
+        self.widen_scope(id);
         let frame = self.item(id).kind.frame();
-        let ids = if let Some(g) = group {
-            self.doc()
-                .items()
-                .filter(|i| i.group == Some(g) && !self.hidden(i.id))
-                .map(|i| i.id)
-                .collect()
-        } else {
-            vec![id]
-        };
+        let ids = self.unit(id);
         if !extend || frame || self.selected().iter().any(|&k| self.item(k).kind.frame()) {
             self.state.selection.clear()
         }
@@ -1069,6 +1128,10 @@ impl Editor {
         let Some(r) = self.bounds(true) else {
             return vec![];
         };
+        if let Some(pins) = self.pins() {
+            let place = |(k, p)| (Handle::Pin(k), p);
+            return pins.into_iter().enumerate().map(place).collect();
+        }
         let mut h = Vec::new();
         if self.selected().len() == 1 {
             let item = self.item(self.primary().unwrap());
@@ -1106,6 +1169,12 @@ impl Editor {
         for (i, p) in corners(r).into_iter().enumerate() {
             h.push((Handle::Corner(i), p))
         }
+        if let Some((g, m)) = self.selected_metaball()
+            && self.selected_group() == Some(g)
+        {
+            let at = Point::new(r.x1 + m.reach + 24. / z, r.center().y);
+            h.push((Handle::Reach, at))
+        }
         h
     }
     pub fn handle_at(&self, p: Point, z: f64) -> Option<Handle> {
@@ -1120,7 +1189,11 @@ impl Editor {
     }
     pub fn original(&self) -> Option<Rect> {
         self.drag.as_ref().and_then(|d| {
-            (!matches!(d.mode, Gesture::Create(..) | Gesture::Marquee(_))).then_some(d.bounds)
+            (!matches!(
+                d.mode,
+                Gesture::Create(..) | Gesture::Marquee(_) | Gesture::SerifMarquee(_)
+            ))
+            .then_some(d.bounds)
         })
     }
     fn begin(&mut self, start: Point, mode: Gesture, before: State) {
@@ -1129,7 +1202,7 @@ impl Editor {
             Gesture::Curve(..)
                 | Gesture::Tangent(..)
                 | Gesture::Modal(_)
-                | Gesture::Round(_)
+                | Gesture::Round(..)
                 | Gesture::Scrub(
                     Field::Fillet(_) | Field::HandleAngle | Field::HandleLength,
                     _
@@ -1137,13 +1210,24 @@ impl Editor {
         ) {
             self.refresh_symmetry()
         }
+        let anchors = match &mode {
+            Gesture::Curve(CurveTarget::Anchor(_), _) => true,
+            Gesture::Modal(m) => m.moves_anchors(),
+            _ => false,
+        };
+        let falloff = self
+            .curve_id()
+            .filter(|_| anchors)
+            .and_then(|id| self.falloff(&self.eval(id).path, &self.points));
         // Only a marquee may start without a selection.
-        let empty = matches!(mode, Gesture::Marquee(_)).then(|| Rect::from_points(start, start));
+        let empty = matches!(mode, Gesture::Marquee(_) | Gesture::SerifMarquee(_))
+            .then(|| Rect::from_points(start, start));
         if let Some(bounds) = self.bounds(true).or(empty) {
             self.drag = Some(Drag {
                 start,
                 mode,
                 fillet: None,
+                falloff,
                 previous_points: self.points.clone(),
                 previous_grips: self.grips.clone(),
                 toggle_on_click: None,
@@ -1168,14 +1252,20 @@ impl Editor {
     fn selected_source_at(&self, p: Point, z: f64) -> Option<Id> {
         use kurbo::{ParamCurveNearest, Shape};
         self.selected().iter().rev().copied().find(|&id| {
-            if !self.in_combination(id)
+            let clipped = self
+                .masked_by(id)
+                .is_some_and(|m| !self.selected().contains(&m));
+            if !(self.in_combination(id)
+                || self.is_mask(id)
+                || clipped
+                || self.merged(id).is_some())
                 || self.hidden(id)
                 || self.clip(id).is_some_and(|r| !r.contains(p))
             {
                 return false;
             }
             let i = self.item(id);
-            let path = &self.eval(id).path;
+            let path = self.eval(id).outline();
             let tolerance = 4. / z + i.line_reach(path);
             (i.fill.is_some() && path.winding(p).abs() % 2 == 1)
                 || path
@@ -1213,7 +1303,7 @@ impl Editor {
         self.state = d.before.clone();
         self.state.selection = chosen;
         self.rebuild();
-        if self.place_copy(self.copied(), Vec2::ZERO) {
+        if self.place_copy(self.copied(), Vec2::ZERO, true) {
             d.origin = Some(std::mem::replace(&mut d.before, self.state.clone()));
         }
         self.drag = Some(d);
@@ -1236,7 +1326,7 @@ impl Editor {
                 self.edit_radial_corner(Some(k));
             }
             self.begin(p, Gesture::Handle(h, z), before);
-            if matches!(h, Handle::Corner(_)) {
+            if matches!(h, Handle::Corner(_) | Handle::Pin(_)) {
                 let targets = snap::Magnets::collect(self, z, false);
                 if let Some(d) = &mut self.drag {
                     d.magnets = targets
@@ -1295,9 +1385,18 @@ impl Editor {
                     }
                 }
                 let e = self.eval(id);
-                let pad = item.line_reach(&e.path);
+                if e.merged.is_some() && item.fill.is_some() && meets(e.outline(), area, true) {
+                    return true;
+                }
+                if e.unmasked.is_some() || e.merged.is_some() {
+                    let shown = [&e.fill_area, &e.stroke_area].into_iter().flatten();
+                    let mut shown = shown.chain(e.sides().iter().map(|s| &s.area));
+                    return shown.any(|a| !a.is_empty() && meets(a, area, true));
+                }
+                let pad = item.line_reach(e.outline());
                 !item.kind.frame()
-                    && (meets(&e.path, area.inflate(pad, pad), item.fill.is_some())
+                    && (meets(e.outline(), area.inflate(pad, pad), item.fill.is_some())
+                        || e.sides().iter().any(|s| meets(&s.area, area, true))
                         || e.stroke_area.as_ref().is_some_and(|a| meets(a, area, true)))
             })
             .collect()
@@ -1353,6 +1452,7 @@ impl Editor {
         let Some(mut d) = self.drag.take() else {
             return;
         };
+        self.index.draft = true;
         let r = d.bounds;
         let mut delta = p - d.start;
         if delta.hypot() > 1e-8 {
@@ -1364,7 +1464,7 @@ impl Editor {
             d.retract = None
         }
         if let Gesture::Modal(modal) = &mut d.mode {
-            modal.follow(p, shift);
+            modal.follow(p, shift, bypass);
             self.drag_modal(&mut d);
             self.drag = Some(d);
             return;
@@ -1396,6 +1496,14 @@ impl Editor {
             self.drag = Some(d);
             return;
         }
+        if let Gesture::SerifMarquee(m) = &mut d.mode {
+            if m.rect.is_some() || delta.hypot() >= m.clear {
+                m.rect = Some(Rect::from_points(d.start, p));
+                self.touch_serifs(m)
+            }
+            self.drag = Some(d);
+            return;
+        }
         if let Gesture::Marquee(m) = &mut d.mode {
             if m.rect.is_some() || delta.hypot() >= m.clear {
                 let rect = Rect::from_points(d.start, p);
@@ -1408,7 +1516,7 @@ impl Editor {
                 let touched = self.touched(rect);
                 let groups: HashSet<_> = touched
                     .iter()
-                    .filter_map(|&id| self.item(id).group)
+                    .filter_map(|&id| self.unit_group(id))
                     .collect();
                 let hits: HashSet<_> = touched.into_iter().collect();
                 let added: Vec<_> = self
@@ -1417,8 +1525,8 @@ impl Editor {
                     .filter(|i| {
                         !self.selected().contains(&i.id)
                             && (hits.contains(&i.id)
-                                || i.group.is_some_and(|g| groups.contains(&g))
-                                    && !self.hidden(i.id))
+                                || self.unit_group(i.id).is_some_and(|g| groups.contains(&g))
+                                    && (!self.hidden(i.id) || self.is_mask(i.id)))
                     })
                     .map(|i| i.id)
                     .collect();
@@ -1435,6 +1543,29 @@ impl Editor {
         if let Gesture::Scrub(f @ (Field::HandleAngle | Field::HandleLength), _) = d.mode {
             let delta = p.x - d.start.x;
             self.change_handles(&d.before, f, |old| old + delta);
+            self.drag = Some(d);
+            return;
+        }
+        if let Gesture::Scrub(f @ (Field::Reach | Field::Soften | Field::Smooth), _) = d.mode {
+            let delta = p.x - d.start.x;
+            self.change_metaball(&d.before, f, |old| old + delta);
+            self.drag = Some(d);
+            return;
+        }
+        if let Gesture::Handle(Handle::Reach, _) = d.mode {
+            let delta = p.x - d.start.x;
+            self.change_metaball(&d.before, Field::Reach, |old| old + delta);
+            self.drag = Some(d);
+            return;
+        }
+        if let Gesture::Scrub(Field::Serif(end, param), _) = d.mode {
+            let delta = p.x - d.start.x;
+            self.change_serifs(&d.before, end, param, |old| old + delta);
+            self.drag = Some(d);
+            return;
+        }
+        if matches!(d.mode, Gesture::Serif(_)) {
+            self.drag_serif(&mut d, p, shift, grid, bypass);
             self.drag = Some(d);
             return;
         }
@@ -1464,6 +1595,15 @@ impl Editor {
             let at = src.elements()[k].end_point().unwrap();
             let grid_delta = snap(at + delta) - at;
             delta = d.magnets.adjust(&[at], delta, grid_delta, shift, bypass)
+        } else if let Gesture::Handle(Handle::Pin(k), _) = d.mode
+            && let Some(at) = self.pins_in(&d.before.doc).map(|pins| pins[k])
+        {
+            let grid_delta = snap(at + delta) - at;
+            if delta != Vec2::ZERO {
+                delta = d
+                    .magnets
+                    .adjust(&[at], delta, grid_delta, false, bypass || shift)
+            }
         } else {
             d.magnets.guides.clear()
         }
@@ -1501,8 +1641,10 @@ impl Editor {
                 Gesture::BoxSelect(..)
                 | Gesture::Modal(_)
                 | Gesture::Marquee(_)
+                | Gesture::SerifMarquee(_)
                 | Gesture::Build(_)
-                | Gesture::Pivot(_) => unreachable!(),
+                | Gesture::Pivot(_)
+                | Gesture::Serif(_) => unreachable!(),
                 Gesture::Tangent(ref t, ref path) => {
                     if let Some(new) = t.apply(path, delta, shift) {
                         let mut locks = i.g2_locks.clone();
@@ -1535,9 +1677,10 @@ impl Editor {
                 Gesture::Curve(target, ref path) => {
                     if delta != Vec2::ZERO {
                         let new = match target {
-                            CurveTarget::Anchor(_) => {
-                                path_tools::move_points(path, &self.points, delta)
-                            }
+                            CurveTarget::Anchor(_) => match &d.falloff {
+                                Some(f) => f.apply(self.range, delta),
+                                None => path_tools::move_points(path, &self.points, delta),
+                            },
                             CurveTarget::Segment(k, t) => bend_segment(path, k, t, delta),
                             CurveTarget::Control(..) => unreachable!("handled by Gesture::Tangent"),
                         };
@@ -1548,9 +1691,16 @@ impl Editor {
                     }
                     continue;
                 }
-                Gesture::Round(grip) => {
-                    let radius = (grip.radius + delta.dot(grip.axis)).clamp(0., grip.limit);
-                    d.fillet = self.round_linked(&mut i, grip.index, radius);
+                Gesture::Round(ref grip, ref chosen) => {
+                    let moved = delta.dot(grip.axis);
+                    let radius = self.drag_round(&mut i, grip, chosen.as_deref(), moved, shift);
+                    if id == grip.id {
+                        let single = match grip.corner {
+                            RoundCorner::Path(k) if chosen.is_none() && !shift => k,
+                            _ => usize::MAX,
+                        };
+                        d.fillet = Some((single, radius))
+                    }
                 }
                 Gesture::Scrub(Field::Fillet(index), _) => {
                     d.fillet = self.round_linked(&mut i, index, delta.x);
@@ -1635,6 +1785,12 @@ impl Editor {
                             i.change(Field::CornerRound(k), base + delta.x * zoom * 0.01);
                         }
                     }
+                    Handle::Reach => unreachable!("changes the group"),
+                    Handle::Pin(k) => {
+                        if delta != Vec2::ZERO {
+                            self.drag_pin(&mut i, &d.before.doc, k, delta, shift)
+                        }
+                    }
                     Handle::Power => {
                         if let Kind::Superellipse(n) = i.kind {
                             i.change(Field::Power, n + delta.x * 13. / r.width())
@@ -1675,21 +1831,18 @@ impl Editor {
             if lead.is_some()
                 || matches!(
                     d.mode,
-                    Gesture::Round(_) | Gesture::Scrub(Field::Fillet(_), _)
+                    Gesture::Round(..) | Gesture::Scrub(Field::Fillet(_), _)
                 )
             {
                 self.link(id, &d.before.doc, lead)
             }
         }
-        if self.effects().iter().any(|fx| {
-            fx.sources.iter().any(|&id| {
-                self.selected().contains(&id)
-                    || self
-                        .item(id)
-                        .parent
-                        .is_some_and(|p| self.selected().contains(&p))
-            })
-        }) {
+        if (!self.effects().is_empty() || !self.doc().groups.is_empty())
+            && self
+                .selected()
+                .iter()
+                .any(|&id| self.derived(id) || self.children(id).iter().any(|&c| self.derived(c)))
+        {
             self.index.refresh_effects(&self.state.doc);
         }
         self.drag = Some(d);
@@ -1700,10 +1853,19 @@ impl Editor {
             self.state = d.origin.unwrap_or(d.before);
             self.points = d.previous_points;
             self.grips = d.previous_grips;
+            if let Gesture::SerifMarquee(m) = d.mode {
+                (self.picks, self.tips) = (m.picks, m.tips)
+            }
             self.rebuild()
         }
     }
     pub fn finish(&mut self) {
+        self.finish_drag();
+        if std::mem::take(&mut self.index.draft) {
+            self.index.refresh_effects(&self.state.doc)
+        }
+    }
+    fn finish_drag(&mut self) {
         let Some(mut d) = self.drag.take() else {
             return;
         };
@@ -1725,6 +1887,12 @@ impl Editor {
             }
             return;
         }
+        if let Gesture::SerifMarquee(m) = d.mode {
+            if m.rect.is_none() {
+                self.click_serifs(m)
+            }
+            return;
+        }
         if let Gesture::Build(stroke) = d.mode {
             self.apply_stroke(stroke);
             return;
@@ -1734,14 +1902,27 @@ impl Editor {
         {
             self.clear_anchors()
         }
-        if let Gesture::Round(grip) = &d.mode
+        if let Gesture::Round(..) = &d.mode
+            && self.state.doc != d.before.doc
+            && !d.fillet.is_some_and(|f| f.0 != usize::MAX)
+        {
+            // Several corners changed, and with them the numbers of the anchors.
+            self.clear_anchors()
+        } else if let Gesture::Round(
+            RoundGrip {
+                corner: RoundCorner::Path(index),
+                ..
+            },
+            _,
+        ) = &d.mode
+            && !self.points.is_empty()
             && let Some((_, radius)) = d.fillet
             && let Some(id) = self.curve_id()
         {
             // An arc at the twin may have shifted this corner.
             let mut before = (*d.before.doc.items[self.index.slots[&id]]).clone();
-            if let Some(twin) = self.twin_corner(&before, grip.index)
-                && let Some((_, k)) = before.round_twins(grip.index, twin, radius)
+            if let Some(twin) = self.twin_corner(&before, *index)
+                && let Some((_, k)) = before.round_twins(*index, twin, radius)
             {
                 self.points = vec![k]
             }
@@ -1761,7 +1942,7 @@ impl Editor {
                 locks.retain(|k| !anchors.contains(k));
                 self.replace_with_locks(id, &new, locks);
                 self.link(id, &d.before.doc, Some(Lead::Anchors(&anchors)));
-                if self.in_combination(id) {
+                if self.derived(id) {
                     self.index.refresh_effects(&self.state.doc)
                 }
             }
@@ -1777,7 +1958,7 @@ impl Editor {
         }
         if matches!(d.mode, Gesture::Move) && self.state.doc != d.before.doc {
             let mut changed_parent = false;
-            for id in self.state.selection.clone() {
+            for (id, parent) in self.landing() {
                 if self.item(id).kind.frame() {
                     continue;
                 }
@@ -1791,7 +1972,6 @@ impl Editor {
                 {
                     continue;
                 }
-                let parent = self.frame_at(r.center());
                 if self.item(id).parent == parent {
                     continue;
                 }
@@ -1832,6 +2012,9 @@ impl Editor {
         let mut sources: Vec<_> = self.selected().to_vec();
         if sources.is_empty() {
             return Err("先に図形を選択してください");
+        }
+        if operation.is_some() && sources.iter().any(|&id| self.is_mask(id)) {
+            return Err("先に Release mask でマスクを外してください");
         }
         let existing = self.selected_effect(channel).cloned();
         let before = self.state.clone();
@@ -1887,96 +2070,25 @@ impl Editor {
         self.rebuild();
         Ok(())
     }
-    fn copied(&self) -> (Vec<Item>, Vec<Combination>) {
-        let ids = self.expanded();
-        let effects = self
-            .effects()
-            .iter()
-            .filter(|fx| fx.sources.iter().all(|id| ids.contains(id)))
-            .cloned()
-            .collect();
-        let items = self
-            .doc()
-            .items()
-            .filter(|i| ids.contains(&i.id))
-            .cloned()
-            .map(|mut i| {
-                if i.parent.is_some_and(|p| !ids.contains(&p)) {
-                    i.rect = self.eval(i.id).rect;
-                    i.parent = None
-                }
-                i
-            })
-            .collect();
-        (items, effects)
-    }
     pub fn copy(&mut self) {
         self.clipboard = self.copied()
     }
     pub fn paste(&mut self) {
-        self.insert_copy(self.clipboard.clone(), Vec2::new(24., 24.))
+        self.insert_copy(self.clipboard.clone(), Vec2::new(24., 24.), false)
     }
     pub fn insert(&mut self, items: Vec<Item>, delta: Vec2) {
-        self.insert_copy((items, vec![]), delta)
+        let copied = groups::Copied {
+            items,
+            ..Default::default()
+        };
+        self.insert_copy(copied, delta, false)
     }
-    fn insert_copy(&mut self, copied: (Vec<Item>, Vec<Combination>), delta: Vec2) {
+    fn insert_copy(&mut self, copied: groups::Copied, delta: Vec2, stay: bool) {
         let before = self.state.clone();
-        if self.place_copy(copied, delta) {
+        if self.place_copy(copied, delta, stay) {
             self.commit(before);
             self.rebuild()
         }
-    }
-    /// Add and select copies without touching the history.
-    fn place_copy(&mut self, (items, effects): (Vec<Item>, Vec<Combination>), delta: Vec2) -> bool {
-        if items.is_empty() || items.iter().any(|i| !i.valid()) {
-            return false;
-        }
-        self.clear_anchors();
-        let mut ids = HashMap::new();
-        for i in &items {
-            ids.insert(i.id, self.state.doc.alloc());
-            if let Some(g) = i.group {
-                ids.entry(g).or_insert_with(|| self.state.doc.alloc());
-            }
-        }
-        self.state.selection.clear();
-        for mut i in items {
-            i.id = ids[&i.id];
-            if i.kind.frame() && i.name.len() < 230 {
-                i.name = format!("{} · {}", i.name, i.id)
-            }
-            i.group = i.group.and_then(|g| ids.get(&g).copied());
-            if let Some(p) = i.parent {
-                i.parent = ids.get(&p).copied()
-            } else {
-                i.rect = i.rect + delta;
-                if !i.kind.frame() {
-                    i.parent = self.frame_at(i.rect.center());
-                    i.rect = i.rect - self.index.offset(self.doc(), i.parent)
-                }
-                self.state.selection.push(i.id);
-            }
-            self.state.doc.items.push(Arc::new(i));
-        }
-        for mut fx in effects {
-            for id in &mut fx.sources {
-                *id = ids[id]
-            }
-            let mut parents = self
-                .state
-                .doc
-                .items()
-                .filter(|i| fx.sources.contains(&i.id))
-                .map(|i| i.parent);
-            let first = parents.next();
-            let same = parents.all(|p| Some(p) == first);
-            drop(parents);
-            if same {
-                self.state.doc.combinations.push(fx)
-            }
-        }
-        self.rebuild();
-        true
     }
     pub fn command(&mut self, cmd: Command) {
         self.cancel();
@@ -1985,9 +2097,33 @@ impl Editor {
             return;
         }
         self.clear_anchors();
+        if matches!(cmd, Command::Group | Command::Ungroup) {
+            let _ = if matches!(cmd, Command::Group) {
+                self.group()
+            } else {
+                self.ungroup()
+            };
+            return;
+        }
         if let Command::Set(Field::Points, v) = cmd {
             if v.is_finite() {
                 self.set_points(v)
+            }
+            return;
+        }
+        if let Command::Set(f @ (Field::Reach | Field::Soften | Field::Smooth), v) = cmd {
+            if v.is_finite() {
+                let before = self.state.clone();
+                self.change_metaball(&before, f, |_| v);
+                self.commit(before)
+            }
+            return;
+        }
+        if let Command::Set(Field::Serif(end, param), v) = cmd {
+            if v.is_finite() {
+                let before = self.state.clone();
+                self.change_serifs(&before, end, param, |_| v);
+                self.commit(before)
             }
             return;
         }
@@ -2002,7 +2138,7 @@ impl Editor {
                 } else {
                     Vec2::new(20., 20.)
                 };
-                self.insert_copy(self.copied(), delta);
+                self.insert_copy(self.copied(), delta, true);
                 return;
             }
             Delete => {
@@ -2011,35 +2147,7 @@ impl Editor {
                 self.state.doc.items.retain(|i| !ids.contains(&i.id));
                 self.state.selection.clear()
             }
-            Raise | Lower => {
-                let mut slots: Vec<_> = self
-                    .doc()
-                    .items()
-                    .enumerate()
-                    .filter(|(_, i)| i.parent == self.item(id).parent)
-                    .map(|(k, _)| k)
-                    .collect();
-                if matches!(cmd, Lower) {
-                    slots.reverse()
-                }
-                for w in slots.windows(2).rev() {
-                    if self.selected().contains(&self.doc().items[w[0]].id)
-                        && !self.selected().contains(&self.doc().items[w[1]].id)
-                    {
-                        self.state.doc.items.swap(w[0], w[1])
-                    }
-                }
-            }
-            Group | Ungroup => {
-                let group = if matches!(cmd, Group) && self.selected().len() > 1 {
-                    Some(self.state.doc.alloc())
-                } else {
-                    None
-                };
-                for k in self.state.selection.clone() {
-                    self.edit(k).group = group
-                }
-            }
+            Raise | Lower => self.restack(matches!(cmd, Raise)),
             Clip => {
                 if let Kind::Frame { clip } = &mut self.edit(id).kind {
                     *clip = !*clip
@@ -2059,7 +2167,10 @@ impl Editor {
                 }
             }
             Rename(name) => {
-                if !name.trim().is_empty() {
+                if name.trim().is_empty() {
+                } else if let Some(g) = self.selected_group() {
+                    self.state.doc.groups.get_mut(&g).unwrap().name = name
+                } else {
                     self.edit(id).name = name
                 }
             }

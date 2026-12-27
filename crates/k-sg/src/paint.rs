@@ -66,7 +66,7 @@ impl Cache {
             return Some(mesh.clone());
         }
         let mesh = build(data, map, width)?;
-        if data.elements().len() <= 512
+        if data.elements().len() <= 8192
             && (self.meshes.len() < 256 || self.meshes.contains_key(&key))
         {
             self.meshes
@@ -110,6 +110,16 @@ fn build(
     b.build().ok()
 }
 fn label(w: &mut Window, cx: &mut App, p: Point, text: String, ink: u32) {
+    label_sized(w, cx, p, text, ink, 12.)
+}
+pub(crate) fn label_sized(
+    w: &mut Window,
+    cx: &mut App,
+    p: Point,
+    text: String,
+    ink: u32,
+    size: f32,
+) {
     let text = text.replace(['\n', '\r'], " ");
     let run = TextRun {
         len: text.len(),
@@ -121,14 +131,57 @@ fn label(w: &mut Window, cx: &mut App, p: Point, text: String, ink: u32) {
     };
     let line = w
         .text_system()
-        .shape_line(text.into(), px(12.), &[run], None);
-    let _ = line.paint(pos(p), px(18.), w, cx);
+        .shape_line(text.into(), px(size), &[run], None);
+    let _ = line.paint(pos(p), px(size * 1.5), w, cx);
 }
 impl Studio {
     pub(crate) fn over_round(&self) -> bool {
-        self.editor.round_grip().is_some_and(|g| {
-            g.position(self.camera.zoom).distance(self.cursor) * self.camera.zoom <= 8.
-        })
+        self.hot_grip().is_some()
+    }
+    fn hot_grip(&self) -> Option<RoundGrip> {
+        if !matches!(self.tool, Tool::Select | Tool::Direct) {
+            return None;
+        }
+        let direct = self.tool == Tool::Direct;
+        self.editor.grip_at(self.cursor, self.camera.zoom, direct)
+    }
+    /// Golden rings for all corners that can be rounded. Quiet until the
+    /// pointer comes close, or the anchor of the corner is chosen.
+    fn draw_rings(&self, w: &mut Window, cx: &mut App, map: impl Fn(Point) -> Point) {
+        let (ed, z) = (&self.editor, self.camera.zoom);
+        let direct = self.tool == Tool::Direct;
+        let hot = self.hot_grip().map(|g| (g.id, g.corner));
+        for g in ed.round_grips(z, direct) {
+            let center = map(g.position(z));
+            let active = ed.rounding() || hot == Some((g.id, g.corner));
+            let chosen =
+                direct && matches!(g.corner, RoundCorner::Path(k) if ed.anchors().contains(&k));
+            if active || chosen {
+                let mut line = BezPath::new();
+                line.move_to(map(g.origin));
+                line.line_to(center);
+                path(w, &line, |p| p, Some(1.25), 0xf29a17);
+            }
+            ring(
+                w,
+                center,
+                if active {
+                    16.
+                } else if chosen {
+                    13.
+                } else {
+                    9.5
+                },
+            );
+            if active {
+                let text = if matches!(g.corner, RoundCorner::Radial(_)) {
+                    format!("R  {:.0}%", g.radius * 100.)
+                } else {
+                    format!("R  {:.1}", g.radius)
+                };
+                tag(w, cx, center + Vec2::new(13., -12.), text)
+            }
+        }
     }
     /// Use the same screen-space geometry for drawing and hit testing. Do not
     /// put a badge over a control point, even at a low zoom.
@@ -231,6 +284,13 @@ impl Studio {
                     i += 1.;
                 }
             }
+            // Everything that a click would select. A mask stands for its content.
+            let mut hovered = match self.hover {
+                Some(id) if self.tool == Tool::Select => ed.unit(id),
+                hover => hover.into_iter().collect(),
+            };
+            let all = hovered.clone();
+            hovered.retain(|&id| ed.masked_by(id).is_none_or(|m| !all.contains(&m)));
             for id in visible {
                 let i = ed.item(id);
                 let e = ed.eval(id);
@@ -258,6 +318,14 @@ impl Studio {
                         let tint =
                             |c: u32, alpha: f64| rgba((c << 8) | (alpha * 255.).round() as u32);
                         if let Some(c) = i.fill {
+                            for (k, side) in e.sides().iter().enumerate() {
+                                if !side.area.is_empty() {
+                                    let ink = tint(side.color(c), i.appearance.fill_alpha);
+                                    // Reserved keys above the document IDs, like for lines.
+                                    let key = id | ((k as Id + 1) << 56) | (1 << 61);
+                                    self.cache.draw(w, key, &side.area, map, None, ink)
+                                }
+                            }
                             let ink = tint(c, i.appearance.fill_alpha);
                             match i.kind {
                                 _ if e.fill_area.is_some() => {
@@ -265,6 +333,9 @@ impl Studio {
                                     if !area.is_empty() {
                                         self.cache.draw(w, id, area, map, None, ink)
                                     }
+                                }
+                                _ if e.is_deformed() => {
+                                    self.cache.draw(w, id, e.outline(), map, None, ink)
                                 }
                                 Kind::Frame { .. } => w.paint_quad(fill(bounds(r), ink)),
                                 Kind::Rectangle { radius } => {
@@ -294,12 +365,18 @@ impl Studio {
                                     self.cache.draw(w, id | (1 << 63), area, map, None, ink)
                                 }
                             } else {
-                                self.cache.draw(w, id, &e.path, map, Some(i.width * z), ink)
+                                self.cache
+                                    .draw(w, id, e.outline(), map, Some(i.width * z), ink)
                             }
                         }
-                        if self.hover == Some(id) && !ed.selected().contains(&id) && !ed.dragging()
-                        {
-                            path(w, &e.path, map, Some(1.5), theme.accent)
+                        if hovered.contains(&id) && !ed.selected().contains(&id) && !ed.dragging() {
+                            let shape = match ed.flowing(id) {
+                                Some(whole) if self.tool == Tool::Select => whole,
+                                _ => Some(e.outline()),
+                            };
+                            if let Some(shape) = shape {
+                                path(w, shape, map, Some(1.5), theme.accent)
+                            }
                         }
                     },
                 );
@@ -338,17 +415,25 @@ impl Studio {
                 self.draw_pen(w, map, theme.accent);
                 return;
             }
-            if matches!(self.tool, Tool::Build | Tool::Pivot) {
+            if matches!(self.tool, Tool::Build | Tool::Pivot | Tool::Serif) {
                 for &id in ed.selected() {
                     if !ed.item(id).kind.frame() {
                         // A second reserved key keeps this outline apart from the item's stroke.
                         let ink = rgb(theme.accent);
-                        self.cache
-                            .draw(w, id | (1 << 62), &ed.eval(id).path, map, Some(1.35), ink);
+                        self.cache.draw(
+                            w,
+                            id | (1 << 62),
+                            ed.eval(id).outline(),
+                            map,
+                            Some(1.35),
+                            ink,
+                        );
                     }
                 }
                 if self.tool == Tool::Build {
                     self.draw_builder(w, map, theme.accent)
+                } else if self.tool == Tool::Serif {
+                    self.draw_serifs(w, cx, map)
                 } else {
                     self.draw_pivots(w, cx, map, theme.accent)
                 }
@@ -363,6 +448,9 @@ impl Studio {
             {
                 let data = &ed.eval(id).path;
                 path(w, data, map, Some(1.35), theme.accent);
+                if ed.eval(id).is_deformed() {
+                    path(w, ed.eval(id).outline(), map, Some(1.), theme.muted)
+                }
                 if self.comb {
                     let (teeth, envelope) = curvature_comb(data, z, 1.);
                     if !teeth.is_empty() {
@@ -373,6 +461,9 @@ impl Studio {
                 let handles = curve_handles(data);
                 if !preview {
                     self.draw_symmetry(w, map, id, &handles)
+                }
+                if !preview && self.scrub.is_none() {
+                    self.draw_influence(w, map)
                 }
                 let mut guide = BezPath::new();
                 for h in &handles {
@@ -535,36 +626,8 @@ impl Studio {
                 if let Some(t) = transform {
                     self.draw_transform(w, cx, map, t)
                 }
-                if !preview && let Some(g) = ed.round_grip() {
-                    let center = map(g.position(z));
-                    let hot = ed.rounding() || self.over_round();
-                    let mut line = BezPath::new();
-                    line.move_to(map(g.origin));
-                    line.line_to(center);
-                    path(w, &line, |p| p, Some(1.25), 0xf29a17);
-                    let d = if hot { 16. } else { 13. };
-                    w.paint_quad(quad(
-                        bounds(Rect::from_center_size(center, (d, d))),
-                        px(9.),
-                        rgb(0xffffff),
-                        px(3.),
-                        rgb(0xeb9312),
-                        BorderStyle::Solid,
-                    ));
-                    if hot {
-                        let p = center + Vec2::new(13., -12.);
-                        w.paint_quad(
-                            fill(bounds(Rect::from_origin_size(p, (78., 24.))), rgb(0x332c21))
-                                .corner_radii(px(5.)),
-                        );
-                        label(
-                            w,
-                            cx,
-                            p + Vec2::new(8., 3.),
-                            format!("R  {:.1}", g.radius),
-                            0xffce65,
-                        );
-                    }
+                if !preview {
+                    self.draw_rings(w, cx, map)
                 }
                 if let Some((rect, j, locked)) = self.joint_badge() {
                     let conflict = locked && j.continuity != Continuity::Smooth;
@@ -588,8 +651,55 @@ impl Studio {
                 return;
             }
             for &id in ed.selected() {
-                if ed.in_combination(id) {
-                    path(w, &ed.eval(id).path, map, Some(1.15), theme.accent);
+                let clipped = ed
+                    .masked_by(id)
+                    .is_some_and(|m| !ed.selected().contains(&m));
+                if ed.in_combination(id) || ed.is_mask(id) || clipped || ed.merged(id).is_some() {
+                    path(w, ed.eval(id).outline(), map, Some(1.15), theme.accent);
+                }
+            }
+            // Handles belong to the source, so show where it is.
+            if ed.pinned().is_none() {
+                for &id in ed.selected() {
+                    if ed.eval(id).is_deformed() {
+                        path(w, &ed.eval(id).path, map, Some(1.), theme.muted)
+                    }
+                }
+            }
+            if let Some(pins) = ed.pins().filter(|_| ed.marquee().is_none()) {
+                let moving = ed.dragging();
+                let mut quad = BezPath::new();
+                quad.move_to(pins[0]);
+                pins[1..].iter().for_each(|&p| quad.line_to(p));
+                quad.close_path();
+                path(w, &quad, map, Some(1.5), theme.accent);
+                for (k, p) in pins.into_iter().enumerate() {
+                    let hot = self.hot == Some(Handle::Pin(k));
+                    marker_sized(w, map(p), if hot { 15. } else { 12. }, hot, theme.accent);
+                    if hot && moving {
+                        let text = format!("X {:.1}   Y {:.1}", p.x, p.y);
+                        tag(w, cx, map(p) + Vec2::new(14., -32.), text)
+                    }
+                }
+                return;
+            }
+            if let Some(halo) = ed.halo() {
+                path(w, halo, map, Some(1.25), 0xf29a17)
+            }
+            // The entered group, as long as something in it is selected.
+            if let Some(g) = ed.scope() {
+                let around = |&id: &Id| ed.doc().chain(ed.item(id)).any(|k| k == g);
+                let shown = ed.doc().items().map(|i| i.id).filter(around);
+                let area = shown
+                    .filter(|&id| !ed.hidden(id) && ed.masked_by(id).is_none())
+                    .map(|id| ed.eval(id).rect)
+                    .reduce(|a, b| a.union(b));
+                if let Some(r) = area {
+                    let r = screen(r).inflate(8., 8.);
+                    w.paint_quad(
+                        outline(bounds(r), rgb(theme.muted), BorderStyle::Dashed)
+                            .corner_radii(px(4.)),
+                    )
                 }
             }
             if let Some((at, angle)) = ed.pivoting() {
@@ -617,7 +727,11 @@ impl Studio {
                 let sr = screen(r);
                 w.paint_quad(outline(bounds(sr), rgb(theme.accent), BorderStyle::Solid));
                 if ed.selected().len() > 1 {
-                    for &id in ed.selected() {
+                    let clipped =
+                        |id: Id| ed.masked_by(id).is_some_and(|m| ed.selected().contains(&m));
+                    // Outlines show the parts of a metaball already.
+                    let plain = |id: Id| !clipped(id) && ed.merged(id).is_none();
+                    for &id in ed.selected().iter().filter(|&&id| plain(id)) {
                         w.paint_quad(outline(
                             bounds(screen(ed.eval(id).rect)),
                             rgba(0x6674e785),
@@ -632,6 +746,31 @@ impl Studio {
                 };
                 for (handle, p) in handles {
                     let p = map(p);
+                    if matches!(handle, Handle::Radius(_)) {
+                        ring(w, p, if self.hot == Some(handle) { 16. } else { 9.5 });
+                        continue;
+                    }
+                    if handle == Handle::Reach {
+                        let active = self.hot == Some(handle) || ed.halo().is_some();
+                        let mut line = BezPath::new();
+                        line.move_to((sr.x1, p.y));
+                        line.line_to(p);
+                        path(w, &line, |p| p, Some(1.25), 0xf29a17);
+                        let d = if active { 16. } else { 13. };
+                        w.paint_quad(quad(
+                            bounds(Rect::from_center_size(p, (d, d))),
+                            px(9.),
+                            rgb(0xeb9312),
+                            px(2.),
+                            rgb(0xffffff),
+                            BorderStyle::Solid,
+                        ));
+                        if active && let Some((_, m)) = ed.selected_metaball() {
+                            let text = format!("Reach  {:.1}", m.reach);
+                            tag(w, cx, p + Vec2::new(13., -12.), text)
+                        }
+                        continue;
+                    }
                     let selected =
                         matches!(handle, Handle::Round(k) if ed.radial_corner() == Some(k));
                     let hot = self.hot == Some(handle) || selected;
@@ -689,7 +828,9 @@ impl Studio {
                         BorderStyle::Solid,
                     ));
                 }
-                if ed.dragging() && ed.marquee().is_none() {
+                self.draw_rings(w, cx, map);
+                if ed.dragging() && ed.marquee().is_none() && !ed.rounding() && ed.halo().is_none()
+                {
                     let p = Point::new(sr.center().x - 48., sr.y1 + 12.);
                     w.paint_quad(
                         fill(
@@ -710,6 +851,25 @@ impl Studio {
         });
     }
 }
+/// Colors of the two ends of a side, on the canvas and in the inspector.
+pub(crate) const SERIF_ENDS: [u32; 2] = [0xd97e00, 0x5566e8];
+/// The handle of a corner that can be rounded.
+fn ring(w: &mut Window, center: Point, size: f64) {
+    w.paint_quad(quad(
+        bounds(Rect::from_center_size(center, (size, size))),
+        px(9.),
+        rgb(0xffffff),
+        px(if size < 12. { 2. } else { 3. }),
+        rgb(0xeb9312),
+        BorderStyle::Solid,
+    ))
+}
+fn tag(w: &mut Window, cx: &mut App, p: Point, text: String) {
+    let width = 24. + text.chars().count() as f64 * 6.8;
+    let area = Rect::from_origin_size(p, (width, 24.));
+    w.paint_quad(fill(bounds(area), rgb(0x332c21)).corner_radii(px(5.)));
+    label(w, cx, p + Vec2::new(8., 3.), text, 0xffce65)
+}
 fn marker(w: &mut Window, p: Point, round: bool, active: bool, accent: u32) {
     let size = if active { 10. } else { 8. };
     let (inside, edge) = if active || round {
@@ -722,6 +882,22 @@ fn marker(w: &mut Window, p: Point, round: bool, active: bool, accent: u32) {
         px(if round { 6. } else { 1. }),
         rgb(inside),
         px(1.5),
+        rgb(edge),
+        BorderStyle::Solid,
+    ))
+}
+/// A round pin that stands out from the square handles of a box.
+fn marker_sized(w: &mut Window, p: Point, size: f64, active: bool, accent: u32) {
+    let (inside, edge) = if active {
+        (accent, 0xffffff)
+    } else {
+        (0xffffff, accent)
+    };
+    w.paint_quad(quad(
+        bounds(Rect::from_center_size(p, (size, size))),
+        px(9.),
+        rgb(inside),
+        px(2.5),
         rgb(edge),
         BorderStyle::Solid,
     ))
@@ -755,6 +931,91 @@ impl Studio {
         let ink = if erase { 0xe5344d } else { accent };
         for k in chosen {
             emphasize(w, &self.editor.regions()[k].path, map, ink)
+        }
+    }
+    fn draw_serifs(&self, w: &mut Window, cx: &mut App, map: impl Fn(Point) -> Point + Copy) {
+        let theme = self.theme();
+        let (ed, z) = (&self.editor, self.camera.zoom);
+        // The sides belong to the source.
+        for &id in ed.selected() {
+            if ed.eval(id).is_deformed() {
+                path(w, &ed.eval(id).path, map, Some(1.), theme.muted)
+            }
+        }
+        let bold = |w: &mut Window, line: &BezPath, ink| {
+            path(w, line, map, Some(5.5), 0xffffff);
+            path(w, line, map, Some(3.), ink)
+        };
+        let idle = self.pointing() && !ed.dragging();
+        let hot = ed
+            .pulling_serif()
+            .or_else(|| ed.serif_handle_at(self.cursor, z).filter(|_| idle));
+        for (_, tips) in ed.serif_tips() {
+            for p in tips {
+                marker(w, map(p), true, false, theme.muted)
+            }
+        }
+        for e in ed.serif_edges() {
+            bold(w, &e.line, 0xef408c)
+        }
+        if hot.is_none()
+            && idle
+            && let Some(e) = ed.serif_edge_at(self.cursor, z)
+            && !ed.serif_edges().contains(&e)
+        {
+            bold(w, &e.line, theme.accent)
+        }
+        let handles = ed.serif_handles();
+        let chosen = ed.chosen_serif_handles();
+        let ink = |end: usize| SERIF_ENDS[end];
+        for h in handles.iter().filter(|h| h.part == SerifPart::Knee) {
+            // Both sides of the curve hang on this point.
+            for k in handles
+                .iter()
+                .filter(|k| k.beside(h) && k.part != SerifPart::Knee)
+            {
+                let mut line = BezPath::new();
+                line.move_to(map(k.at));
+                line.line_to(map(h.at));
+                path(w, &line, |p| p, Some(1.), ink(h.end))
+            }
+        }
+        for h in &handles {
+            let same = |k: &SerifHandle| k.beside(h) && k.part == h.part;
+            let on = hot.as_ref().is_some_and(same) || chosen.iter().any(same);
+            let p = map(h.at);
+            match h.part {
+                SerifPart::Tip => {
+                    marker_sized(w, p, if on { 15. } else { 12. }, on, ink(h.end));
+                    let name = ["A", "B"][h.end];
+                    label(
+                        w,
+                        cx,
+                        p + Vec2::new([-13., 5.][h.end], -28.),
+                        name.into(),
+                        ink(h.end),
+                    )
+                }
+                SerifPart::Root => marker(w, p, false, on, ink(h.end)),
+                SerifPart::Knee => marker(w, p, true, on, ink(h.end)),
+            }
+        }
+        if ed.dragging()
+            && let Some(h) = hot
+        {
+            let text = match h.part {
+                SerifPart::Root => ed.picked_serif().map(|s| {
+                    let reach = s.get(h.end, SerifParam::Reach);
+                    format!("Reach  {:.0}%", reach * 100.)
+                }),
+                _ => Some(format!("X {:.1}   Y {:.1}", h.at.x, h.at.y)),
+            };
+            if let Some(text) = text {
+                tag(w, cx, map(h.at) + Vec2::new(14., -32.), text)
+            }
+        }
+        if let Some(t) = ed.transforming() {
+            self.draw_transform(w, cx, map, t)
         }
     }
     fn draw_pivots(
@@ -896,6 +1157,11 @@ impl Studio {
                 format!("X  {:+.1}   Y  {:+.1}", t.delta.x, t.delta.y),
             ),
         };
+        let mut text = text;
+        if let Some(other) = self.editor.parallel_to() {
+            path(w, other, map, Some(3.), 0xef408c);
+            text += "   Parallel"
+        }
         if !line.elements().is_empty() {
             path(w, &line, |p| p, Some(1.2), ink)
         }
@@ -905,6 +1171,32 @@ impl Studio {
             fill(bounds(Rect::from_origin_size(p, (width, 24.))), rgb(ink)).corner_radii(px(5.)),
         );
         label(w, cx, p + Vec2::new(9., 2.), text, 0xffffff);
+    }
+    /// Which part of the outline moves along with an anchor, and how much.
+    fn draw_influence(&self, w: &mut Window, map: impl Fn(Point) -> Point + Copy) {
+        const INK: u32 = 0x00a5e0;
+        let hover = match self.curve_hover {
+            Some(CurveTarget::Anchor(k)) => Some(k),
+            _ => None,
+        };
+        let Some(influence) = self.editor.influence(hover) else {
+            return;
+        };
+        if let Some(line) = build(&influence.outline, map, Some(6.)) {
+            w.paint_path(line, rgba((INK << 8) | 0x70))
+        }
+        // A larger disc follows more closely.
+        for (p, weight) in influence.anchors {
+            let d = 12. + 20. * weight;
+            w.paint_quad(quad(
+                bounds(Rect::from_center_size(map(p), (d, d))),
+                px((d / 2.) as f32),
+                rgba((INK << 8) | 0x66),
+                px(1.5),
+                rgb(INK),
+                BorderStyle::Solid,
+            ))
+        }
     }
     /// The axis or center, what follows, and where the active points reappear.
     fn draw_symmetry(

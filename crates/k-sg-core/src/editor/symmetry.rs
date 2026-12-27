@@ -1,5 +1,6 @@
 //! Keep symmetric artwork symmetric while its points and handles are edited.
 use super::*;
+use crate::deform::serif;
 use crate::symmetry::{Matching, Net, Symmetry, between, own, repeat, settle};
 
 /// What currently follows the edited outline.
@@ -264,13 +265,19 @@ impl Editor {
                     if changed {
                         let path = symmetry.affine() * self.eval(id).path.clone();
                         let locks = self.item(id).g2_locks.clone();
+                        let serifs = self.partner_serifs(id, other, before, symmetry);
+                        self.edit(other).serifs.clear();
                         self.store_curve(other, &path, locks);
+                        if !serifs.is_empty() {
+                            self.edit(other).serifs = serifs;
+                            self.index.update(&self.state.doc, other)
+                        }
                     } else {
                         let slot = self.index.slots[&other];
                         self.state.doc.items[slot] = before.items[slot].clone();
                         self.index.update(&self.state.doc, other);
                     }
-                    if self.in_combination(other) {
+                    if self.derived(other) {
                         self.index.refresh_effects(&self.state.doc)
                     }
                 }
@@ -284,6 +291,33 @@ impl Editor {
             _ => (),
         }
         self.links = links;
+    }
+    /// The endings of a partner on its new outline, which has the anchors of the
+    /// edited shape instead of its own.
+    fn partner_serifs(
+        &self,
+        id: Id,
+        other: Id,
+        before: &Document,
+        symmetry: Symmetry,
+    ) -> Vec<Serif> {
+        let [lead, partner] = [id, other].map(|k| &before.items[self.index.slots[&k]]);
+        if partner.serifs.is_empty() {
+            return vec![];
+        }
+        let outline = |i: &Item| {
+            let rect = i.rect + self.index.offset(self.doc(), i.parent);
+            i.kind.path_with_corners(rect, &i.corner_overrides)
+        };
+        let source = outline(lead);
+        let image = symmetry.affine() * source.clone();
+        let serifs = serif::transfer(&partner.serifs, &outline(partner), &image, 1e-3);
+        let now = &self.eval(id).path;
+        if now.elements().len() == source.elements().len() {
+            return serifs;
+        }
+        let new = symmetry.affine() * now.clone();
+        serif::transfer(&serifs, &image, &new, 1e-6)
     }
     fn mirror_side(
         &mut self,

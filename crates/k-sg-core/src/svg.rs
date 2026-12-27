@@ -67,12 +67,23 @@ impl Editor {
                 .filter(|i| self.selected().contains(&i.id) && !self.hidden(i.id))
             {
                 let e = self.eval(i.id);
-                let pad = i.line_reach(&e.path);
-                let rect = if e.fill_area.is_some() || e.stroke_area.is_some() {
+                let pad = i.line_reach(e.outline());
+                let shown = |a: &Option<BezPath>| a.as_ref().is_some_and(|p| !p.is_empty());
+                let clipped = e.unmasked.is_some() || e.merged.is_some();
+                if self.is_mask(i.id) || clipped && !shown(&e.fill_area) && !shown(&e.stroke_area) {
+                    continue;
+                }
+                let rect = if e.merged.is_some() {
+                    let areas = [&e.fill_area, &e.stroke_area].into_iter().flatten();
+                    let boxes = areas.filter(|a| !a.is_empty()).map(|a| a.bounding_box());
+                    boxes.reduce(|a, b| a.union(b)).unwrap_or(e.rect)
+                } else if e.fill_area.is_some() || e.stroke_area.is_some() {
                     e.extent()
                 } else {
-                    e.path.bounding_box().inflate(pad, pad)
+                    e.outline().bounding_box().inflate(pad, pad)
                 };
+                let sides = e.sides().iter().filter(|s| !s.area.is_empty());
+                let rect = sides.fold(rect, |r, s| r.union(s.area.bounding_box()));
                 extent = Some(extent.map_or(rect, |e| e.union(rect)));
                 ids.push(i.id);
             }
@@ -83,53 +94,97 @@ impl Editor {
             r.width(),
             r.height()
         );
+        let shift = Affine::translate(-r.origin().to_vec2());
+        // Masks around the current item, outermost first.
+        let mut open: Vec<Id> = vec![];
         for id in ids {
+            // What happens inside of a metaball is part of its outline.
+            let merged = self.merged(id);
+            let mut around: Vec<_> = self
+                .doc()
+                .chain(self.item(id))
+                .skip_while(|&g| merged.is_some_and(|m| m != g))
+                .filter_map(|g| self.doc().active_mask(g, |m| !self.item(m).hidden))
+                .collect();
+            around.reverse();
+            if around.contains(&id) || merged.is_some() && !self.eval(id).owner {
+                continue;
+            }
+            let keep = open.iter().zip(&around).take_while(|(a, b)| a == b).count();
+            for _ in keep..open.len() {
+                out.push_str("\n</g>")
+            }
+            for m in &around[keep..] {
+                let path = (shift * self.eval(*m).outline()).to_svg();
+                write!(out, "\n<clipPath id=\"mask{m}\"><path d=\"{path}\" clip-rule=\"evenodd\"/></clipPath>\n<g clip-path=\"url(#mask{m})\">").unwrap()
+            }
+            open = around;
             let i = self.item(id);
             if i.fill.is_none() && i.stroke.is_none() {
                 continue;
             }
             let e = self.eval(id);
-            let tr = Affine::translate(-r.origin().to_vec2());
+            let (fill_area, stroke_area) = match e.unmasked.as_deref() {
+                Some([fill, stroke]) => (fill, stroke),
+                None => (&e.fill_area, &e.stroke_area),
+            };
+            let outline = e.merged_area().map(metaball::trace);
             let a = i.appearance;
             let (cap, join) = (
                 format!("{:?}", a.cap).to_lowercase(),
                 format!("{:?}", a.join).to_lowercase(),
             );
-            let stroke_fx = self.effects().iter().any(|fx| {
-                fx.channel == Channel::Stroke
-                    && fx.sources.contains(&id)
-                    && !self.hidden(fx.sources[0])
-            });
+            let stroke_fx = merged.is_none()
+                && self.effects().iter().any(|fx| {
+                    fx.channel == Channel::Stroke
+                        && fx.sources.contains(&id)
+                        && !self.hidden(fx.sources[0])
+                });
             // SVG lines are always centered, so write the others as areas.
-            let one_sided = !stroke_fx && i.line_side(&e.path) != Align::Center;
+            let shape = outline.as_ref().unwrap_or(e.outline());
+            let one_sided = !stroke_fx && i.line_side(shape) != Align::Center;
             let raw_stroke = if stroke_fx || one_sided {
                 None
             } else {
                 i.stroke
             };
-            let fill = e
-                .fill_area
+            let fill = fill_area
                 .as_ref()
                 .map_or(i.fill, |p| (!p.is_empty()).then_some(i.fill).flatten());
             let mut emit = |p: &BezPath, f: Option<u32>, alpha: f64, s: Option<u32>| {
                 if p.is_empty() || (f.is_none() && s.is_none()) {
                     return;
                 }
-                let path = tr * p;
+                let path = shift * p;
                 write!(out,"\n  <path d=\"{}\" fill=\"{}\" fill-rule=\"evenodd\" stroke=\"{}\" stroke-width=\"{}\" fill-opacity=\"{}\" stroke-opacity=\"{}\" stroke-linecap=\"{}\" stroke-linejoin=\"{}\"/>",path.to_svg(),paint(f),paint(s),i.width,alpha,a.stroke_alpha,cap,join).unwrap();
             };
-            if let Some(area) = &e.fill_area {
-                emit(area, fill, a.fill_alpha, None);
-                emit(&e.path, None, 1., raw_stroke);
-            } else {
-                emit(&e.path, fill, a.fill_alpha, raw_stroke);
+            if merged.is_none() && fill_area.is_none() {
+                for s in &e.relief {
+                    emit(&s.area, i.fill.map(|c| s.color(c)), a.fill_alpha, None)
+                }
             }
-            if stroke_fx && let Some(area) = &e.stroke_area {
+            if outline.is_some() {
+                if i.fill.is_some() {
+                    emit(shape, i.fill, a.fill_alpha, raw_stroke);
+                } else {
+                    emit(shape, i.stroke, a.stroke_alpha, None);
+                    continue;
+                }
+            } else if let Some(area) = fill_area {
+                emit(area, fill, a.fill_alpha, None);
+                emit(e.outline(), None, 1., raw_stroke);
+            } else {
+                emit(e.outline(), fill, a.fill_alpha, raw_stroke);
+            }
+            if stroke_fx && let Some(area) = stroke_area {
                 emit(area, i.stroke, a.stroke_alpha, None);
             }
             if one_sided && i.stroke.is_some() {
-                emit(&stroke_shape(i, &e.path), i.stroke, a.stroke_alpha, None);
+                emit(&stroke_shape(i, shape), i.stroke, a.stroke_alpha, None);
             }
+        }
+        for _ in open {
+            out.push_str("\n</g>")
         }
         out.push_str("\n</svg>\n");
         Ok(out)
@@ -181,11 +236,15 @@ fn read_node(
         return Err("SVG の入れ子が深すぎます".into());
     }
     let tag = n.tag_name().name();
-    if matches!(tag, "title" | "desc" | "metadata") {
+    // Clip paths are read where they are used.
+    if matches!(tag, "title" | "desc" | "metadata" | "clipPath") {
         return Ok(());
     }
+    let mut mask = None;
     for a in n.attributes() {
         match a.name() {
+            "clip-path" if a.value() != "none" => mask = Some(a.value()),
+            "clip-path" => (),
             "fill" => style.fill = color(a.value())?,
             "stroke" => style.stroke = color(a.value())?,
             "fill-opacity" => style.appearance.fill_alpha = number(a.value())?,
@@ -215,18 +274,105 @@ fn read_node(
                 style.transform *= Affine::new([t.a, t.b, t.c, t.d, t.e, t.f]);
             }
             "id" | "x" | "y" | "width" | "height" | "cx" | "cy" | "rx" | "ry" | "r" | "viewBox"
-            | "d" | "points" | "version" | "fill-rule" => (),
+            | "d" | "points" | "version" | "fill-rule" | "clip-rule" => (),
             other => return Err(format!("対応していない SVG の属性です: {other}")),
         }
     }
+    if let Some(reference) = mask {
+        return read_masked(n, reference, style, d, depth);
+    }
+    read_content(n, style, d, depth)
+}
+/// A clipped element becomes a group with the clip path as its mask in front.
+fn read_masked(
+    n: roxmltree::Node,
+    reference: &str,
+    mut style: Style,
+    d: &mut Document,
+    depth: usize,
+) -> Result<(), String> {
+    let key = reference
+        .trim()
+        .strip_prefix("url(#")
+        .and_then(|v| v.strip_suffix(')'));
+    let clip = n
+        .document()
+        .descendants()
+        .find(|c| c.tag_name().name() == "clipPath" && key.is_some() && c.attribute("id") == key)
+        .ok_or("clip-path の参照先がありません")?;
+    let mut shapes = clip
+        .children()
+        .filter(|c| c.is_element() && !matches!(c.tag_name().name(), "title" | "desc"));
+    let (Some(shape), None) = (shapes.next(), shapes.next()) else {
+        return Err("図形が1つだけの clipPath に対応しています".into());
+    };
+    if shape.tag_name().name() == "g"
+        || clip.attributes().any(|a| match a.name() {
+            "id" => false,
+            "clipPathUnits" => a.value() != "userSpaceOnUse",
+            _ => true,
+        })
+    {
+        return Err("対応していない clipPath です".into());
+    }
+    let g = d.alloc();
+    d.groups.insert(
+        g,
+        Group {
+            name: n.attribute("id").unwrap_or("Mask").into(),
+            parent: style.group,
+            ..Default::default()
+        },
+    );
+    style.group = Some(g);
+    let count = d.items.len();
+    if n.tag_name().name() == "g" {
+        for child in n.children().filter(|c| c.is_element()) {
+            read_node(child, style, d, depth + 1)?
+        }
+    } else {
+        read_content(n, style, d, depth)?
+    }
+    if d.items.len() == count {
+        return Ok(());
+    }
+    let mask = Style {
+        fill: Some(0),
+        stroke: None,
+        appearance: Default::default(),
+        ..style
+    };
+    read_node(shape, mask, d, depth + 1)?;
+    // A clip path with its own clip path sits in a group and cannot be a mask.
+    let last = d.items.last().filter(|i| i.group == Some(g));
+    let id = last.ok_or("対応していない clipPath です")?.id;
+    d.groups.get_mut(&g).unwrap().mask = Some(id);
+    Ok(())
+}
+fn read_content(
+    n: roxmltree::Node,
+    mut style: Style,
+    d: &mut Document,
+    depth: usize,
+) -> Result<(), String> {
+    let tag = n.tag_name().name();
     let attr = |key: &str| number(n.attribute(key).unwrap_or("0"));
     let path = match tag {
         "g" | "svg" => {
             if tag == "svg" && depth > 0 {
                 return Err("入れ子の svg 要素には対応していません".into());
             }
-            if depth > 0 && style.group.is_none() {
-                style.group = Some(d.alloc())
+            if depth > 0 {
+                let g = d.alloc();
+                d.groups.insert(
+                    g,
+                    Group {
+                        name: n.attribute("id").unwrap_or("Group").into(),
+                        parent: style.group,
+                        ..Default::default()
+                    },
+                );
+                style.group = Some(g)
             }
             for child in n.children().filter(|c| c.is_element()) {
                 read_node(child, style, d, depth + 1)?
@@ -312,6 +458,7 @@ pub fn import_svg(text: &str) -> Result<Document, String> {
         &mut d,
         0,
     )?;
+    d.prune_groups();
     d.validate()?;
     let content = d
         .items()

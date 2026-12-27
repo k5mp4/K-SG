@@ -25,7 +25,7 @@ impl Editor {
             .iter()
             .filter_map(|&id| {
                 let (kind, rect) =
-                    normalize_path(&stroke_shape(self.item(id), &self.eval(id).path))?;
+                    normalize_path(&stroke_shape(self.item(id), self.eval(id).outline()))?;
                 Some((id, kind, rect))
             })
             .collect();

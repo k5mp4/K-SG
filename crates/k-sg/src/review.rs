@@ -2,7 +2,7 @@
 //! Run with `--review [scene]` to try them by hand or `--review-capture [scene]`
 //! to save pictures. Normal editing never reads the scripts.
 use super::*;
-use gpui::{AsyncWindowContext, Keystroke, Modifiers, PlatformInput, WeakEntity, div, point, rgb};
+use gpui::{AsyncWindowContext, Keystroke, PlatformInput, WeakEntity, div, point, rgb};
 use std::{path::Path, time::Duration};
 
 const FOLDER: &str = "reviews";
@@ -19,6 +19,10 @@ enum Step {
     Up,
     /// Notches of the mouse wheel. Positive zooms in.
     Wheel(f64),
+    /// Explain the next steps while a demo plays.
+    Say(String),
+    /// Press twice, as in a double click.
+    Twice(Point),
     Shot(String),
     Shapes(usize),
     Points(usize),
@@ -28,6 +32,13 @@ enum Step {
     SetAnchors(f64),
     SetField(Field, f64),
     SetSide(Align),
+    Effect(EffectEdit),
+    SerifStyle(SerifStyle),
+    /// Exchange both ends of the chosen endings.
+    SwapSerif,
+    Serifs(usize),
+    /// Open or close the effects to choose from.
+    AddEffect,
     /// Direction of the base handle in degrees.
     Angle(f64),
     Selected(usize),
@@ -89,11 +100,105 @@ impl Scene {
                 "drag" => steps.push(Step::Drag(at()?)),
                 "wheel" => steps.push(Step::Wheel(rest.parse().map_err(|_| fail("notches"))?)),
                 "up" => steps.push(Step::Up),
+                "say" => steps.push(Step::Say(rest.into())),
+                "double" => steps.push(Step::Twice(at()?)),
                 "click" => steps.extend([Step::Down(at()?), Step::Up]),
                 "shot" if !rest.is_empty() => steps.push(Step::Shot(rest.replace(' ', "-"))),
-                "width" => {
+                "width" | "minimum" => {
                     let value = rest.parse().map_err(|_| fail("value"))?;
-                    steps.push(Step::SetField(Field::Width, value))
+                    let field = if word == "width" {
+                        Field::Width
+                    } else {
+                        Field::MinWidth
+                    };
+                    steps.push(Step::SetField(field, value))
+                }
+                "reach" | "soften" | "smooth" => {
+                    let value = rest.parse().map_err(|_| fail("value"))?;
+                    let field = match word {
+                        "reach" => Field::Reach,
+                        "soften" => Field::Soften,
+                        _ => Field::Smooth,
+                    };
+                    steps.push(Step::SetField(field, value))
+                }
+                // The place in the list, then the number for it.
+                "twist" | "bevel" | "round" | "param" => {
+                    let (name, rest) = match word {
+                        "twist" => ("Angle", rest),
+                        "bevel" => ("Size", rest),
+                        "round" => ("Round", rest),
+                        _ => rest
+                            .split_once(' ')
+                            .ok_or_else(|| fail("name place value"))?,
+                    };
+                    let (k, value) = rest.split_once(' ').ok_or_else(|| fail("place value"))?;
+                    let k: usize = k.parse().map_err(|_| fail("place"))?;
+                    let value = value.parse().map_err(|_| fail("value"))?;
+                    let known = Effect::all().into_iter().flat_map(|mut e| {
+                        // Numbers of the other mode count too.
+                        let mut all = e.numbers();
+                        if let Effect::Repeat { radial, .. } = &mut e {
+                            *radial = false;
+                            all.extend(e.numbers())
+                        }
+                        all
+                    });
+                    let param = known
+                        .map(|(p, _)| p)
+                        .find(|p| p.name().eq_ignore_ascii_case(name))
+                        .ok_or_else(|| fail("unknown number"))?;
+                    steps.push(Step::SetField(Field::Effect(k, param), value))
+                }
+                "serif" if rest == "flip" => steps.push(Step::SwapSerif),
+                "serif" => steps.push(Step::SerifStyle(
+                    SerifStyle::ALL
+                        .into_iter()
+                        .find(|s| s.name().eq_ignore_ascii_case(rest))
+                        .ok_or_else(|| fail("unknown style"))?,
+                )),
+                // The end, the name and the number, as in: flare a length 0.8
+                "flare" => {
+                    let words: Vec<_> = rest.split(' ').collect();
+                    let [end, name, value] = words[..] else {
+                        return Err(fail("end name value"));
+                    };
+                    let end = match end {
+                        "a" => 0,
+                        "b" => 1,
+                        _ => return Err(fail("end")),
+                    };
+                    let param = SerifParam::END
+                        .into_iter()
+                        .chain([SerifParam::Swell])
+                        .find(|p| p.name().eq_ignore_ascii_case(name))
+                        .ok_or_else(|| fail("unknown number"))?;
+                    let value = value.parse().map_err(|_| fail("value"))?;
+                    steps.push(Step::SetField(Field::Serif(end, param), value))
+                }
+                "effects" => steps.push(Step::AddEffect),
+                "effect" => {
+                    let (what, k) = rest.split_once(' ').unwrap_or((rest, "0"));
+                    let k: usize = k.parse().map_err(|_| fail("place"))?;
+                    steps.push(Step::Effect(match what {
+                        "pin" => EffectEdit::Add(Effect::corner_pin()),
+                        "toggle" => EffectEdit::Toggle(k),
+                        "earlier" => EffectEdit::Earlier(k),
+                        "later" => EffectEdit::Later(k),
+                        "remove" => EffectEdit::Remove(k),
+                        "first" => EffectEdit::Mode(k, false),
+                        "second" => EffectEdit::Mode(k, true),
+                        "expand" => EffectEdit::Expand,
+                        // The first word of a name is enough.
+                        _ => Effect::all()
+                            .into_iter()
+                            .find(|e| {
+                                let name = e.name().split(' ').next().unwrap();
+                                name.eq_ignore_ascii_case(what)
+                            })
+                            .map(EffectEdit::Add)
+                            .ok_or_else(|| fail("unknown effect"))?,
+                    }))
                 }
                 "align" => steps.push(Step::SetSide(match rest {
                     "inside" => Align::Inside,
@@ -115,6 +220,7 @@ impl Scene {
                     None if rest == "unchanged" => Step::Unchanged,
                     Some(("shapes", n)) => Step::Shapes(n.parse().map_err(|_| fail("count"))?),
                     Some(("selected", n)) => Step::Selected(n.parse().map_err(|_| fail("count"))?),
+                    Some(("serifs", n)) => Step::Serifs(n.parse().map_err(|_| fail("count"))?),
                     Some(("handles", n)) => Step::Handles(n.parse().map_err(|_| fail("count"))?),
                     Some(("angle", n)) => Step::Angle(n.parse().map_err(|_| fail("angle"))?),
                     Some(("points", n)) => Step::Points(n.parse().map_err(|_| fail("count"))?),
@@ -129,6 +235,15 @@ impl Scene {
         }
         Ok(scene)
     }
+}
+/// Key names as in the rest of the app, such as Ctrl+Shift+G.
+fn shown_key(key: &str) -> String {
+    let part = |s: &str| {
+        let mut c = s.chars();
+        c.next()
+            .map_or(String::new(), |f| f.to_uppercase().chain(c).collect())
+    };
+    key.split('-').map(part).collect::<Vec<_>>().join(" + ")
 }
 fn modifiers(names: &str) -> Option<Modifiers> {
     let mut m = Modifiers::default();
@@ -180,6 +295,11 @@ pub struct Review {
     scenes: Vec<Scene>,
     at: usize,
     pub capture: bool,
+    /// Replay one scene at a readable pace and quit.
+    demo: bool,
+    caption: String,
+    /// The last key, until the next caption.
+    pressed: String,
     /// Real input is ignored while a script runs.
     playing: bool,
     injecting: bool,
@@ -193,10 +313,12 @@ pub struct Review {
 impl Review {
     pub fn from_args() -> Result<Option<Self>, String> {
         let args: Vec<_> = std::env::args().collect();
-        let Some(i) = args
-            .iter()
-            .position(|a| matches!(a.as_str(), "--review" | "--review-capture"))
-        else {
+        let Some(i) = args.iter().position(|a| {
+            matches!(
+                a.as_str(),
+                "--review" | "--review-capture" | "--review-demo"
+            )
+        }) else {
             return Ok(None);
         };
         let capture = args[i] == "--review-capture";
@@ -216,6 +338,9 @@ impl Review {
             scenes,
             at,
             capture,
+            demo: args[i] == "--review-demo",
+            caption: String::new(),
+            pressed: String::new(),
             playing: false,
             injecting: false,
             run: 0,
@@ -302,7 +427,7 @@ impl Player<'_> {
             self.sleep(self.pace).await;
         }
     }
-    fn button(&mut self, down: bool) {
+    fn button(&mut self, down: bool, click_count: usize) {
         let state = self.with(|r| {
             let (p, pressed) = r.pointer.as_mut()?;
             *pressed = down;
@@ -320,7 +445,7 @@ impl Player<'_> {
                 button,
                 position,
                 modifiers,
-                click_count: 1,
+                click_count,
                 first_mouse: false,
             })
         } else {
@@ -328,7 +453,7 @@ impl Player<'_> {
                 button,
                 position,
                 modifiers,
-                click_count: 1,
+                click_count,
             })
         })
     }
@@ -362,6 +487,7 @@ impl Player<'_> {
             }
             match step {
                 Step::Key(key) => {
+                    self.with(|r| r.pressed = shown_key(&key));
                     if let Ok(keystroke) = Keystroke::parse(&key) {
                         self.send(PlatformInput::KeyDown(KeyDownEvent {
                             keystroke,
@@ -370,6 +496,13 @@ impl Player<'_> {
                     }
                 }
                 Step::Hold(names) => {
+                    self.with(|r| {
+                        r.pressed = if names == "none" {
+                            String::new()
+                        } else {
+                            shown_key(&names)
+                        }
+                    });
                     let modifiers = modifiers(&names).unwrap_or_default();
                     self.with(|r| r.held = modifiers);
                 }
@@ -377,10 +510,30 @@ impl Player<'_> {
                 Step::Drag(p) => self.pointer_to(p, true).await,
                 Step::Down(p) => {
                     self.pointer_to(p, false).await;
-                    self.button(true)
+                    self.button(true, 1)
                 }
-                Step::Up => self.button(false),
+                Step::Up => self.button(false, 1),
+                Step::Say(text) => {
+                    let pause = 1200 + 40 * text.chars().count() as u64;
+                    self.with(|r| {
+                        r.caption = text;
+                        r.pressed.clear()
+                    });
+                    if !self.capture {
+                        self.sleep(pause).await
+                    }
+                }
+                Step::Twice(p) => {
+                    self.pointer_to(p, false).await;
+                    for count in [1, 2] {
+                        self.button(true, count);
+                        self.sleep(60).await;
+                        self.button(false, count)
+                    }
+                    self.with(|r| r.pressed = "ダブルクリック".into());
+                }
                 Step::Wheel(notches) => {
+                    self.with(|r| r.pressed = "ホイール".into());
                     let at = self
                         .read(|s| {
                             let r = s.review.as_ref()?;
@@ -415,6 +568,19 @@ impl Player<'_> {
                     let found = s.editor.selected_handles().len();
                     (found != n).then(|| format!("expected {n} selected handles, found {found}"))
                 }),
+                Step::Serifs(n) => self.check(|s| {
+                    let found: usize = s.editor.doc().items().map(|i| i.serifs().len()).sum();
+                    (found != n).then(|| format!("expected {n} serifs, found {found}"))
+                }),
+                Step::SwapSerif | Step::SerifStyle(_) => {
+                    let done = self.read(|s| match step {
+                        Step::SerifStyle(style) => s.editor.set_serif_style(style),
+                        _ => s.editor.swap_serifs(),
+                    });
+                    if let Some(Err(why)) = done {
+                        self.check(|_| Some(why.into()))
+                    }
+                }
                 Step::Points(n) => self.check(|s| {
                     let found = s.editor.anchors().len();
                     (found != n).then(|| format!("expected {n} selected points, found {found}"))
@@ -428,6 +594,15 @@ impl Player<'_> {
                 }
                 Step::SetField(field, n) => {
                     self.read(|s| s.editor.command(Command::Set(field, n)));
+                }
+                Step::AddEffect => {
+                    self.read(|s| s.adding = !s.adding);
+                }
+                Step::Effect(edit) => {
+                    let done = self.read(|s| s.editor.edit_effects(edit));
+                    if let Some(Err(why)) = done {
+                        self.check(|_| Some(why.into()))
+                    }
                 }
                 Step::SetSide(align) => {
                     self.read(|s| s.editor.command(Command::LineAlign(align)));
@@ -520,6 +695,8 @@ impl Studio {
         r.playing = true;
         r.held = Modifiers::default();
         r.pointer = None;
+        r.caption.clear();
+        r.pressed.clear();
         let run = r.run;
         match art {
             Ok(doc) => {
@@ -551,6 +728,14 @@ impl Studio {
             if player.play(scene.setup).await && demo {
                 (player.pace, player.pause) = (28, 550);
                 player.play(scene.demo).await;
+                if player.with(|r| r.demo) == Some(true) {
+                    let failures = player.with(|r| std::mem::take(&mut r.failures));
+                    player.sleep(800).await;
+                    for f in failures.iter().flatten() {
+                        eprintln!("{f}")
+                    }
+                    std::process::exit(i32::from(failures.is_none_or(|f| !f.is_empty())))
+                }
             }
             player.with(|r| {
                 if r.run == run {
@@ -564,7 +749,7 @@ impl Studio {
     pub(crate) fn start_review(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(r) = &self.review else { return };
         if !r.capture {
-            self.begin_review(r.at, false, w, cx);
+            self.begin_review(r.at, r.demo, w, cx);
             return;
         }
         let count = r.scenes.len();
@@ -603,7 +788,31 @@ impl Studio {
         .detach();
     }
     /// The system pointer does not follow a script, so show where it acts.
-    pub(crate) fn draw_script_pointer(&self, w: &mut Window) {
+    pub(crate) fn draw_script_pointer(&self, w: &mut Window, cx: &mut App) {
+        if let Some(r) = self.review.as_ref().filter(|r| r.playing && !r.capture) {
+            let mut y = self.view.y0 + 14.;
+            for (text, back) in [(&r.caption, 0x24262e), (&r.pressed, 0xe0218a)] {
+                if text.is_empty() {
+                    continue;
+                }
+                let width: f64 = text
+                    .chars()
+                    .map(|c| if c.is_ascii() { 8.6 } else { 16. })
+                    .sum::<f64>()
+                    + 28.;
+                let at = Point::new(self.view.center().x - width / 2., y);
+                w.paint_quad(
+                    gpui::fill(
+                        gpui::Bounds::new(paint::pos(at), gpui::size(px(width as f32), px(32.))),
+                        rgb(back),
+                    )
+                    .corner_radii(px(7.)),
+                );
+                let at = at + Vec2::new(14., 4.);
+                paint::label_sized(w, cx, at, text.clone(), 0xffffff, 16.);
+                y += 38.
+            }
+        }
         if self.turn_cursor(w).is_some() {
             return;
         }

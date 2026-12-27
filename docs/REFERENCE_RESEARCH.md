@@ -34,3 +34,12 @@ cargo info、Cargo.lock、ローカルの crate ソースを照合。採用し�
 ## レイヤーとツールの更新
 
 [Figma の重なり順](https://help.figma.com/hc/en-us/articles/360039956914-Adjust-alignment-rotation-position-and-dimensions) と [レイヤーの表示切り替え](https://help.figma.com/hc/en-us/articles/360041112614-Toggle-visibility-to-hide-layers)、[tldraw のツール構成](https://tldraw.dev/docs/tools) を参考にした。左の一覧は親ごとに前面順で、選択と表示を別の操作にする。ツールは中央下の共通領域から切り替える。GPUI 純正の uniform_list を使い、見える行に対してだけ行要素を生成する。
+
+## Effects の種類と並び
+
+調査日 2026-12-27。公開マニュアルだけを参照し、コードは取り込んでいない。
+
+- [Cinema 4D の Deformer](https://help.maxon.net/c4d/en-us/Content/html/5460.html) は、順番で結果が変わることと、1つずつ無効にできることを明記している。K-SG の一覧も上から順にかけ、目のアイコンで外せるようにした。
+- [Inkscape の Live Path Effects](https://inkscape-manuals.readthedocs.io/en/1.3/live-path-effects.html) は、元のパスを残して複数の変形を重ねる。Perspective / Envelope は4つの角を動かし、2種類の計算を選べる。Corner pin の Perspective と Stretch の参考にした。Bend、Offset、Roughen、Pattern Along Path もある。
+- [Cavalry の Behaviours](https://cavalry.studio/docs/nodes/behaviours/) は、2D のベクター図形に Bend、Bevel、Four Point Warp、Lattice、Pinch、Skew、Wave などをかける。[共通の設定](https://cavalry.studio/docs/nodes/behaviours/common-attributes-behaviours/) として、効き具合の Strength と範囲の Falloff を持つ。
+- [Maya の Nonlinear deformers](https://help.autodesk.com/cloudhelp/ENU/MayaCRE-CharacterAnimation/files/GUID-8DF6AA06-2848-4CA8-AB57-313057EA14B1.htm) は Bend、Flare、Sine、Squash、Twist、Wave。

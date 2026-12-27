@@ -9,8 +9,12 @@ pub const LOWER: &str = "M5 12L12 19L19 12M12 19V3";
 pub const DUPLICATE: &str = "M8 8H20V20H8ZM4 15H3V3H15V5";
 pub const DOWN: &str = "M5 9L12 16L19 9";
 pub const UP: &str = "M5 15L12 8L19 15";
+pub const REMOVE: &str = "M6 6L18 18M18 6L6 18";
 pub const NEXT: &str = "M9 5L16 12L9 19";
 pub const STACK: &str = "M2 8L12 3L22 8L12 13ZM2 12L12 17L22 12M2 16L12 21L22 16";
+pub const MASK: &str = "M3 3H16V16H3ZM21 15A6 6 0 1 1 9 15A6 6 0 1 1 21 15";
+pub const METABALL: &str =
+    "M7 4C12 4 11 9 14.5 9C18 9 22 11 22 15.5C22 24 11 23 11 17C11 13 2 15 2 9C2 6 4 4 7 4Z";
 pub const POINTER: &str = "M4 3L20 13L13 14L10 21Z";
 pub const FRAME: &str = "M7 2V22M17 2V22M2 7H22M2 17H22";
 pub const RECT: &str = "M4 4H20V20H4Z";
@@ -27,6 +31,7 @@ pub const SNAP: &str = "M4 4V13C4 23 20 23 20 13V4H15V13C15 17 9 17 9 13V4ZM4 9H
 pub const BUILD: &str = "M9 3A6 6 0 1 0 9.1 3M15 9A6 6 0 1 0 15.1 9M19 2V7M16.5 4.5H21.5";
 pub const PIVOT: &str =
     "M12 15C3 8 2 24 12 15C22 8 22 24 12 15M5 8A8 8 0 0 1 18 6M18.5 1.5V6.5H13.5";
+pub const SERIF: &str = "M2 6C6 6 8 7 8 12V21H16V12C16 7 18 6 22 6L20 3H4Z";
 pub const LOGO: &str = "M2 2H8V22H2ZM9 12L16 2H23L16 12L23 22H16Z";
 /// GPUI rasterizes these static glyphs once per size and DPI into its sprite atlas.
 pub struct Icons;

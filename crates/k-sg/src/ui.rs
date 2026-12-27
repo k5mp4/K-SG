@@ -358,6 +358,316 @@ impl Studio {
                 .child("背面の図形の色を使います。元の図形は Layers から編集できます。"),
         )
     }
+    fn effects_panel(&self, cx: &mut Context<Self>) -> Div {
+        let t = self.theme();
+        let note = |text: &'static str| {
+            div()
+                .text_size(px(11.))
+                .text_color(rgb(t.muted))
+                .child(text)
+        };
+        let mut panel = self.section("Effects").child(
+            self.text_button(cx, "+ Add effect", Action::AddEffect)
+                .bg(rgb(if self.adding { t.selected } else { t.field })),
+        );
+        if self.adding {
+            let mut grid = col().gap(px(4.));
+            for pair in Effect::all().chunks(2) {
+                let mut line = row().gap(px(4.));
+                for &effect in pair {
+                    let pin = matches!(effect, Effect::CornerPin { .. });
+                    let name = if pin { "Corner pin  Q" } else { effect.name() };
+                    line = line.child(
+                        self.text_button(cx, name, Action::Effect(EffectEdit::Add(effect)))
+                            .flex_1()
+                            .px_0()
+                            .h(px(28.))
+                            .text_size(px(12.))
+                            .bg(rgb(t.field)),
+                    )
+                }
+                grid = grid.child(line)
+            }
+            panel = panel.child(grid)
+        }
+        let Some(list) = self.editor.effect_list() else {
+            return panel
+                .child(note(
+                    "選択した図形の Effects が違います。追加と Expand はまとめて行えます。",
+                ))
+                .child(self.expand_effects(cx));
+        };
+        if list.is_empty() {
+            return panel.child(note(
+                "元の図形を残したまま変形します。複数選ぶと、全体を1つの形として変形します。",
+            ));
+        }
+        let pinned = self.editor.pinned();
+        let last = list.len() - 1;
+        let mut rows = col().gap(px(6.));
+        for (k, d) in list.iter().enumerate() {
+            let mut tool = |key: &str, edit: EffectEdit, picture: &'static str, enabled: bool| {
+                self.button(cx, format!("effect-{key}-{k}"), Action::Effect(edit))
+                    .w(px(24.))
+                    .h(px(26.))
+                    .px_0()
+                    .flex_none()
+                    .child(icon(picture, if enabled { t.ink } else { t.dot }, 14.))
+            };
+            let mut entry = col()
+                .gap(px(5.))
+                .p(px(5.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(rgb(if pinned == Some(k) { t.accent } else { t.edge }))
+                .child(
+                    row()
+                        .gap(px(1.))
+                        .child(tool(
+                            "eye",
+                            EffectEdit::Toggle(k),
+                            if d.hidden { CLOSED } else { EYE },
+                            !d.hidden,
+                        ))
+                        .child(
+                            div()
+                                .flex_1()
+                                .pl(px(3.))
+                                .truncate()
+                                .text_size(px(12.))
+                                .text_color(rgb(if d.hidden { t.muted } else { t.ink }))
+                                .child(format!("{}  {}", k + 1, d.effect.name())),
+                        )
+                        .child(tool("up", EffectEdit::Earlier(k), UP, k > 0))
+                        .child(tool("down", EffectEdit::Later(k), DOWN, k < last))
+                        .child(tool("remove", EffectEdit::Remove(k), REMOVE, true)),
+                );
+            if !d.hidden {
+                if let Some((names, second)) = d.effect.mode() {
+                    let mut choices = row();
+                    for (name, on) in names.into_iter().zip([false, true]) {
+                        let edit = EffectEdit::Mode(k, on);
+                        choices = choices.child(
+                            self.button(cx, format!("{name}-{k}"), Action::Effect(edit))
+                                .flex_1()
+                                .px_0()
+                                .h(px(26.))
+                                .text_size(px(11.5))
+                                .bg(rgb(if second == on { t.selected } else { t.field }))
+                                .child(name),
+                        )
+                    }
+                    entry = entry.child(choices)
+                }
+                if matches!(d.effect, Effect::CornerPin { .. }) {
+                    let editing = pinned == Some(k);
+                    let mut tool = |key: &str, name: &'static str, action: Action, on: bool| {
+                        self.button(cx, format!("{key}-pins-{k}"), action)
+                            .flex_1()
+                            .px_0()
+                            .h(px(26.))
+                            .text_size(px(11.5))
+                            .bg(rgb(if on { t.selected } else { t.field }))
+                            .child(name)
+                    };
+                    let name = if editing { "Done" } else { "Edit pins" };
+                    let show = Action::Pins((!editing).then_some(k));
+                    let reset = Action::Effect(EffectEdit::ResetPins(k));
+                    entry = entry.child(
+                        row()
+                            .child(tool("edit", name, show, editing))
+                            .child(tool("reset", "Reset", reset, false)),
+                    )
+                }
+                for pair in d.effect.numbers().chunks(2) {
+                    let mut line = row();
+                    for &(param, value) in pair {
+                        line = line.child(self.effect_field(cx, k, param, value))
+                    }
+                    entry = entry.child(line)
+                }
+            }
+            rows = rows.child(entry)
+        }
+        panel
+            .child(rows)
+            .child(note(
+                "上から順にかかります。目のアイコンで一時的に外せます。",
+            ))
+            .child(self.expand_effects(cx))
+    }
+    fn effect_field(
+        &self,
+        cx: &mut Context<Self>,
+        k: usize,
+        param: Param,
+        value: f64,
+    ) -> Stateful<Div> {
+        let step = match param {
+            _ if param.relative() => 0.01,
+            Param::Count => 0.1,
+            Param::Angle | Param::Phase => 1.,
+            _ => 0.5,
+        };
+        let name = param.name();
+        // The same effect may be in the list twice.
+        row()
+            .id(gpui::SharedString::from(format!("effect-{name}-{k}")))
+            .flex_1()
+            .min_w_0()
+            .child(self.field(cx, name, Field::Effect(k, param), value, step))
+    }
+    fn serif_panel(&self, cx: &mut Context<Self>) -> Div {
+        let t = self.theme();
+        let small = |name: &'static str, action: Action, on: bool, cx: &mut Context<Self>| {
+            self.button(cx, format!("serif-{name}"), action)
+                .flex_1()
+                .px_0()
+                .h(px(28.))
+                .text_size(px(12.))
+                .bg(rgb(if on { t.selected } else { t.field }))
+                .child(name)
+        };
+        let mut panel = self.section("Serif");
+        for styles in SerifStyle::ALL.chunks(3) {
+            let mut line = row().gap(px(4.));
+            for &style in styles {
+                let on = style == self.editor.serif_style();
+                line = line.child(small(style.name(), Action::SerifStyle(style), on, cx))
+            }
+            panel = panel.child(line)
+        }
+        let edges = self.editor.serif_edges();
+        let note = |text: String| {
+            div()
+                .text_size(px(11.5))
+                .text_color(rgb(t.muted))
+                .child(text)
+        };
+        let Some(serif) = self.editor.picked_serif() else {
+            return panel.child(note(if edges.is_empty() {
+                "形を選び、図形の辺をクリックすると端に付きます。付けた後も、辺か先端の点をクリックすると調整できます。".into()
+            } else {
+                "形を選ぶと、選択中の辺に付きます。".into()
+            }));
+        };
+        let field = |end: usize, param: SerifParam, cx: &mut Context<Self>| {
+            let name = param.name();
+            row()
+                .id(gpui::SharedString::from(format!("serif-{name}-{end}")))
+                .flex_1()
+                .min_w_0()
+                .child(self.field(
+                    cx,
+                    name,
+                    Field::Serif(end, param),
+                    serif.get(end, param),
+                    0.01,
+                ))
+        };
+        for (end, name) in ["A", "B"].into_iter().enumerate() {
+            let ink = rgb(crate::paint::SERIF_ENDS[end]);
+            let mut lines = col().gap(px(4.)).flex_1().min_w_0();
+            for pair in SerifParam::END.chunks(2) {
+                let mut line = row().gap(px(4.));
+                for &param in pair {
+                    line = line.child(field(end, param, cx))
+                }
+                lines = lines.child(line)
+            }
+            panel = panel.child(
+                row()
+                    .gap(px(7.))
+                    .child(
+                        div()
+                            .w(px(12.))
+                            .flex_none()
+                            .text_color(ink)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(name),
+                    )
+                    .child(lines),
+            )
+        }
+        panel
+            .child(row().child(field(0, SerifParam::Swell, cx)))
+            .child(
+                row()
+                    .gap(px(4.))
+                    .child(small("Flip ends", Action::SwapSerif, false, cx))
+                    .child(small("Remove", Action::RemoveSerif, false, cx)),
+            )
+            .when(edges.len() > 1, |b| {
+                b.child(note(format!("{}本の辺をまとめて変更します。", edges.len())))
+            })
+            .child(note(
+                "数値は辺の長さに対する割合です。Expand すると、ふつうのパスとして編集できます。"
+                    .into(),
+            ))
+            .child(self.expand_effects(cx))
+    }
+    /// Endings of the selection, while another tool is active.
+    fn serif_summary(&self, cx: &mut Context<Self>, count: usize) -> Div {
+        let t = self.theme();
+        self.section("Serif").child(format!("{count}か所")).child(
+            row()
+                .gap(px(4.))
+                .child(
+                    self.text_button(cx, "Edit  Shift S", Action::Tool(Tool::Serif))
+                        .flex_1()
+                        .px_0()
+                        .bg(rgb(t.field)),
+                )
+                .child(self.expand_effects(cx).flex_1()),
+        )
+    }
+    /// The least width of strokes, for shapes with a filled area.
+    fn width_panel(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let t = self.theme();
+        let items = self
+            .editor
+            .selected()
+            .iter()
+            .map(|&id| self.editor.item(id));
+        let item = items.rev().find(|i| i.fill.is_some() && !i.kind.frame())?;
+        let on = item.min_width > 0.;
+        Some(
+            self.section("Min width")
+                .child(
+                    row()
+                        .gap(px(4.))
+                        .child(self.field(cx, "Width", Field::MinWidth, item.min_width, 0.2))
+                        .when(on, |b| {
+                            b.child(
+                                self.button(
+                                    cx,
+                                    "min-width-off",
+                                    Action::Edit(Command::Set(Field::MinWidth, 0.)),
+                                )
+                                .flex_1()
+                                .px_0()
+                                .bg(rgb(t.field))
+                                .child("Off"),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(rgb(t.muted))
+                        .child(if on {
+                            "これより細い部分だけを太くします。元の図形は残ります。"
+                        } else {
+                            "線幅の下限です。右へドラッグすると、細い部分だけが太くなります。"
+                        }),
+                ),
+        )
+    }
+    fn expand_effects(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        self.button(cx, "expand-effects", Action::Effect(EffectEdit::Expand))
+            .bg(rgb(self.theme().field))
+            .child("Expand")
+    }
     fn paint_panel(&self, cx: &mut Context<Self>, item: &Item, ch: Channel) -> Div {
         let t = self.theme();
         let is_fill = ch == Channel::Fill;
@@ -514,6 +824,47 @@ impl Studio {
                     Some((_, others)) if others.is_empty() => "S で伸縮、G で移動、R で回転します。Angle と Length はダブルクリックで数値を入力できます。別のハンドルにポインターを重ねて I か T を押すと、角度をそろえます。",
                     Some(_) => "S で伸縮、G で移動、R で回転します。Angle と Length は琥珀色のハンドルの値で、入力した値は全体に適用されます。I か T で、ピンクのハンドルを琥珀色に合わせます。",
                 },
+            ))
+    }
+    fn proportional_controls(&self, cx: &mut Context<Self>) -> Div {
+        let t = self.theme();
+        let on = self.editor.proportional;
+        let toggle = if on {
+            "Proportional on  D"
+        } else {
+            "Proportional off  D"
+        };
+        let small = |b: Stateful<Div>| b.text_size(px(12.)).bg(rgb(t.field));
+        let controls = col().gap(px(6.)).child(
+            self.text_button(cx, toggle, Action::Proportional)
+                .text_size(px(12.))
+                .bg(rgb(if on { t.selected } else { t.field })),
+        );
+        if !on {
+            return controls;
+        }
+        let range = match self.editor.range {
+            Some(v) => format!("Range  {v:.1}"),
+            None => "Range  auto".into(),
+        };
+        controls
+            .child(
+                row()
+                    .child(div().flex_1().text_size(px(12.)).child(range))
+                    .child(small(self.text_button(
+                        cx,
+                        "−  [",
+                        Action::Range(Some(1. / RANGE)),
+                    )))
+                    .child(small(self.text_button(
+                        cx,
+                        "+  ]",
+                        Action::Range(Some(RANGE)),
+                    )))
+                    .child(small(self.text_button(cx, "Auto", Action::Range(None)))),
+            )
+            .child(div().text_size(px(11.5)).text_color(rgb(t.muted)).child(
+                "点を動かすと、輪郭に沿って近い点ほど大きく連動します。ドラッグ中はホイールでも範囲が変わります。",
             ))
     }
     fn symmetry_controls(&self, cx: &mut Context<Self>) -> Div {
@@ -730,6 +1081,11 @@ impl Studio {
                     )),
             );
         }
+        if self.tool == Tool::Serif {
+            panel = panel
+                .child(self.serif_panel(cx))
+                .children(self.width_panel(cx))
+        }
         if self.tool == Tool::Direct {
             let parametric = self
                 .editor
@@ -771,6 +1127,7 @@ impl Studio {
                         self.text_button(cx, "Add tip points     E", Action::Tips(None))
                             .bg(rgb(t.field)),
                     )
+                    .child(self.proportional_controls(cx))
                     .child(self.symmetry_controls(cx))
                     .child(self.continuity_controls(cx))
                     .child(self.handle_controls(cx))
@@ -833,9 +1190,16 @@ impl Studio {
                             ("Pen", "P"),
                             ("Shape builder", "Shift M"),
                             ("Pivot rotate", "Shift R"),
+                            ("Serif", "Shift S"),
                             ("Frame", "F"),
                             ("Rectangle", "R"),
-                            ("Ellipse", "O"),
+                            ("Ellipse", "E"),
+                            ("Flip toward pointer", "O"),
+                            ("Flip the other way", "Shift O"),
+                            ("Group", "Ctrl G"),
+                            ("Mask", "Ctrl M"),
+                            ("Metaball", "Ctrl B"),
+                            ("Corner pin", "Q"),
                             ("Radial", "S"),
                             ("Superellipse", "U"),
                             ("Hand", "H"),
@@ -856,8 +1220,11 @@ impl Studio {
         let item = self.editor.item(id);
         let r = item.rect;
         let count = self.editor.selected().len();
+        let group = self.editor.selected_group();
         let name = if let Some(name) = &self.rename {
             format!("{name}│")
+        } else if let Some(g) = group {
+            self.editor.doc().groups()[&g].name.clone()
         } else if count == 1 {
             item.name.clone()
         } else {
@@ -883,7 +1250,7 @@ impl Studio {
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(name),
                 )
-                .when(count == 1, |b| {
+                .when(count == 1 || group.is_some(), |b| {
                     b.child(
                         self.text_button(cx, "F2", Action::Rename)
                             .text_color(rgb(t.muted)),
@@ -913,6 +1280,58 @@ impl Studio {
                             .text_size(px(11.))
                             .text_color(rgb(t.muted))
                             .child("左にドラッグすると点が減ります。角と G2 の固定は残ります。"),
+                    ),
+            );
+        }
+        if let Some((_, m)) = self.editor.selected_metaball() {
+            panel = panel.child(
+                self.section("Metaball")
+                    .child(
+                        row()
+                            .child(self.field(cx, "Reach", Field::Reach, m.reach, 1.))
+                            .child(self.field(cx, "Soften", Field::Soften, m.soften, 1.)),
+                    )
+                    .child(row().children([("Round", false), ("Squircle", true)].map(
+                        |(name, on)| {
+                            let chosen = (m.smooth > 0.) == on;
+                            self.text_button(cx, name, Action::Squircle(on))
+                                .flex_1()
+                                .bg(rgb(if chosen { t.selected } else { t.field }))
+                        },
+                    )))
+                    .when(m.smooth > 0., |b| {
+                        b.child(row().child(self.field(
+                            cx,
+                            "Smooth",
+                            Field::Smooth,
+                            m.smooth,
+                            0.01,
+                        )))
+                    })
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(rgb(t.muted))
+                            .child("Reach を上げると離れた図形がつながり、くぼみが滑らかになります。Soften は外側の角を丸めます。Squircle は、つなぎ目の曲がり方を少しずつ変えてなじませます。"),
+                    )
+                    .child(
+                        row()
+                            .child(
+                                self.text_button(cx, "Release", Action::ReleaseMetaball)
+                                    .flex_1()
+                                    .bg(rgb(t.field)),
+                            )
+                            .child(
+                                self.text_button(cx, "Expand", Action::ExpandMetaball)
+                                    .flex_1()
+                                    .bg(rgb(t.field)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(rgb(t.muted))
+                            .child("Expand で1つのパスに変換します。"),
                     ),
             );
         }
@@ -1125,6 +1544,17 @@ impl Studio {
                     }
                     panel = panel.child(section)
                 }
+                Kind::Path(_) => {
+                    if let Some(radius) = item.corner_radius() {
+                        panel = panel.child(self.section("Corners").child(row().child(self.field(
+                            cx,
+                            "All",
+                            Field::Radius,
+                            radius,
+                            1.,
+                        ))))
+                    }
+                }
                 Kind::Superellipse(n) => {
                     panel =
                         panel.child(self.section("Superellipse").child(row().child(self.field(
@@ -1137,6 +1567,18 @@ impl Studio {
                 }
                 _ => (),
             }
+        }
+        let frames = self.editor.selected().iter();
+        if !frames.copied().any(|id| self.editor.item(id).kind.frame()) {
+            let all = self.editor.selected().iter();
+            let count = all.map(|&id| self.editor.item(id).serifs().len()).sum();
+            if count > 0 && self.tool != Tool::Serif {
+                panel = panel.child(self.serif_summary(cx, count))
+            }
+            if self.tool != Tool::Serif {
+                panel = panel.children(self.width_panel(cx))
+            }
+            panel = panel.child(self.effects_panel(cx))
         }
         panel = panel
             .child(self.paint_panel(cx, item, Channel::Fill))
@@ -1157,6 +1599,19 @@ impl Studio {
                     ),
             )
             .child(
+                row()
+                    .child(
+                        self.text_button(cx, "Flip H", Action::Flip(false))
+                            .flex_1()
+                            .bg(rgb(t.field)),
+                    )
+                    .child(
+                        self.text_button(cx, "Flip V", Action::Flip(true))
+                            .flex_1()
+                            .bg(rgb(t.field)),
+                    ),
+            )
+            .child(
                 self.text_button(
                     cx,
                     "Duplicate   ·   Ctrl D",
@@ -1165,10 +1620,53 @@ impl Studio {
                 .bg(rgb(t.field)),
             );
         if count > 1 {
+            let button = |name: &'static str, action, cx: &mut Context<Self>| {
+                self.text_button(cx, name, action)
+                    .flex_1()
+                    .text_size(px(12.))
+                    .bg(rgb(t.field))
+            };
+            actions = actions
+                .child(
+                    row()
+                        .child(button("Group  Ctrl G", Action::Group, cx))
+                        .child(button("Mask  Ctrl M", Action::Mask, cx)),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(rgb(t.muted))
+                        .child("Mask は一番手前の図形で切り抜きます。"),
+                )
+        }
+        if !item.kind.frame() && self.editor.selected_metaball().is_none() {
+            actions = actions.child(
+                self.text_button(cx, "Metaball   ·   Ctrl B", Action::Metaball)
+                    .bg(rgb(t.field)),
+            )
+        }
+        let masked = self.editor.selected().iter().any(|&id| {
+            let groups = self.editor.doc().groups();
+            let mut chain = self.editor.doc().chain(self.editor.item(id));
+            chain.any(|g| groups[&g].mask.is_some())
+        });
+        if group.is_some() || masked {
             actions = actions.child(
                 row()
-                    .child(self.text_button(cx, "Group", Action::Edit(Command::Group)))
-                    .child(self.text_button(cx, "Ungroup", Action::Edit(Command::Ungroup))),
+                    .when(group.is_some(), |b| {
+                        b.child(
+                            self.text_button(cx, "Ungroup", Action::Ungroup)
+                                .flex_1()
+                                .bg(rgb(t.field)),
+                        )
+                    })
+                    .when(masked, |b| {
+                        b.child(
+                            self.text_button(cx, "Release mask", Action::ReleaseMask)
+                                .flex_1()
+                                .bg(rgb(t.field)),
+                        )
+                    }),
             )
         }
         panel.child(actions).child(
@@ -1268,6 +1766,16 @@ impl Render for Studio {
             } else {
                 CursorStyle::Arrow
             }
+        } else if self.tool == Tool::Serif {
+            let (q, z) = (self.cursor, self.camera.zoom);
+            let near = (self.editor.dragging() && self.editor.marquee().is_none())
+                || self.editor.serif_handle_at(q, z).is_some()
+                || self.editor.serif_edge_at(q, z).is_some();
+            if near {
+                CursorStyle::PointingHand
+            } else {
+                CursorStyle::Arrow
+            }
         } else if self.tool != Tool::Select {
             CursorStyle::Crosshair
         } else if self.turn_cursor(w).is_some() {
@@ -1277,7 +1785,7 @@ impl Render for Studio {
             || (self.held(w).alt && !self.editor.dragging() && self.curve_hover.is_none())
         {
             CursorStyle::DragCopy
-        } else if self.hot.is_some() {
+        } else if self.hot.is_some() || self.over_round() {
             CursorStyle::PointingHand
         } else {
             CursorStyle::Arrow
@@ -1304,7 +1812,7 @@ impl Render for Studio {
                 entity.update(cx, |s, cx| {
                     s.draw(w, cx, b);
                     s.draw_turn_cursor(w);
-                    s.draw_script_pointer(w)
+                    s.draw_script_pointer(w, cx)
                 })
             },
         )
@@ -1342,8 +1850,20 @@ impl Render for Studio {
             .child(tabs)
             .children(self.review_card(cx))
             .child(self.panel(cx));
+        let range = self
+            .editor
+            .influence(None)
+            .filter(|_| self.editor.proportional_drag())
+            .map(|i| {
+                format!(
+                    "ホイールか [ ] で範囲を変更   ·   Range {:.1}   ·   Esc で取り消し",
+                    i.range
+                )
+            });
         let hint = if !self.note.is_empty() {
             self.note.as_str()
+        } else if let Some(text) = &range {
+            text
         } else if self.hex.is_some() {
             "16進数を6桁入力   ·   Enter で確定   ·   Esc で取り消し"
         } else if self.number.is_some() {
@@ -1370,23 +1890,33 @@ impl Render for Studio {
             }
         } else if preview {
             "図形をドラッグで複製   ·   点やハンドルをドラッグで変形"
-        } else if self.tool == Tool::Direct && (self.editor.rounding() || self.over_round()) {
-            "金色のリングを角から離すと半径が大きくなります   ·   Esc で取り消し"
+        } else if self.editor.rounding() || self.over_round() {
+            "リングを角から離すと丸くなります   ·   Shift ですべての角   ·   Esc で取り消し"
+        } else if self.editor.halo().is_some() {
+            "右へドラッグすると離れた図形までつながります   ·   Esc で取り消し"
         } else if let Some(t) = self.editor.transforming() {
             match t.kind {
                 Transform::Grab => {
                     "X か Y で軸を固定   ·   クリックか Enter で確定   ·   Esc か右クリックで取り消し"
                 }
+                Transform::Rotate if t.sliding == Some(true) => {
+                    "両側の辺の向きを保って傾斜   ·   R でそのまま回転   ·   Shift で15°単位   ·   Esc で取り消し"
+                }
+                Transform::Rotate if t.sliding == Some(false) => {
+                    "そのまま回転   ·   R で両側の辺の向きを保つ   ·   Shift で15°単位   ·   Esc で取り消し"
+                }
                 Transform::Rotate => {
                     "Shift で15°単位   ·   クリックか Enter で確定   ·   Esc か右クリックで取り消し"
                 }
                 Transform::Stretch => {
-                    "点から離すと長くなります   ·   クリックか Enter で確定   ·   Esc か右クリックで取り消し"
+                    "基点から離すと長くなります   ·   クリックか Enter で確定   ·   Esc か右クリックで取り消し"
                 }
             }
         } else if self.editor.marquee().is_some() {
             if self.tool == Tool::Direct {
                 "離すと点やハンドルを選択   ·   Esc で取り消し"
+            } else if self.tool == Tool::Serif {
+                "離すと Serif の辺か点を選択   ·   Esc で取り消し"
             } else {
                 "離すと選択   ·   Esc で取り消し"
             }
@@ -1402,10 +1932,23 @@ impl Render for Studio {
             }
         } else if self.editor.pivoting().is_some() {
             "Shift で15°単位   ·   Esc で取り消し"
+        } else if let Some(h) = self.editor.pulling_serif() {
+            match h.part {
+                SerifPart::Root => "曲線が始まる位置を変更   ·   Esc で取り消し",
+                _ => "Shift で水平・垂直に固定   ·   Ctrl で吸着を解除   ·   Esc で取り消し",
+            }
         } else if self.editor.creating() {
             "Alt で中心から作成   ·   Shift で縦横同寸   ·   Esc で取り消し"
         } else if self.editor.dragging() {
             "離すと確定   ·   Esc で取り消し"
+        } else if self.tool == Tool::Serif {
+            if self.editor.serif_edges().is_empty() {
+                "辺をクリックして端の形を付ける   ·   ドラッグで囲んで選択   ·   Esc で終了"
+            } else if self.editor.chosen_serif_handles().is_empty() {
+                "点をドラッグで変形   ·   S で両端を伸縮   ·   R で辺を傾斜   ·   G で辺を移動   ·   O で反転   ·   Shift＋クリックで追加   ·   Delete で外す"
+            } else {
+                "S で伸縮   ·   G で移動   ·   R で回転   ·   Shift＋クリックで点を追加   ·   Alt＋ドラッグで両端を対称に"
+            }
         } else if self.tool == Tool::Build {
             "クリックで切り離し   ·   ドラッグで合体   ·   Alt で消去   ·   Enter ですべて分割"
         } else if self.tool == Tool::Pivot {
@@ -1425,7 +1968,11 @@ impl Render for Studio {
                 "S で伸縮   ·   G で移動   ·   R で回転   ·   Shift＋クリックでハンドルを追加"
             }
         } else if self.tool == Tool::Direct {
-            "A で全選択   ·   点を Alt＋ドラッグでハンドルを引き出し、Alt＋クリックで消去   ·   E で先端に点を追加"
+            "A で全選択   ·   点を Alt＋ドラッグでハンドルを引き出し、Alt＋クリックで消去   ·   D で隣の点も連動   ·   E で先端に点を追加"
+        } else if self.tool == Tool::Select && self.editor.pinned().is_some() {
+            crate::PINNING
+        } else if self.tool == Tool::Select && self.editor.scope().is_some() {
+            "グループの中を選択中   ·   ダブルクリックでさらに中へ   ·   Esc で外側のグループへ"
         } else if self.tool.shape().is_some() {
             "ドラッグで作成   ·   Alt で中心から   ·   Shift で縦横同寸   ·   Esc で取り消し"
         } else if self.turn_cursor(w).is_some() {
@@ -1436,6 +1983,8 @@ impl Render for Studio {
                 Handle::Rotate => "ドラッグで回転   ·   Shift で15°単位",
                 Handle::Radius(_) => "ドラッグでこの角を丸める   ·   Shift で四隅すべて",
                 Handle::Round(_) => "左右にドラッグしてこの角を変更",
+                Handle::Reach => "左右にドラッグして図形のつながり方を調整",
+                Handle::Pin(_) => "ドラッグで変形   ·   Shift で対称な台形   ·   Esc で終了",
                 Handle::Power => "ドラッグで指数を変更",
                 Handle::Corner(_) => "ドラッグで拡縮   ·   Shift で比率を固定",
             }
@@ -1448,6 +1997,13 @@ impl Render for Studio {
                 "角を左右にドラッグ   ·   Esc で終了"
             } else {
                 "金色の点をドラッグして変形   ·   数値はダブルクリックで入力"
+            }
+        } else if self.tool == Tool::Select && self.editor.primary().is_some() {
+            // The direction follows the pointer, so tell it before the key.
+            if self.flips_vertically() {
+                "O で上下に反転   ·   Shift O で左右に反転   ·   Alt＋ドラッグで複製   ·   矢印キーで移動"
+            } else {
+                "O で左右に反転   ·   Shift O で上下に反転   ·   Alt＋ドラッグで複製   ·   矢印キーで移動"
             }
         } else {
             "ドラッグで範囲選択   ·   Alt＋ドラッグで複製   ·   矢印キーで移動   ·   Space＋ドラッグで画面移動"

@@ -1,0 +1,30 @@
+title つなぎ目を Squircle でなじませる
+open metaball.svg
+try 全体をドラッグで囲んで Ctrl+B。右パネルの Metaball で Round と Squircle を切り替えて、つなぎ目を見比べます。
+try Squircle のときに出る Smooth を左右にドラッグすると、なじませ方の強さが変わります。
+try オレンジのハンドルや、ダブルクリックで選んだ中の図形を動かして、つなぎ目が急に変わらないか確かめます。
+demo
+say 5つの図形を選んで、Ctrl + B でつなぎます
+down 60 60
+drag 860 610
+up
+key ctrl-b
+shot 1-round
+say Squircle にすると、つなぎ目が手前から少しずつ曲がり始めます
+smooth 1
+shot 2-squircle
+say Smooth で強さを調整します
+smooth 0.5
+shot 3-half
+smooth 1
+say 中の図形を動かしても、なめらかにつながり続けます
+double 500 210
+expect selected 1
+down 500 210
+drag 560 150
+shot 4-move
+up
+say Soften で丸めた角も、同じようになじみます
+key escape
+soften 40
+shot 5-soften
