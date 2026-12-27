@@ -516,6 +516,47 @@ impl Studio {
                 },
             ))
     }
+    fn proportional_controls(&self, cx: &mut Context<Self>) -> Div {
+        let t = self.theme();
+        let on = self.editor.proportional;
+        let toggle = if on {
+            "Proportional on  D"
+        } else {
+            "Proportional off  D"
+        };
+        let small = |b: Stateful<Div>| b.text_size(px(12.)).bg(rgb(t.field));
+        let controls = col().gap(px(6.)).child(
+            self.text_button(cx, toggle, Action::Proportional)
+                .text_size(px(12.))
+                .bg(rgb(if on { t.selected } else { t.field })),
+        );
+        if !on {
+            return controls;
+        }
+        let range = match self.editor.range {
+            Some(v) => format!("Range  {v:.1}"),
+            None => "Range  auto".into(),
+        };
+        controls
+            .child(
+                row()
+                    .child(div().flex_1().text_size(px(12.)).child(range))
+                    .child(small(self.text_button(
+                        cx,
+                        "−  [",
+                        Action::Range(Some(1. / RANGE)),
+                    )))
+                    .child(small(self.text_button(
+                        cx,
+                        "+  ]",
+                        Action::Range(Some(RANGE)),
+                    )))
+                    .child(small(self.text_button(cx, "Auto", Action::Range(None)))),
+            )
+            .child(div().text_size(px(11.5)).text_color(rgb(t.muted)).child(
+                "点を動かすと、輪郭に沿って近い点ほど大きく連動します。ドラッグ中はホイールでも範囲が変わります。",
+            ))
+    }
     fn symmetry_controls(&self, cx: &mut Context<Self>) -> Div {
         let t = self.theme();
         let on = self.editor.mirror;
@@ -771,6 +812,7 @@ impl Studio {
                         self.text_button(cx, "Add tip points     E", Action::Tips(None))
                             .bg(rgb(t.field)),
                     )
+                    .child(self.proportional_controls(cx))
                     .child(self.symmetry_controls(cx))
                     .child(self.continuity_controls(cx))
                     .child(self.handle_controls(cx))
@@ -835,7 +877,11 @@ impl Studio {
                             ("Pivot rotate", "Shift R"),
                             ("Frame", "F"),
                             ("Rectangle", "R"),
-                            ("Ellipse", "O"),
+                            ("Ellipse", "E"),
+                            ("Flip horizontal", "O"),
+                            ("Flip vertical", "Shift O"),
+                            ("Group", "Ctrl G"),
+                            ("Mask", "Ctrl M"),
                             ("Radial", "S"),
                             ("Superellipse", "U"),
                             ("Hand", "H"),
@@ -856,8 +902,11 @@ impl Studio {
         let item = self.editor.item(id);
         let r = item.rect;
         let count = self.editor.selected().len();
+        let group = self.editor.selected_group();
         let name = if let Some(name) = &self.rename {
             format!("{name}│")
+        } else if let Some(g) = group {
+            self.editor.doc().groups()[&g].name.clone()
         } else if count == 1 {
             item.name.clone()
         } else {
@@ -883,7 +932,7 @@ impl Studio {
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(name),
                 )
-                .when(count == 1, |b| {
+                .when(count == 1 || group.is_some(), |b| {
                     b.child(
                         self.text_button(cx, "F2", Action::Rename)
                             .text_color(rgb(t.muted)),
@@ -1157,6 +1206,19 @@ impl Studio {
                     ),
             )
             .child(
+                row()
+                    .child(
+                        self.text_button(cx, "Flip H   O", Action::Flip(false))
+                            .flex_1()
+                            .bg(rgb(t.field)),
+                    )
+                    .child(
+                        self.text_button(cx, "Flip V   Shift O", Action::Flip(true))
+                            .flex_1()
+                            .bg(rgb(t.field)),
+                    ),
+            )
+            .child(
                 self.text_button(
                     cx,
                     "Duplicate   ·   Ctrl D",
@@ -1165,10 +1227,47 @@ impl Studio {
                 .bg(rgb(t.field)),
             );
         if count > 1 {
+            let button = |name: &'static str, action, cx: &mut Context<Self>| {
+                self.text_button(cx, name, action)
+                    .flex_1()
+                    .text_size(px(12.))
+                    .bg(rgb(t.field))
+            };
+            actions = actions
+                .child(
+                    row()
+                        .child(button("Group  Ctrl G", Action::Group, cx))
+                        .child(button("Mask  Ctrl M", Action::Mask, cx)),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(rgb(t.muted))
+                        .child("Mask は一番手前の図形で切り抜きます。"),
+                )
+        }
+        let masked = self.editor.selected().iter().any(|&id| {
+            let groups = self.editor.doc().groups();
+            let mut chain = self.editor.doc().chain(self.editor.item(id));
+            chain.any(|g| groups[&g].mask.is_some())
+        });
+        if group.is_some() || masked {
             actions = actions.child(
                 row()
-                    .child(self.text_button(cx, "Group", Action::Edit(Command::Group)))
-                    .child(self.text_button(cx, "Ungroup", Action::Edit(Command::Ungroup))),
+                    .when(group.is_some(), |b| {
+                        b.child(
+                            self.text_button(cx, "Ungroup", Action::Ungroup)
+                                .flex_1()
+                                .bg(rgb(t.field)),
+                        )
+                    })
+                    .when(masked, |b| {
+                        b.child(
+                            self.text_button(cx, "Release mask", Action::ReleaseMask)
+                                .flex_1()
+                                .bg(rgb(t.field)),
+                        )
+                    }),
             )
         }
         panel.child(actions).child(
@@ -1304,7 +1403,7 @@ impl Render for Studio {
                 entity.update(cx, |s, cx| {
                     s.draw(w, cx, b);
                     s.draw_turn_cursor(w);
-                    s.draw_script_pointer(w)
+                    s.draw_script_pointer(w, cx)
                 })
             },
         )
@@ -1342,8 +1441,20 @@ impl Render for Studio {
             .child(tabs)
             .children(self.review_card(cx))
             .child(self.panel(cx));
+        let range = self
+            .editor
+            .influence(None)
+            .filter(|_| self.editor.proportional_drag())
+            .map(|i| {
+                format!(
+                    "ホイールか [ ] で範囲を変更   ·   Range {:.1}   ·   Esc で取り消し",
+                    i.range
+                )
+            });
         let hint = if !self.note.is_empty() {
             self.note.as_str()
+        } else if let Some(text) = &range {
+            text
         } else if self.hex.is_some() {
             "16進数を6桁入力   ·   Enter で確定   ·   Esc で取り消し"
         } else if self.number.is_some() {
@@ -1425,7 +1536,9 @@ impl Render for Studio {
                 "S で伸縮   ·   G で移動   ·   R で回転   ·   Shift＋クリックでハンドルを追加"
             }
         } else if self.tool == Tool::Direct {
-            "A で全選択   ·   点を Alt＋ドラッグでハンドルを引き出し、Alt＋クリックで消去   ·   E で先端に点を追加"
+            "A で全選択   ·   点を Alt＋ドラッグでハンドルを引き出し、Alt＋クリックで消去   ·   D で隣の点も連動   ·   E で先端に点を追加"
+        } else if self.tool == Tool::Select && self.editor.scope().is_some() {
+            "グループの中を選択中   ·   ダブルクリックでさらに中へ   ·   Esc で外側のグループへ"
         } else if self.tool.shape().is_some() {
             "ドラッグで作成   ·   Alt で中心から   ·   Shift で縦横同寸   ·   Esc で取り消し"
         } else if self.turn_cursor(w).is_some() {

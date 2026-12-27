@@ -81,6 +81,8 @@ pub struct Document {
     pub(crate) items: Vec<Arc<Item>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) combinations: Vec<Combination>,
+    #[serde(default, skip_serializing_if = "Groups::is_empty")]
+    pub(crate) groups: Groups,
 }
 impl Default for Document {
     fn default() -> Self {
@@ -89,6 +91,7 @@ impl Default for Document {
             next: 1,
             items: vec![],
             combinations: vec![],
+            groups: Groups::new(),
         }
     }
 }
@@ -111,7 +114,8 @@ impl Document {
         serde_json::to_string_pretty(self).map_err(|e| e.to_string())
     }
     pub fn decode(data: &str) -> Result<Self, String> {
-        let doc: Self = serde_json::from_str(data).map_err(|e| e.to_string())?;
+        let mut doc: Self = serde_json::from_str(data).map_err(|e| e.to_string())?;
+        doc.name_groups();
         doc.validate()?;
         Ok(doc)
     }
@@ -140,6 +144,7 @@ impl Document {
                 return Err("フレームかグループのデータが正しくありません".into());
             }
         }
+        self.validate_groups()?;
         self.validate_combinations()
     }
     pub fn scene(n: usize) -> Self {
@@ -188,6 +193,8 @@ pub struct Evaluated {
     /// None uses the source geometry. An empty path suppresses just this channel.
     pub fill_area: Option<BezPath>,
     pub stroke_area: Option<BezPath>,
+    /// Both areas before a mask took part of them away.
+    pub(crate) unmasked: Option<Box<[Option<BezPath>; 2]>>,
     entry: Entry,
 }
 impl Evaluated {
@@ -213,6 +220,7 @@ impl Evaluated {
             entry: Entry(envelope(bounds), i.id),
             fill_area: None,
             stroke_area,
+            unmasked: None,
         }
     }
     pub fn hit(&self, i: &Item, p: Point, tolerance: f64) -> bool {
@@ -279,22 +287,27 @@ impl Index {
         idx
     }
     pub fn refresh_effects(&mut self, d: &Document) {
-        if d.combinations.is_empty() {
+        let masks = d.groups.values().any(|g| g.mask.is_some());
+        if d.combinations.is_empty() && !masks {
             return;
         }
         // Restore raw geometry for every participant before evaluating the two independent channels.
         let mut affected = std::collections::HashSet::new();
-        for fx in &d.combinations {
-            for &id in &fx.sources {
-                if !affected.insert(id) {
-                    continue;
-                }
-                let i = &d.items[self.slots[&id]];
-                let e = self.cache.get_mut(&id).unwrap();
-                self.tree.remove(&e.entry);
-                e.fill_area = None;
-                e.stroke_area = i.outlined(&e.path).then(|| stroke_outline(i, &e.path));
+        let sources = d.combinations.iter().flat_map(|fx| &fx.sources).copied();
+        let masked = d
+            .items()
+            .filter(|i| masks && d.chain(i).any(|g| d.groups[&g].mask.is_some()))
+            .map(|i| i.id);
+        for id in sources.chain(masked) {
+            if !affected.insert(id) {
+                continue;
             }
+            let i = &d.items[self.slots[&id]];
+            let e = self.cache.get_mut(&id).unwrap();
+            self.tree.remove(&e.entry);
+            e.fill_area = None;
+            e.stroke_area = i.outlined(&e.path).then(|| stroke_outline(i, &e.path));
+            e.unmasked = None;
         }
         for fx in &d.combinations {
             let root = fx.sources[0];
@@ -318,9 +331,24 @@ impl Index {
                 }
             }
         }
+        if masks {
+            self.apply_masks(d)
+        }
         for id in affected {
             let i = &d.items[self.slots[&id]];
             let e = self.cache.get_mut(&id).unwrap();
+            if e.unmasked.is_some() && !d.groups.values().any(|g| g.mask == Some(id)) {
+                // Only what shows counts, which may be nothing.
+                let areas = [&e.fill_area, &e.stroke_area].into_iter().flatten();
+                let shown = areas
+                    .filter(|a| !a.is_empty())
+                    .map(|a| a.bounding_box())
+                    .reduce(|a, b| a.union(b));
+                let c = e.rect.center();
+                e.entry = Entry(envelope(shown.unwrap_or(Rect::from_points(c, c))), id);
+                self.tree.insert(e.entry.clone());
+                continue;
+            }
             let pad = i.line_reach(&e.path);
             let mut bounds = e.rect.union(e.path.bounding_box()).inflate(pad, pad);
             for area in [&e.fill_area, &e.stroke_area].into_iter().flatten() {
@@ -330,6 +358,48 @@ impl Index {
             }
             e.entry = Entry(envelope(bounds), id);
             self.tree.insert(e.entry.clone());
+        }
+    }
+    /// Masks are not painted, and the rest of their group only inside of them.
+    fn apply_masks(&mut self, d: &Document) {
+        let item = |id: Id| &*d.items[self.slots[&id]];
+        let active: HashMap<Id, Id> = d
+            .groups
+            .keys()
+            .filter_map(|&g| Some((g, d.active_mask(g, |m| !item(m).hidden)?)))
+            .collect();
+        let clips: HashMap<Id, Clip> = active
+            .values()
+            .map(|&m| (m, Clip::new(item(m), &self.cache[&m].path)))
+            .collect();
+        for i in d.items() {
+            let around: Vec<_> = d.chain(i).filter_map(|g| active.get(&g)).collect();
+            if around.is_empty() {
+                continue;
+            }
+            let e = self.cache.get_mut(&i.id).unwrap();
+            let before = [e.fill_area.take(), e.stroke_area.take()];
+            let (mut fill, mut stroke) = (BezPath::new(), BezPath::new());
+            if !around.contains(&&i.id) {
+                let masks = || around.iter().map(|m| &clips[m]);
+                if i.fill.is_some() {
+                    fill = clip(i, before[0].as_ref().unwrap_or(&e.path), masks())
+                }
+                if i.stroke.is_some() {
+                    let line;
+                    let area = match &before[1] {
+                        Some(area) => area,
+                        None => {
+                            line = stroke_outline(i, &e.path);
+                            &line
+                        }
+                    };
+                    stroke = clip(i, area, masks())
+                }
+            }
+            e.fill_area = Some(fill);
+            e.stroke_area = Some(stroke);
+            e.unmasked = Some(Box::new(before));
         }
     }
     pub fn offset(&self, d: &Document, parent: Option<Id>) -> Vec2 {

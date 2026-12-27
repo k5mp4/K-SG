@@ -1,0 +1,47 @@
+title 図形の反転
+open pairs.svg
+try O で左右、Shift+O で上下に反転します。同じキーをもう一度押すと元の形に戻ります。
+try Shift＋クリックで複数選ぶと、全体の中心を軸にまとめて反転します。
+try A で点を編集しているときも、O で図形全体を反転できます。
+click 120 180
+demo
+shot 1-ready
+say O で左右に反転します
+key o
+shot 2-horizontal
+say Shift + O で上下に反転します
+key shift-o
+shot 3-vertical
+key ctrl-z
+key ctrl-z
+expect unchanged
+say 複数選ぶと、全体の中心を軸にまとめて反転します
+hold shift
+click 680 300
+hold none
+expect selected 2
+key o
+shot 4-together
+key ctrl-z
+expect unchanged
+key v
+# A click inside a multiple selection keeps it.
+click 480 560
+click 120 180
+say 点の編集中（A）でも、図形全体を反転できます
+key a
+key a
+expect points 2
+key o
+expect points 2
+shot 5-direct
+key ctrl-z
+expect unchanged
+say 楕円ツールは E に変わりました
+# E draws an ellipse, which O did before.
+key v
+key e
+down 470 250
+drag 570 330
+up
+expect shapes 6

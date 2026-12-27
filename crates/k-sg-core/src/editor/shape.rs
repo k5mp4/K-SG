@@ -324,11 +324,11 @@ impl Editor {
         let Some(&last) = self.selected().iter().rev().find(|id| ids.contains(id)) else {
             return vec![];
         };
-        let group = self.item(last).group;
+        let group = self.unit_group(last);
         let mut result: Vec<_> = ids
             .iter()
             .copied()
-            .filter(|&id| id == last || (group.is_some() && self.item(id).group == group))
+            .filter(|&id| id == last || (group.is_some() && self.unit_group(id) == group))
             .collect();
         if result.len() == ids.len() {
             // Everything belongs to one group, so turn a single member.
@@ -341,9 +341,9 @@ impl Editor {
         if self.dragging() || !self.selected().contains(&id) {
             return;
         }
-        let group = self.item(id).group;
+        let group = self.unit_group(id);
         let mut order = self.state.selection.clone();
-        let together = |k: Id| group.is_some() && self.item(k).group == group;
+        let together = |k: Id| group.is_some() && self.unit_group(k) == group;
         order.sort_by_key(|&k| (k == id || together(k), k == id));
         self.state.selection = order;
         self.refresh_regions();
@@ -537,7 +537,7 @@ impl Editor {
                         *self.edit(id) = (**original).clone();
                         self.index.update(&self.state.doc, id);
                     }
-                    combined |= self.in_combination(id);
+                    combined |= self.derived(id);
                 }
                 if combined {
                     self.index.refresh_effects(&self.state.doc);

@@ -11,6 +11,7 @@ pub const DOWN: &str = "M5 9L12 16L19 9";
 pub const UP: &str = "M5 15L12 8L19 15";
 pub const NEXT: &str = "M9 5L16 12L9 19";
 pub const STACK: &str = "M2 8L12 3L22 8L12 13ZM2 12L12 17L22 12M2 16L12 21L22 16";
+pub const MASK: &str = "M3 3H16V16H3ZM21 15A6 6 0 1 1 9 15A6 6 0 1 1 21 15";
 pub const POINTER: &str = "M4 3L20 13L13 14L10 21Z";
 pub const FRAME: &str = "M7 2V22M17 2V22M2 7H22M2 17H22";
 pub const RECT: &str = "M4 4H20V20H4Z";

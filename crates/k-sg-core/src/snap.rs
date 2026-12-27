@@ -36,15 +36,20 @@ impl Magnets {
                 if i.parent.is_some_and(|p| ed.selected().contains(&p)) || (own && !anchor) {
                     continue;
                 }
+                // Nothing aligns with what a mask hides.
+                let mask = ed.masked_by(id).map(|m| &ed.eval(m).path);
+                let shown = |p: &Point| mask.is_none_or(|m| kurbo::Shape::contains(m, *p));
                 if !own {
                     let r = e.rect;
-                    pts.extend([r.origin(), r.center(), Point::new(r.x1, r.y1)]);
+                    let marks = [r.origin(), r.center(), Point::new(r.x1, r.y1)];
+                    pts.extend(marks.into_iter().filter(shown));
                 }
                 if anchor && !i.kind.frame() {
                     for h in curve_handles(&e.path) {
                         if let CurveTarget::Anchor(k) = h.target
-                            && !(own && ed.anchors().contains(&k))
+                            && !(own && (ed.proportional || ed.anchors().contains(&k)))
                             && ed.clip(id).is_none_or(|r| r.contains(h.at))
+                            && shown(&h.at)
                         {
                             pts.push(h.at)
                         }

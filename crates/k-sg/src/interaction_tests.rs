@@ -400,6 +400,34 @@ fn crossing_events(view: &gpui::Entity<Studio>, w: &mut Window, cx: &mut App) {
     key("escape", w, cx);
     assert_eq!(view.read(cx).editor.doc(), &before);
 
+    // O mirrors in both selection tools, and D takes neighbors along.
+    view.update(cx, |s, _| s.editor.select(Some(blade), false));
+    for tool in ["v", "a"] {
+        key(tool, w, cx);
+        for flip in ["o", "shift-o"] {
+            key(flip, w, cx);
+            assert_ne!(view.read(cx).editor.doc(), &before);
+            key("ctrl-z", w, cx);
+            assert_eq!(view.read(cx).editor.doc(), &before);
+        }
+    }
+    key("d", w, cx);
+    let s = view.read(cx);
+    let at = s.editor.eval(blade).path.elements()[0].end_point().unwrap();
+    down(screen(at, cx), w, cx);
+    drag(screen(at + Vec2::new(-40., 30.), cx), w, cx);
+    assert!(view.read(cx).editor.proportional_drag());
+    assert_eq!(view.read(cx).editor.range, None);
+    let wide = view.read(cx).editor.doc().clone();
+    key("[", w, cx);
+    key("[", w, cx);
+    assert!(view.read(cx).editor.range.is_some());
+    assert_ne!(view.read(cx).editor.doc(), &wide);
+    key("escape", w, cx);
+    assert_eq!(view.read(cx).editor.doc(), &before);
+    key("d", w, cx);
+    assert!(!view.read(cx).editor.proportional);
+
     // Outside a corner a drag turns, but a click selects as usual.
     key("v", w, cx);
     view.update(cx, |s, _| s.editor.select(Some(blade), false));
@@ -420,6 +448,80 @@ fn crossing_events(view: &gpui::Entity<Studio>, w: &mut Window, cx: &mut App) {
     assert_eq!(view.read(cx).editor.doc(), &before);
 }
 
+/// Groups open with a double click and close with Escape. Masks cut their content.
+fn group_events(view: &gpui::Entity<Studio>, w: &mut Window, cx: &mut App) {
+    let mut e = Editor::default();
+    for x in [0., 80., 400.] {
+        let r = Rect::new(x, 0., x + 100., 100.);
+        e.insert(
+            vec![Item::new(Kind::Rectangle { radius: 0. }, r, INK)],
+            Vec2::ZERO,
+        );
+    }
+    let ids: Vec<_> = e.doc().items().map(|i| i.id).collect();
+    e.select(Some(ids[0]), false);
+    e.select(Some(ids[1]), true);
+    let before: Vec<_> = e.doc().items().cloned().collect();
+    view.update(cx, |s, _| {
+        s.editor = e;
+        s.tool = Tool::Select;
+        s.fit(false);
+    });
+    let click = |x: f64, count: usize, w: &mut Window, cx: &mut App| {
+        view.update(cx, |s, cx| {
+            let p = s.view.center() + s.camera.screen(Point::new(x, 50.)).to_vec2();
+            let position = point(px(p.x as f32), px(p.y as f32));
+            for click_count in 1..=count {
+                let down = MouseDownEvent {
+                    button: MouseButton::Left,
+                    position,
+                    click_count,
+                    ..Default::default()
+                };
+                s.down(&down, w, cx);
+                let up = MouseUpEvent {
+                    button: MouseButton::Left,
+                    position,
+                    click_count,
+                    modifiers: Default::default(),
+                };
+                s.up(&up, w, cx);
+            }
+        })
+    };
+    let key = |k: &str, w: &mut Window, cx: &mut App| {
+        w.dispatch_keystroke(gpui::Keystroke::parse(k).unwrap(), cx);
+    };
+    let selected = |cx: &App| view.read(cx).editor.selected().to_vec();
+    key("ctrl-g", w, cx);
+    key("escape", w, cx);
+    assert!(selected(cx).is_empty());
+    click(20., 1, w, cx);
+    assert_eq!(selected(cx), ids[..2]);
+    click(20., 2, w, cx);
+    assert_eq!(selected(cx), ids[..1]);
+    assert!(view.read(cx).tool == Tool::Select);
+    key("escape", w, cx);
+    assert_eq!(selected(cx), ids[..2]);
+    // The next double click edits points, as for any plain shape.
+    click(20., 2, w, cx);
+    click(20., 2, w, cx);
+    assert!(view.read(cx).tool == Tool::Direct);
+    key("v", w, cx);
+    key("escape", w, cx);
+    key("ctrl-shift-g", w, cx);
+    assert!(view.read(cx).editor.doc().items().eq(&before));
+
+    key("ctrl-m", w, cx);
+    assert!(view.read(cx).editor.is_mask(ids[1]));
+    click(20., 1, w, cx);
+    assert!(selected(cx).is_empty());
+    click(90., 1, w, cx);
+    assert_eq!(selected(cx), ids[..2]);
+    key("ctrl-shift-m", w, cx);
+    assert!(view.read(cx).editor.doc().items().eq(&before));
+}
+
 #[test]
 #[ignore = "opens a GPUI test window on a graphical desktop"]
 fn captured_motion_outside_window() {
@@ -435,6 +537,7 @@ fn captured_motion_outside_window() {
                     glide_events(&test, w, cx);
                     canvas_events(&test, w, cx);
                     crossing_events(&test, w, cx);
+                    group_events(&test, w, cx);
                     passed.store(true, Ordering::Relaxed);
                     cx.quit()
                 })

@@ -1,5 +1,9 @@
 use super::*;
 use document::Index;
+mod falloff;
+mod flip;
+mod groups;
+pub use falloff::Influence;
 mod modal;
 mod outline;
 mod points;
@@ -249,6 +253,7 @@ struct Drag {
     /// Anchors that lose their handles if this press stays a click.
     retract: Option<Vec<usize>>,
     fillet: Option<(usize, f64)>,
+    falloff: Option<falloff::Falloff>,
 }
 #[derive(Default)]
 pub struct Editor {
@@ -261,11 +266,17 @@ pub struct Editor {
     /// Revision made by the last arrow key.
     nudged: Option<u64>,
     saved: u64,
-    clipboard: (Vec<Item>, Vec<Combination>),
+    clipboard: groups::Copied,
+    /// Clicks select single parts of this group.
+    scope: Option<Id>,
     pub snap: bool,
     pub smart: bool,
     /// Repeat edits of points and handles on symmetric artwork.
     pub mirror: bool,
+    /// Moving anchors takes their neighbors along.
+    pub proportional: bool,
+    /// How far this reaches along the outline. None fits the direct neighbors.
+    pub range: Option<f64>,
     pub guide_view: Option<Rect>,
     points: Vec<usize>,
     /// Selected Bézier handles, the base first. Never together with points.
@@ -629,7 +640,10 @@ impl Editor {
         let before = self.state.clone();
         let path = self.eval(id).path.clone();
         let locks = self.item(id).g2_locks.clone();
-        if !self.grab(id, &path, delta, locks) {
+        let falloff = self
+            .falloff(&path, &self.points)
+            .filter(|_| self.grips.is_empty());
+        if !self.grab(id, &path, delta, locks, falloff.as_ref()) {
             return false;
         }
         let (points, grips) = (self.points.clone(), self.grips.clone());
@@ -930,6 +944,7 @@ impl Editor {
         self.index = Index::new(self.doc())
     }
     fn commit(&mut self, before: State) {
+        self.state.doc.prune_groups();
         if before.doc == self.state.doc {
             return;
         }
@@ -1009,8 +1024,13 @@ impl Editor {
     }
     pub fn bounds(&self, selection: bool) -> Option<Rect> {
         if selection {
-            self.selected()
-                .iter()
+            // A selected mask stands for everything that it clips. Hidden parts
+            // of a selection do not count beside visible ones.
+            let all = self.selected();
+            let any = all.iter().any(|&id| !self.hidden(id));
+            all.iter()
+                .filter(|&&id| !any || !self.hidden(id))
+                .filter(|&&id| self.masked_by(id).is_none_or(|m| !all.contains(&m)))
                 .map(|&id| self.eval(id).rect)
                 .reduce(|a, b| a.union(b))
         } else {
@@ -1026,23 +1046,16 @@ impl Editor {
         self.radial_corner = None;
         self.clear_anchors();
         let Some(id) = target else {
+            self.scope = None;
             self.state.selection.clear();
             return;
         };
         if !self.index.slots.contains_key(&id) {
             return;
         }
-        let group = self.item(id).group;
+        self.widen_scope(id);
         let frame = self.item(id).kind.frame();
-        let ids = if let Some(g) = group {
-            self.doc()
-                .items()
-                .filter(|i| i.group == Some(g) && !self.hidden(i.id))
-                .map(|i| i.id)
-                .collect()
-        } else {
-            vec![id]
-        };
+        let ids = self.unit(id);
         if !extend || frame || self.selected().iter().any(|&k| self.item(k).kind.frame()) {
             self.state.selection.clear()
         }
@@ -1137,6 +1150,15 @@ impl Editor {
         ) {
             self.refresh_symmetry()
         }
+        let anchors = match &mode {
+            Gesture::Curve(CurveTarget::Anchor(_), _) => true,
+            Gesture::Modal(m) => m.moves_anchors(),
+            _ => false,
+        };
+        let falloff = self
+            .curve_id()
+            .filter(|_| anchors)
+            .and_then(|id| self.falloff(&self.eval(id).path, &self.points));
         // Only a marquee may start without a selection.
         let empty = matches!(mode, Gesture::Marquee(_)).then(|| Rect::from_points(start, start));
         if let Some(bounds) = self.bounds(true).or(empty) {
@@ -1144,6 +1166,7 @@ impl Editor {
                 start,
                 mode,
                 fillet: None,
+                falloff,
                 previous_points: self.points.clone(),
                 previous_grips: self.grips.clone(),
                 toggle_on_click: None,
@@ -1168,7 +1191,10 @@ impl Editor {
     fn selected_source_at(&self, p: Point, z: f64) -> Option<Id> {
         use kurbo::{ParamCurveNearest, Shape};
         self.selected().iter().rev().copied().find(|&id| {
-            if !self.in_combination(id)
+            let clipped = self
+                .masked_by(id)
+                .is_some_and(|m| !self.selected().contains(&m));
+            if !(self.in_combination(id) || self.is_mask(id) || clipped)
                 || self.hidden(id)
                 || self.clip(id).is_some_and(|r| !r.contains(p))
             {
@@ -1213,7 +1239,7 @@ impl Editor {
         self.state = d.before.clone();
         self.state.selection = chosen;
         self.rebuild();
-        if self.place_copy(self.copied(), Vec2::ZERO) {
+        if self.place_copy(self.copied(), Vec2::ZERO, true) {
             d.origin = Some(std::mem::replace(&mut d.before, self.state.clone()));
         }
         self.drag = Some(d);
@@ -1295,6 +1321,10 @@ impl Editor {
                     }
                 }
                 let e = self.eval(id);
+                if e.unmasked.is_some() {
+                    let mut shown = [&e.fill_area, &e.stroke_area].into_iter().flatten();
+                    return shown.any(|a| !a.is_empty() && meets(a, area, true));
+                }
                 let pad = item.line_reach(&e.path);
                 !item.kind.frame()
                     && (meets(&e.path, area.inflate(pad, pad), item.fill.is_some())
@@ -1408,7 +1438,7 @@ impl Editor {
                 let touched = self.touched(rect);
                 let groups: HashSet<_> = touched
                     .iter()
-                    .filter_map(|&id| self.item(id).group)
+                    .filter_map(|&id| self.unit_group(id))
                     .collect();
                 let hits: HashSet<_> = touched.into_iter().collect();
                 let added: Vec<_> = self
@@ -1417,8 +1447,8 @@ impl Editor {
                     .filter(|i| {
                         !self.selected().contains(&i.id)
                             && (hits.contains(&i.id)
-                                || i.group.is_some_and(|g| groups.contains(&g))
-                                    && !self.hidden(i.id))
+                                || self.unit_group(i.id).is_some_and(|g| groups.contains(&g))
+                                    && (!self.hidden(i.id) || self.is_mask(i.id)))
                     })
                     .map(|i| i.id)
                     .collect();
@@ -1535,9 +1565,10 @@ impl Editor {
                 Gesture::Curve(target, ref path) => {
                     if delta != Vec2::ZERO {
                         let new = match target {
-                            CurveTarget::Anchor(_) => {
-                                path_tools::move_points(path, &self.points, delta)
-                            }
+                            CurveTarget::Anchor(_) => match &d.falloff {
+                                Some(f) => f.apply(self.range, delta),
+                                None => path_tools::move_points(path, &self.points, delta),
+                            },
                             CurveTarget::Segment(k, t) => bend_segment(path, k, t, delta),
                             CurveTarget::Control(..) => unreachable!("handled by Gesture::Tangent"),
                         };
@@ -1681,15 +1712,12 @@ impl Editor {
                 self.link(id, &d.before.doc, lead)
             }
         }
-        if self.effects().iter().any(|fx| {
-            fx.sources.iter().any(|&id| {
-                self.selected().contains(&id)
-                    || self
-                        .item(id)
-                        .parent
-                        .is_some_and(|p| self.selected().contains(&p))
-            })
-        }) {
+        if (!self.effects().is_empty() || !self.doc().groups.is_empty())
+            && self
+                .selected()
+                .iter()
+                .any(|&id| self.derived(id) || self.children(id).iter().any(|&c| self.derived(c)))
+        {
             self.index.refresh_effects(&self.state.doc);
         }
         self.drag = Some(d);
@@ -1761,7 +1789,7 @@ impl Editor {
                 locks.retain(|k| !anchors.contains(k));
                 self.replace_with_locks(id, &new, locks);
                 self.link(id, &d.before.doc, Some(Lead::Anchors(&anchors)));
-                if self.in_combination(id) {
+                if self.derived(id) {
                     self.index.refresh_effects(&self.state.doc)
                 }
             }
@@ -1777,7 +1805,7 @@ impl Editor {
         }
         if matches!(d.mode, Gesture::Move) && self.state.doc != d.before.doc {
             let mut changed_parent = false;
-            for id in self.state.selection.clone() {
+            for (id, parent) in self.landing() {
                 if self.item(id).kind.frame() {
                     continue;
                 }
@@ -1791,7 +1819,6 @@ impl Editor {
                 {
                     continue;
                 }
-                let parent = self.frame_at(r.center());
                 if self.item(id).parent == parent {
                     continue;
                 }
@@ -1832,6 +1859,9 @@ impl Editor {
         let mut sources: Vec<_> = self.selected().to_vec();
         if sources.is_empty() {
             return Err("先に図形を選択してください");
+        }
+        if operation.is_some() && sources.iter().any(|&id| self.is_mask(id)) {
+            return Err("先に Release mask でマスクを外してください");
         }
         let existing = self.selected_effect(channel).cloned();
         let before = self.state.clone();
@@ -1887,96 +1917,25 @@ impl Editor {
         self.rebuild();
         Ok(())
     }
-    fn copied(&self) -> (Vec<Item>, Vec<Combination>) {
-        let ids = self.expanded();
-        let effects = self
-            .effects()
-            .iter()
-            .filter(|fx| fx.sources.iter().all(|id| ids.contains(id)))
-            .cloned()
-            .collect();
-        let items = self
-            .doc()
-            .items()
-            .filter(|i| ids.contains(&i.id))
-            .cloned()
-            .map(|mut i| {
-                if i.parent.is_some_and(|p| !ids.contains(&p)) {
-                    i.rect = self.eval(i.id).rect;
-                    i.parent = None
-                }
-                i
-            })
-            .collect();
-        (items, effects)
-    }
     pub fn copy(&mut self) {
         self.clipboard = self.copied()
     }
     pub fn paste(&mut self) {
-        self.insert_copy(self.clipboard.clone(), Vec2::new(24., 24.))
+        self.insert_copy(self.clipboard.clone(), Vec2::new(24., 24.), false)
     }
     pub fn insert(&mut self, items: Vec<Item>, delta: Vec2) {
-        self.insert_copy((items, vec![]), delta)
+        let copied = groups::Copied {
+            items,
+            ..Default::default()
+        };
+        self.insert_copy(copied, delta, false)
     }
-    fn insert_copy(&mut self, copied: (Vec<Item>, Vec<Combination>), delta: Vec2) {
+    fn insert_copy(&mut self, copied: groups::Copied, delta: Vec2, stay: bool) {
         let before = self.state.clone();
-        if self.place_copy(copied, delta) {
+        if self.place_copy(copied, delta, stay) {
             self.commit(before);
             self.rebuild()
         }
-    }
-    /// Add and select copies without touching the history.
-    fn place_copy(&mut self, (items, effects): (Vec<Item>, Vec<Combination>), delta: Vec2) -> bool {
-        if items.is_empty() || items.iter().any(|i| !i.valid()) {
-            return false;
-        }
-        self.clear_anchors();
-        let mut ids = HashMap::new();
-        for i in &items {
-            ids.insert(i.id, self.state.doc.alloc());
-            if let Some(g) = i.group {
-                ids.entry(g).or_insert_with(|| self.state.doc.alloc());
-            }
-        }
-        self.state.selection.clear();
-        for mut i in items {
-            i.id = ids[&i.id];
-            if i.kind.frame() && i.name.len() < 230 {
-                i.name = format!("{} · {}", i.name, i.id)
-            }
-            i.group = i.group.and_then(|g| ids.get(&g).copied());
-            if let Some(p) = i.parent {
-                i.parent = ids.get(&p).copied()
-            } else {
-                i.rect = i.rect + delta;
-                if !i.kind.frame() {
-                    i.parent = self.frame_at(i.rect.center());
-                    i.rect = i.rect - self.index.offset(self.doc(), i.parent)
-                }
-                self.state.selection.push(i.id);
-            }
-            self.state.doc.items.push(Arc::new(i));
-        }
-        for mut fx in effects {
-            for id in &mut fx.sources {
-                *id = ids[id]
-            }
-            let mut parents = self
-                .state
-                .doc
-                .items()
-                .filter(|i| fx.sources.contains(&i.id))
-                .map(|i| i.parent);
-            let first = parents.next();
-            let same = parents.all(|p| Some(p) == first);
-            drop(parents);
-            if same {
-                self.state.doc.combinations.push(fx)
-            }
-        }
-        self.rebuild();
-        true
     }
     pub fn command(&mut self, cmd: Command) {
         self.cancel();
@@ -1985,6 +1944,14 @@ impl Editor {
             return;
         }
         self.clear_anchors();
+        if matches!(cmd, Command::Group | Command::Ungroup) {
+            let _ = if matches!(cmd, Command::Group) {
+                self.group()
+            } else {
+                self.ungroup()
+            };
+            return;
+        }
         if let Command::Set(Field::Points, v) = cmd {
             if v.is_finite() {
                 self.set_points(v)
@@ -2002,7 +1969,7 @@ impl Editor {
                 } else {
                     Vec2::new(20., 20.)
                 };
-                self.insert_copy(self.copied(), delta);
+                self.insert_copy(self.copied(), delta, true);
                 return;
             }
             Delete => {
@@ -2011,35 +1978,7 @@ impl Editor {
                 self.state.doc.items.retain(|i| !ids.contains(&i.id));
                 self.state.selection.clear()
             }
-            Raise | Lower => {
-                let mut slots: Vec<_> = self
-                    .doc()
-                    .items()
-                    .enumerate()
-                    .filter(|(_, i)| i.parent == self.item(id).parent)
-                    .map(|(k, _)| k)
-                    .collect();
-                if matches!(cmd, Lower) {
-                    slots.reverse()
-                }
-                for w in slots.windows(2).rev() {
-                    if self.selected().contains(&self.doc().items[w[0]].id)
-                        && !self.selected().contains(&self.doc().items[w[1]].id)
-                    {
-                        self.state.doc.items.swap(w[0], w[1])
-                    }
-                }
-            }
-            Group | Ungroup => {
-                let group = if matches!(cmd, Group) && self.selected().len() > 1 {
-                    Some(self.state.doc.alloc())
-                } else {
-                    None
-                };
-                for k in self.state.selection.clone() {
-                    self.edit(k).group = group
-                }
-            }
+            Raise | Lower => self.restack(matches!(cmd, Raise)),
             Clip => {
                 if let Kind::Frame { clip } = &mut self.edit(id).kind {
                     *clip = !*clip
@@ -2059,7 +1998,10 @@ impl Editor {
                 }
             }
             Rename(name) => {
-                if !name.trim().is_empty() {
+                if name.trim().is_empty() {
+                } else if let Some(g) = self.selected_group() {
+                    self.state.doc.groups.get_mut(&g).unwrap().name = name
+                } else {
                     self.edit(id).name = name
                 }
             }

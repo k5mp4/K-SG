@@ -7,7 +7,8 @@ use std::collections::HashSet;
 #[derive(Default)]
 pub struct Layers {
     collapsed: HashSet<Id>,
-    order: Vec<Id>,
+    /// Each line with its depth.
+    order: Vec<(Layer, usize)>,
     generation: Option<(u64, usize)>,
 }
 impl Layers {
@@ -23,10 +24,14 @@ impl Layers {
             return;
         }
         self.order.clear();
-        for &root in ed.roots().iter().rev() {
-            self.order.push(root);
-            if !self.collapsed.contains(&root) {
-                self.order.extend(ed.children(root).iter().rev())
+        for (layer, depth) in ed.layers(None, &self.collapsed) {
+            self.order.push((layer, depth));
+            if let Layer::Item(id) = layer
+                && ed.item(id).kind.frame()
+                && !self.collapsed.contains(&id)
+            {
+                let inside = ed.layers(Some(id), &self.collapsed);
+                self.order.extend(inside.iter().map(|&(l, d)| (l, d + 1)))
             }
         }
         self.generation = Some(generation)
@@ -50,7 +55,82 @@ fn row() -> Div {
     div().flex().items_center()
 }
 impl Studio {
-    fn layer_row(&self, id: Id, cx: &mut Context<Self>) -> Div {
+    /// Space on the left. Deep nesting must not push the names out of view.
+    fn indent(depth: usize) -> Pixels {
+        px(depth.min(6) as f32 * 14.)
+    }
+    fn fold_button(&self, id: Id, color: u32, cx: &mut Context<Self>) -> impl IntoElement {
+        let glyph = if self.layers.collapsed.contains(&id) {
+            NEXT
+        } else {
+            DOWN
+        };
+        self.button(cx, format!("fold{id}"), Action::Collapse(id))
+            .px_0()
+            .w(px(21.))
+            .child(icon(glyph, color, 14.))
+    }
+    fn group_row(&self, id: Id, depth: usize, chosen: bool, cx: &mut Context<Self>) -> Div {
+        let t = self.theme();
+        let group = &self.editor.doc().groups()[&id];
+        let hidden = self.editor.group_hidden(id);
+        let color = if hidden {
+            t.dot
+        } else if chosen {
+            t.accent
+        } else {
+            t.ink
+        };
+        let glyph = if group.mask.is_some() { MASK } else { STACK };
+        let title = row()
+            .id(("group", id))
+            .h_full()
+            .min_w_0()
+            .flex_1()
+            .cursor_pointer()
+            .gap(px(8.))
+            .text_color(rgb(color))
+            .text_size(px(12.5))
+            .rounded(px(4.))
+            .when(!chosen, |b| b.hover(move |s| s.bg(rgb(t.field))))
+            .child(icon(glyph, color, 15.))
+            .child(div().truncate().flex_1().child(group.name.clone()))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |s, e: &MouseDownEvent, w, cx| {
+                    if s.editor.group_hidden(id) {
+                        return;
+                    }
+                    let keep = matches!(s.tool, Tool::Build | Tool::Pivot);
+                    let tool = if keep { s.tool } else { Tool::Select };
+                    s.act(Action::Tool(tool), w, cx);
+                    s.editor.select_group(id, e.modifiers.shift);
+                    if e.click_count >= 2 {
+                        s.act(Action::Rename, w, cx)
+                    }
+                    cx.notify()
+                }),
+            );
+        row()
+            .w_full()
+            .h(px(31.))
+            .rounded(px(5.))
+            .pl(Self::indent(depth))
+            .when(chosen, |b| b.bg(rgb(t.selected)))
+            .child(self.fold_button(id, color, cx))
+            .child(title)
+            .child(
+                self.button(cx, format!("eye{id}"), Action::GroupVisibility(id))
+                    .w(px(26.))
+                    .px_0()
+                    .child(icon(
+                        if hidden { CLOSED } else { EYE },
+                        if hidden { t.accent } else { t.muted },
+                        15.,
+                    )),
+            )
+    }
+    fn layer_row(&self, id: Id, depth: usize, cx: &mut Context<Self>) -> Div {
         let t = self.theme();
         let i = self.editor.item(id);
         let active = self.editor.selected().contains(&id);
@@ -75,21 +155,11 @@ impl Studio {
             .w_full()
             .h(px(31.))
             .rounded(px(5.))
-            .pl(px(if i.parent.is_some() { 19. } else { 0. }))
+            .pl(Self::indent(depth))
             .when(active, |b| b.bg(rgb(t.selected)))
             .when(!active && self.hover == Some(id), |b| b.bg(rgb(t.field)));
         if frame && !self.editor.children(id).is_empty() {
-            let glyph = if self.layers.collapsed.contains(&id) {
-                NEXT
-            } else {
-                DOWN
-            };
-            line = line.child(
-                self.button(cx, format!("fold{id}"), Action::Collapse(id))
-                    .px_0()
-                    .w(px(21.))
-                    .child(icon(glyph, color, 14.)),
-            )
+            line = line.child(self.fold_button(id, color, cx))
         } else {
             line = line.child(div().w(px(21.)))
         }
@@ -128,7 +198,17 @@ impl Studio {
                         .child("FX"),
                 )
             })
-            .when(i.group.is_some(), |b| b.child(icon(STACK, t.muted, 12.)))
+            .when(self.editor.is_mask(id), |b| {
+                b.child(
+                    div()
+                        .text_color(rgb(t.accent))
+                        .bg(rgb(t.selected))
+                        .rounded(px(4.))
+                        .px(px(4.))
+                        .text_size(px(10.))
+                        .child("Mask"),
+                )
+            })
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |s, e: &MouseDownEvent, w, cx| {
@@ -142,7 +222,7 @@ impl Studio {
                         w,
                         cx,
                     );
-                    s.editor.select(Some(id), e.modifiers.shift);
+                    s.editor.select_item(id, e.modifiers.shift);
                     if e.click_count >= 2 {
                         s.act(Action::Rename, w, cx)
                     }
@@ -164,12 +244,20 @@ impl Studio {
         let t = self.theme();
         self.layers.sync(&self.editor);
         let n = self.layers.order.len();
+        let chosen = self.editor.selected_group();
         let list = uniform_list(
             "layers",
             n,
-            cx.processor(|s, range: std::ops::Range<usize>, _, cx| {
+            cx.processor(move |s, range: std::ops::Range<usize>, _, cx| {
                 range
-                    .filter_map(|ix| s.layers.order.get(ix).map(|&id| s.layer_row(id, cx)))
+                    .filter_map(|ix| {
+                        Some(match *s.layers.order.get(ix)? {
+                            (Layer::Item(id), depth) => s.layer_row(id, depth, cx),
+                            (Layer::Group(id), depth) => {
+                                s.group_row(id, depth, chosen == Some(id), cx)
+                            }
+                        })
+                    })
                     .collect()
             }),
         )
@@ -379,7 +467,7 @@ mod tests {
         for key in [
             DIRECT, PEN, CURVE, EYE, CLOSED, RAISE, LOWER, DUPLICATE, DOWN, UP, NEXT, STACK,
             POINTER, FRAME, RECT, ELLIPSE, RADIAL, SUPER, HAND, UNDO, REDO, EXPORT, THEME, GRID,
-            SNAP, LOGO, BUILD, PIVOT,
+            SNAP, LOGO, BUILD, PIVOT, MASK,
         ]
         .into_iter()
         .chain(PRESETS.map(Tool::name))
@@ -407,13 +495,20 @@ mod tests {
         let mut layers = Layers::default();
         layers.sync(&ed);
         let original = layers.order.clone();
-        let frame = original[0];
-        assert_eq!(Some(&original[1]), ed.children(frame).last());
+        let item = |k: usize| match original[k] {
+            (Layer::Item(id), depth) => {
+                assert_eq!(depth, k.min(1));
+                id
+            }
+            other => panic!("{other:?}"),
+        };
+        let (frame, top) = (item(0), item(1));
+        assert_eq!(Some(&top), ed.children(frame).last());
         layers.toggle(frame);
         layers.sync(&ed);
-        assert_eq!(layers.order, vec![frame]);
+        assert_eq!(layers.order, vec![(Layer::Item(frame), 0)]);
         layers.toggle(frame);
-        ed.select(Some(original[1]), false);
+        ed.select(Some(top), false);
         ed.command(Command::Duplicate);
         layers.sync(&ed);
         assert!(layers.order.len() > original.len());

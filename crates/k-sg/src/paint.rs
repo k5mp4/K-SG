@@ -110,6 +110,16 @@ fn build(
     b.build().ok()
 }
 fn label(w: &mut Window, cx: &mut App, p: Point, text: String, ink: u32) {
+    label_sized(w, cx, p, text, ink, 12.)
+}
+pub(crate) fn label_sized(
+    w: &mut Window,
+    cx: &mut App,
+    p: Point,
+    text: String,
+    ink: u32,
+    size: f32,
+) {
     let text = text.replace(['\n', '\r'], " ");
     let run = TextRun {
         len: text.len(),
@@ -121,8 +131,8 @@ fn label(w: &mut Window, cx: &mut App, p: Point, text: String, ink: u32) {
     };
     let line = w
         .text_system()
-        .shape_line(text.into(), px(12.), &[run], None);
-    let _ = line.paint(pos(p), px(18.), w, cx);
+        .shape_line(text.into(), px(size), &[run], None);
+    let _ = line.paint(pos(p), px(size * 1.5), w, cx);
 }
 impl Studio {
     pub(crate) fn over_round(&self) -> bool {
@@ -231,6 +241,13 @@ impl Studio {
                     i += 1.;
                 }
             }
+            // Everything that a click would select. A mask stands for its content.
+            let mut hovered = match self.hover {
+                Some(id) if self.tool == Tool::Select => ed.unit(id),
+                hover => hover.into_iter().collect(),
+            };
+            let all = hovered.clone();
+            hovered.retain(|&id| ed.masked_by(id).is_none_or(|m| !all.contains(&m)));
             for id in visible {
                 let i = ed.item(id);
                 let e = ed.eval(id);
@@ -297,8 +314,7 @@ impl Studio {
                                 self.cache.draw(w, id, &e.path, map, Some(i.width * z), ink)
                             }
                         }
-                        if self.hover == Some(id) && !ed.selected().contains(&id) && !ed.dragging()
-                        {
+                        if hovered.contains(&id) && !ed.selected().contains(&id) && !ed.dragging() {
                             path(w, &e.path, map, Some(1.5), theme.accent)
                         }
                     },
@@ -373,6 +389,9 @@ impl Studio {
                 let handles = curve_handles(data);
                 if !preview {
                     self.draw_symmetry(w, map, id, &handles)
+                }
+                if !preview && self.scrub.is_none() {
+                    self.draw_influence(w, map)
                 }
                 let mut guide = BezPath::new();
                 for h in &handles {
@@ -588,8 +607,27 @@ impl Studio {
                 return;
             }
             for &id in ed.selected() {
-                if ed.in_combination(id) {
+                let clipped = ed
+                    .masked_by(id)
+                    .is_some_and(|m| !ed.selected().contains(&m));
+                if ed.in_combination(id) || ed.is_mask(id) || clipped {
                     path(w, &ed.eval(id).path, map, Some(1.15), theme.accent);
+                }
+            }
+            // The entered group, as long as something in it is selected.
+            if let Some(g) = ed.scope() {
+                let around = |&id: &Id| ed.doc().chain(ed.item(id)).any(|k| k == g);
+                let shown = ed.doc().items().map(|i| i.id).filter(around);
+                let area = shown
+                    .filter(|&id| !ed.hidden(id) && ed.masked_by(id).is_none())
+                    .map(|id| ed.eval(id).rect)
+                    .reduce(|a, b| a.union(b));
+                if let Some(r) = area {
+                    let r = screen(r).inflate(8., 8.);
+                    w.paint_quad(
+                        outline(bounds(r), rgb(theme.muted), BorderStyle::Dashed)
+                            .corner_radii(px(4.)),
+                    )
                 }
             }
             if let Some((at, angle)) = ed.pivoting() {
@@ -617,7 +655,9 @@ impl Studio {
                 let sr = screen(r);
                 w.paint_quad(outline(bounds(sr), rgb(theme.accent), BorderStyle::Solid));
                 if ed.selected().len() > 1 {
-                    for &id in ed.selected() {
+                    let clipped =
+                        |id: Id| ed.masked_by(id).is_some_and(|m| ed.selected().contains(&m));
+                    for &id in ed.selected().iter().filter(|&&id| !clipped(id)) {
                         w.paint_quad(outline(
                             bounds(screen(ed.eval(id).rect)),
                             rgba(0x6674e785),
@@ -905,6 +945,32 @@ impl Studio {
             fill(bounds(Rect::from_origin_size(p, (width, 24.))), rgb(ink)).corner_radii(px(5.)),
         );
         label(w, cx, p + Vec2::new(9., 2.), text, 0xffffff);
+    }
+    /// Which part of the outline moves along with an anchor, and how much.
+    fn draw_influence(&self, w: &mut Window, map: impl Fn(Point) -> Point + Copy) {
+        const INK: u32 = 0x00a5e0;
+        let hover = match self.curve_hover {
+            Some(CurveTarget::Anchor(k)) => Some(k),
+            _ => None,
+        };
+        let Some(influence) = self.editor.influence(hover) else {
+            return;
+        };
+        if let Some(line) = build(&influence.outline, map, Some(6.)) {
+            w.paint_path(line, rgba((INK << 8) | 0x70))
+        }
+        // A larger disc follows more closely.
+        for (p, weight) in influence.anchors {
+            let d = 12. + 20. * weight;
+            w.paint_quad(quad(
+                bounds(Rect::from_center_size(map(p), (d, d))),
+                px((d / 2.) as f32),
+                rgba((INK << 8) | 0x66),
+                px(1.5),
+                rgb(INK),
+                BorderStyle::Solid,
+            ))
+        }
     }
     /// The axis or center, what follows, and where the active points reappear.
     fn draw_symmetry(

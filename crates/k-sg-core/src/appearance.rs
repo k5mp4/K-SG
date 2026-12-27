@@ -173,6 +173,29 @@ pub fn all_closed(path: &BezPath) -> bool {
 }
 
 type Contours = Vec<Vec<[f64; 2]>>;
+fn fill_tolerance(i: &Item) -> f64 {
+    (i.rect.width().min(i.rect.height()) * 0.0005).clamp(0.00001, 0.04)
+}
+/// The inside of a mask, ready to be used for many shapes.
+pub(crate) struct Clip(Contours);
+impl Clip {
+    pub fn new(i: &Item, path: &BezPath) -> Self {
+        Self(contours(path, fill_tolerance(i)))
+    }
+}
+/// The part of an item's area inside of all masks.
+pub(crate) fn clip<'a>(i: &Item, area: &BezPath, masks: impl Iterator<Item = &'a Clip>) -> BezPath {
+    let result = masks.fold(contours(area, fill_tolerance(i)), |a, mask| {
+        if a.is_empty() || mask.0.is_empty() {
+            return vec![];
+        }
+        a.overlay(&mask.0, OverlayRule::Intersect, FillRule::EvenOdd)
+            .into_iter()
+            .flatten()
+            .collect()
+    });
+    polygons(result)
+}
 fn contours(path: &BezPath, tolerance: f64) -> Contours {
     let mut result = Vec::new();
     let mut contour = Vec::new();
@@ -397,10 +420,7 @@ pub(crate) fn combine<'a>(
                 return vec![];
             }
             match fx.channel {
-                Channel::Fill => contours(
-                    path,
-                    (i.rect.width().min(i.rect.height()) * 0.0005).clamp(0.00001, 0.04),
-                ),
+                Channel::Fill => contours(path, fill_tolerance(i)),
                 Channel::Stroke => stroke_area(i, path),
             }
         })

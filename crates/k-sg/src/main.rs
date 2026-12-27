@@ -10,7 +10,7 @@ mod ui;
 mod workspace;
 
 use gpui::{
-    App, Application, Bounds, Context, FocusHandle, KeyDownEvent, ModifiersChangedEvent,
+    App, Application, Bounds, Context, FocusHandle, KeyDownEvent, Modifiers, ModifiersChangedEvent,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, ScrollWheelEvent,
     TitlebarOptions, Window, WindowBounds, WindowOptions, prelude::*, px, size,
 };
@@ -23,6 +23,8 @@ const TOP: f64 = 54.;
 const BOTTOM: f64 = 30.;
 /// Seconds in which the view covers most of the way to its goal.
 const GLIDE: f64 = 0.055;
+/// One step of the range of proportional editing.
+const RANGE: f64 = 1.15;
 fn pt(p: gpui::Point<Pixels>) -> Point {
     Point::new(f32::from(p.x) as f64, f32::from(p.y) as f64)
 }
@@ -124,6 +126,16 @@ enum Action {
     LockG2,
     Symmetry,
     NextSymmetry,
+    /// Mirror the selection, upside down if true.
+    Flip(bool),
+    Group,
+    Ungroup,
+    Mask,
+    ReleaseMask,
+    GroupVisibility(Id),
+    Proportional,
+    /// Multiply the range of proportional editing, or go back to automatic.
+    Range(Option<f64>),
     /// Add anchors at tips, preferably on the segment under the pointer.
     Tips(Option<usize>),
     /// Turn the handle under the pointer, or the paired one, to match the base.
@@ -407,6 +419,12 @@ impl Studio {
                     | Action::Open
                     | Action::Edit(_)
                     | Action::Outline
+                    | Action::Flip(_)
+                    | Action::Group
+                    | Action::Ungroup
+                    | Action::Mask
+                    | Action::ReleaseMask
+                    | Action::GroupVisibility(_)
                     | Action::Paste
                     | Action::Visibility(_)
             ) {
@@ -431,6 +449,8 @@ impl Studio {
                 | Action::LockG2
                 | Action::Symmetry
                 | Action::NextSymmetry
+                | Action::Proportional
+                | Action::Range(_)
                 | Action::Align(..)
                 | Action::Theme
         ) {
@@ -442,6 +462,53 @@ impl Studio {
             Action::Smart => self.editor.smart = !self.editor.smart,
             Action::Symmetry => self.editor.mirror = !self.editor.mirror,
             Action::NextSymmetry => self.editor.next_symmetry(),
+            Action::Flip(vertical) => {
+                self.note = match self.editor.flip(vertical) {
+                    Ok(()) if vertical => "上下に反転しました   ·   O で左右に反転".into(),
+                    Ok(()) => "左右に反転しました   ·   Shift O で上下に反転".into(),
+                    Err(msg) => msg.into(),
+                }
+            }
+            Action::Group => {
+                self.note = match self.editor.group() {
+                    Ok(()) => "グループにしました   ·   ダブルクリックで中の図形を選択".into(),
+                    Err(msg) => msg.into(),
+                }
+            }
+            Action::Ungroup => {
+                self.note = match self.editor.ungroup() {
+                    Ok(()) => "グループを1段解除しました".into(),
+                    Err(msg) => msg.into(),
+                }
+            }
+            Action::Mask => {
+                self.note = match self.editor.mask() {
+                    Ok(()) => {
+                        "一番手前の図形で切り抜きました   ·   ダブルクリックで中の図形を選択".into()
+                    }
+                    Err(msg) => msg.into(),
+                }
+            }
+            Action::ReleaseMask => {
+                self.note = match self.editor.release_mask() {
+                    Ok(()) => "マスクを外しました".into(),
+                    Err(msg) => msg.into(),
+                }
+            }
+            Action::GroupVisibility(g) => self.editor.toggle_group_visible(g),
+            Action::Proportional => {
+                self.editor.proportional = !self.editor.proportional;
+                self.note = if self.editor.proportional {
+                    "点を動かすと隣の点も連動します   ·   [ と ] で範囲を変更   ·   D で解除"
+                } else {
+                    "選択した点だけを動かします   ·   D で隣の点も連動"
+                }
+                .into()
+            }
+            Action::Range(factor) => match factor {
+                Some(f) => self.editor.scale_range(f),
+                None => self.editor.range = None,
+            },
             Action::Continuity => self.diagnostics = !self.diagnostics,
             Action::LockG2 => {
                 if let Err(msg) = self.editor.toggle_g2() {
@@ -767,7 +834,7 @@ impl Studio {
                 self.leave_tools();
             }
             self.note.clear();
-            if idle {
+            if idle && !self.editor.leave_group() {
                 self.editor.select(None, false)
             }
             cx.notify();
@@ -776,6 +843,10 @@ impl Studio {
         if key == "space" {
             self.space = true;
             cx.notify();
+            return;
+        }
+        if self.editor.proportional_drag() && !ctrl && matches!(key, "[" | "]") {
+            self.change_range(if key == "]" { RANGE } else { 1. / RANGE }, m, cx);
             return;
         }
         if let Some(now) = self.editor.transforming() {
@@ -892,11 +963,10 @@ impl Studio {
                 "c" if m.shift => Action::CopySvg,
                 "c" => Action::Copy,
                 "v" => Action::Paste,
-                "g" => Action::Edit(if m.shift {
-                    Command::Ungroup
-                } else {
-                    Command::Group
-                }),
+                "g" if m.shift => Action::Ungroup,
+                "g" => Action::Group,
+                "m" if m.shift => Action::ReleaseMask,
+                "m" => Action::Mask,
                 "]" => Action::Edit(Command::Raise),
                 "[" => Action::Edit(Command::Lower),
                 _ => return,
@@ -918,6 +988,13 @@ impl Studio {
                 "t" if self.tool == Tool::Direct => {
                     Action::Align(Relation::Perpendicular, self.curve_hover)
                 }
+                // A held key must not switch back and forth.
+                "o" | "d" if e.is_held => return,
+                "o" if self.tool != Tool::Pen => Action::Flip(m.shift),
+                "d" if self.tool == Tool::Direct => Action::Proportional,
+                "[" | "]" if self.tool == Tool::Direct && self.editor.proportional => {
+                    Action::Range(Some(if key == "]" { RANGE } else { 1. / RANGE }))
+                }
                 "enter" if self.tool == Tool::Build => Action::Divide,
                 "m" if m.shift => Action::Tool(Tool::Build),
                 "r" if m.shift => Action::Tool(Tool::Pivot),
@@ -927,7 +1004,7 @@ impl Studio {
                 "p" => Action::Tool(Tool::Pen),
                 "f" => Action::Tool(Tool::Frame),
                 "r" => Action::Tool(Tool::Rect),
-                "o" => Action::Tool(Tool::Ellipse),
+                "e" => Action::Tool(Tool::Ellipse),
                 "s" => Action::Tool(Tool::Radial),
                 "u" => Action::Tool(Tool::Super),
                 "h" => Action::Tool(Tool::Pan),
@@ -999,6 +1076,13 @@ impl Studio {
                 };
                 self.pen.push(anchor);
             }
+        } else if self.tool == Tool::Select
+            && e.click_count >= 2
+            && !(e.modifiers.alt || e.modifiers.shift)
+            && self.editor.enter_group(q, self.camera.zoom)
+        {
+            // Each double click goes one group deeper, and then to the points.
+            self.hover = None
         } else if self.tool == Tool::Direct
             || (self.tool == Tool::Select
                 && e.modifiers.alt
@@ -1233,13 +1317,24 @@ impl Studio {
         let r = self.editor.bounds(true).filter(|_| near)?;
         Some(self.cursor - r.center())
     }
+    /// Change the range during a drag and repeat the movement with it.
+    fn change_range(&mut self, factor: f64, m: Modifiers, cx: &mut Context<Self>) {
+        self.editor.scale_range(factor);
+        self.editor
+            .drag_with_modifiers(self.cursor, m.shift, self.camera.grid(), m.control);
+        cx.notify()
+    }
     fn wheel(&mut self, e: &ScrollWheelEvent, _: &mut Window, cx: &mut Context<Self>) {
         let p = pt(e.position);
+        let dy = f32::from(e.delta.pixel_delta(px(32.)).y) as f64;
+        if self.editor.proportional_drag() && !self.scripted() {
+            self.change_range((dy * 0.0015).clamp(-1., 1.).exp(), e.modifiers, cx);
+            return;
+        }
         if !self.view.contains(p) || self.editor.dragging() || self.pan.is_some() || self.scripted()
         {
             return;
         }
-        let dy = f32::from(e.delta.pixel_delta(px(32.)).y) as f64;
         // Hold what the pointer shows now, even while the view still moves.
         let at = (p - self.view.center()).to_point();
         let zoom = self.goal().zoom / self.camera.zoom;

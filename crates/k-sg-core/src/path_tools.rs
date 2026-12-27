@@ -3,6 +3,16 @@ use PathEl::*;
 use kurbo::{ParamCurve, PathSeg};
 
 pub(crate) fn move_points(src: &BezPath, indices: &[usize], delta: Vec2) -> BezPath {
+    shift_points(src, |k| {
+        if indices.binary_search(&k).is_ok() {
+            delta
+        } else {
+            Vec2::ZERO
+        }
+    })
+}
+/// Move each anchor, with its handles, by its own distance.
+pub(crate) fn shift_points(src: &BezPath, delta: impl Fn(usize) -> Vec2) -> BezPath {
     let mut path = src.clone();
     let el = path.elements_mut();
     let mut first = 0;
@@ -18,11 +28,9 @@ pub(crate) fn move_points(src: &BezPath, indices: &[usize], delta: Vec2) -> BezP
         let joined = index != first
             && e.end_point() == start
             && matches!(src.elements().get(index + 1), Some(ClosePath));
-        if indices
-            .binary_search(&if joined { first } else { index })
-            .is_ok()
-        {
-            crate::curve::move_anchor(el, index, delta);
+        let v = delta(if joined { first } else { index });
+        if v != Vec2::ZERO {
+            crate::curve::move_anchor(el, index, v);
         }
     }
     path

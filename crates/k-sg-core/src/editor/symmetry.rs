@@ -270,7 +270,7 @@ impl Editor {
                         self.state.doc.items[slot] = before.items[slot].clone();
                         self.index.update(&self.state.doc, other);
                     }
-                    if self.in_combination(other) {
+                    if self.derived(other) {
                         self.index.refresh_effects(&self.state.doc)
                     }
                 }

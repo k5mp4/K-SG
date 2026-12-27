@@ -14,6 +14,8 @@ cargo run --locked -p k-sg -- --review 4-pivot
 - Demo で台本の操作を再生する。再生中は実際のマウスとキーボードの入力を無視する。
 - 変更は保存されず、閉じるときも確認しない。
 
+`--review-demo <場面>` は、Demo と同じ再生を1回だけ行って終了する。画面には `say` の説明と押したキーが出るので、動きを録画して見せるときに使う。録画そのものは別のツールで行う。
+
 ## 画像で確認する
 
 ```powershell
@@ -34,6 +36,8 @@ cargo run --locked -p k-sg -- --review-capture
 | `key shift-m` | キーを押す |
 | `hold alt` / `hold none` | 続くマウス操作で押しておく修飾キー |
 | `move X Y` / `click X Y` | ポインターの移動 / クリック |
+| `double X Y` | ダブルクリック |
+| `say 文` | Demo の再生中に表示する説明。画像には写らない |
 | `down X Y` / `drag X Y` / `up` | 押す / 押したまま移動 / 離す |
 | `wheel N` | ポインターの位置でホイールを N 目盛り回す。正の値で拡大 |
 | `shot 名前` | 画像を保存 |

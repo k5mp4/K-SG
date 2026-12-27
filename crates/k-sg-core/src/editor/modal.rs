@@ -57,6 +57,9 @@ fn release_locks(
 }
 
 impl Modal {
+    pub fn moves_anchors(&self) -> bool {
+        self.kind == Transform::Grab && self.targets.is_empty()
+    }
     pub fn follow(&mut self, p: Point, snap: bool) {
         self.pointer = p;
         self.snap = snap;
@@ -193,7 +196,7 @@ impl Editor {
         }
         let grips = self.grips.clone();
         self.link(id, &before.doc, Some(Lead::Controls(&grips)));
-        if self.in_combination(id) {
+        if self.derived(id) {
             self.index.refresh_effects(&self.state.doc)
         }
     }
@@ -296,7 +299,7 @@ impl Editor {
         let mut locks = original.g2_locks.clone();
         let stored = match m.kind {
             Transform::Grab if state.delta != Vec2::ZERO => {
-                self.grab(id, &m.path, state.delta, locks)
+                self.grab(id, &m.path, state.delta, locks, d.falloff.as_ref())
             }
             Transform::Stretch if state.factor != 1. => {
                 let new = curve::stretch_handles(&m.path, &m.targets, |_| state.factor, &locks);
@@ -330,7 +333,7 @@ impl Editor {
             Lead::Controls(&m.targets)
         };
         self.link(id, &d.before.doc, Some(lead));
-        if self.in_combination(id) {
+        if self.derived(id) {
             self.index.refresh_effects(&self.state.doc)
         }
     }
@@ -341,8 +344,11 @@ impl Editor {
         path: &BezPath,
         delta: Vec2,
         mut locks: BTreeSet<usize>,
+        falloff: Option<&falloff::Falloff>,
     ) -> bool {
-        let new = if self.grips.is_empty() {
+        let new = if let Some(f) = falloff {
+            f.apply(self.range, delta)
+        } else if self.grips.is_empty() {
             path_tools::move_points(path, &self.points, delta)
         } else {
             curve::move_handles(path, &self.grips, delta, &mut locks)

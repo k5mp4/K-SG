@@ -81,7 +81,7 @@ impl Editor {
                 self.replace_curve(*id, &paths[k]);
             }
         }
-        if ladder.items.iter().any(|(id, _)| self.in_combination(*id)) {
+        if ladder.items.iter().any(|(id, _)| self.derived(*id)) {
             self.index.refresh_effects(&self.state.doc)
         }
         self.detail = Some(ladder);
