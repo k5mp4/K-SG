@@ -91,7 +91,8 @@ impl Editor {
                 }
                 let path = &self.eval(id).path;
                 if let Some(e) = serif::edge(path, s.from, s.to) {
-                    let grips = serif::grips(path, list, k).into_iter();
+                    let grips =
+                        serif::grips(path, list, k, self.item(id).least_width()).into_iter();
                     let tips = grips.filter(|g| g.part == SerifPart::Tip);
                     out.push((self.edge_of(id, e), tips.map(|g| g.at).collect()))
                 }
@@ -151,17 +152,22 @@ impl Editor {
             .iter()
             .filter_map(|e| Some((e.id, self.serif_slot((e.id, e.from, e.to))?)))
             .flat_map(|(id, slot)| {
-                serif::grips(&self.eval(id).path, &self.item(id).serifs, slot)
-                    .into_iter()
-                    .map(move |grip| SerifHandle {
-                        id,
-                        end: grip.end,
-                        part: grip.part,
-                        at: grip.at,
-                        origin: grip.origin,
-                        slot,
-                        grip,
-                    })
+                serif::grips(
+                    &self.eval(id).path,
+                    &self.item(id).serifs,
+                    slot,
+                    self.item(id).least_width(),
+                )
+                .into_iter()
+                .map(move |grip| SerifHandle {
+                    id,
+                    end: grip.end,
+                    part: grip.part,
+                    at: grip.at,
+                    origin: grip.origin,
+                    slot,
+                    grip,
+                })
             })
             .collect()
     }

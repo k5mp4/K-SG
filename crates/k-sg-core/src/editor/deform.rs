@@ -108,7 +108,7 @@ impl Editor {
             }
             EffectEdit::Expand => {
                 if ids.iter().all(|&id| !self.has_effects(id)) {
-                    return Err("選択した図形に Effects も Serif もありません");
+                    return Err("選択した図形に Effects、Serif、Min width がありません");
                 }
                 self.expand_effects(&ids)?;
                 self.pinned = None;
@@ -222,6 +222,7 @@ impl Editor {
             let i = self.edit(id);
             i.deformers.clear();
             i.serifs.clear();
+            i.min_width = 0.;
             if let Some((kind, rect)) = front {
                 i.kind = kind;
                 i.rect = rect - offset;
@@ -257,7 +258,7 @@ impl Editor {
     /// from what the canvas shows.
     pub(super) fn has_effects(&self, id: Id) -> bool {
         let i = self.item(id);
-        !(i.deformers.is_empty() && i.serifs.is_empty())
+        !(i.deformers.is_empty() && i.serifs.is_empty() && i.min_width == 0.)
     }
     /// Move a pin of every item that shares the frame of the primary one. With
     /// Shift the pin at the other end of its side moves the opposite way.

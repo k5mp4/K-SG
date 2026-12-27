@@ -104,9 +104,14 @@ impl Scene {
                 "double" => steps.push(Step::Twice(at()?)),
                 "click" => steps.extend([Step::Down(at()?), Step::Up]),
                 "shot" if !rest.is_empty() => steps.push(Step::Shot(rest.replace(' ', "-"))),
-                "width" => {
+                "width" | "minimum" => {
                     let value = rest.parse().map_err(|_| fail("value"))?;
-                    steps.push(Step::SetField(Field::Width, value))
+                    let field = if word == "width" {
+                        Field::Width
+                    } else {
+                        Field::MinWidth
+                    };
+                    steps.push(Step::SetField(field, value))
                 }
                 "reach" | "soften" | "smooth" => {
                     let value = rest.parse().map_err(|_| fail("value"))?;

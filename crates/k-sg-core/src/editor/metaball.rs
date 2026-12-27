@@ -121,6 +121,7 @@ impl Editor {
         item.g2_locks.clear();
         item.deformers.clear();
         item.serifs.clear();
+        item.min_width = 0.;
         item.group = self.doc().groups[&g].parent;
         item.name = self.doc().groups[&g].name.clone();
         if item.fill.is_none() {

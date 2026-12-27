@@ -621,6 +621,48 @@ impl Studio {
                 .child(self.expand_effects(cx).flex_1()),
         )
     }
+    /// The least width of strokes, for shapes with a filled area.
+    fn width_panel(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let t = self.theme();
+        let items = self
+            .editor
+            .selected()
+            .iter()
+            .map(|&id| self.editor.item(id));
+        let item = items.rev().find(|i| i.fill.is_some() && !i.kind.frame())?;
+        let on = item.min_width > 0.;
+        Some(
+            self.section("Min width")
+                .child(
+                    row()
+                        .gap(px(4.))
+                        .child(self.field(cx, "Width", Field::MinWidth, item.min_width, 0.2))
+                        .when(on, |b| {
+                            b.child(
+                                self.button(
+                                    cx,
+                                    "min-width-off",
+                                    Action::Edit(Command::Set(Field::MinWidth, 0.)),
+                                )
+                                .flex_1()
+                                .px_0()
+                                .bg(rgb(t.field))
+                                .child("Off"),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(rgb(t.muted))
+                        .child(if on {
+                            "これより細い部分だけを太くします。元の図形は残ります。"
+                        } else {
+                            "線幅の下限です。右へドラッグすると、細い部分だけが太くなります。"
+                        }),
+                ),
+        )
+    }
     fn expand_effects(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         self.button(cx, "expand-effects", Action::Effect(EffectEdit::Expand))
             .bg(rgb(self.theme().field))
@@ -1040,7 +1082,9 @@ impl Studio {
             );
         }
         if self.tool == Tool::Serif {
-            panel = panel.child(self.serif_panel(cx))
+            panel = panel
+                .child(self.serif_panel(cx))
+                .children(self.width_panel(cx))
         }
         if self.tool == Tool::Direct {
             let parametric = self
@@ -1530,6 +1574,9 @@ impl Studio {
             let count = all.map(|&id| self.editor.item(id).serifs().len()).sum();
             if count > 0 && self.tool != Tool::Serif {
                 panel = panel.child(self.serif_summary(cx, count))
+            }
+            if self.tool != Tool::Serif {
+                panel = panel.children(self.width_panel(cx))
             }
             panel = panel.child(self.effects_panel(cx))
         }

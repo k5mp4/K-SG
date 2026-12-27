@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 mod areas;
 pub(crate) mod serif;
+mod width;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Effect {
@@ -549,13 +550,23 @@ impl Item {
     /// The outline after all visible effects. None if they change nothing.
     pub(crate) fn deformed(&self, source: &BezPath, rect: Rect) -> Option<Deformed> {
         let filled = self.fill.is_some();
+        let least = self.least_width();
+        let mut wide = least > 0.;
+        let widen = |shape: &BezPath| width::widen(shape, least).map(Layer::new);
         let mut front = (!self.serifs.is_empty())
-            .then(|| serif::decorate(source, &self.serifs))
+            .then(|| serif::decorate(source, &self.serifs, least))
             .flatten()
             .map(Layer::new);
         let mut sides: Vec<(Layer, f64)> = Vec::new();
         for d in self.deformers.iter().filter(|d| d.works()) {
             let shape = front.get_or_insert_with(|| Layer::new(source.clone()));
+            // The sides of a block follow the finished front.
+            if wide && matches!(d.effect, Effect::Extrude { .. }) {
+                wide = false;
+                if let Some(next) = widen(&shape.path).filter(Layer::usable) {
+                    *shape = next
+                }
+            }
             if let Some((way, shade)) = d.depth(unit(rect)) {
                 let mut areas = vec![&shape.path];
                 areas.extend(sides.iter().map(|s| &s.0.path));
@@ -570,6 +581,12 @@ impl Item {
                     *layer = next
                 }
             }
+        }
+        if wide
+            && let Some(next) =
+                widen(front.as_ref().map_or(source, |f| &f.path)).filter(Layer::usable)
+        {
+            front = Some(next)
         }
         let path = front?.path;
         let mut sides: Vec<_> = sides

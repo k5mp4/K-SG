@@ -28,6 +28,9 @@ pub struct Item {
     /// Endings of sides. They come before the effects.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) serifs: Vec<Serif>,
+    /// Strokes of the filled area never get thinner than this. 0 leaves them.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub min_width: f64,
     /// Applied in this order to the outline.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) deformers: Vec<Deformer>,
@@ -36,7 +39,19 @@ pub struct Item {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hidden: bool,
 }
+fn is_zero(v: &f64) -> bool {
+    *v == 0.
+}
 impl Item {
+    pub(crate) const WIDEST: f64 = 1e5;
+    /// A line without a fill has a width of its own.
+    pub(crate) fn least_width(&self) -> f64 {
+        if self.fill.is_some() {
+            self.min_width
+        } else {
+            0.
+        }
+    }
     pub fn new(kind: Kind, rect: Rect, fill: u32) -> Self {
         Self {
             id: 0,
@@ -52,6 +67,7 @@ impl Item {
             stroke: None,
             width: 2.,
             serifs: vec![],
+            min_width: 0.,
             deformers: vec![],
             appearance: Default::default(),
         }
@@ -62,6 +78,8 @@ impl Item {
             && self.deformers.len() <= Deformer::MANY
             && (self.deformers.is_empty() || !self.kind.frame())
             && self.deformers.iter().all(Deformer::valid)
+            && (0.0..=Self::WIDEST).contains(&self.min_width)
+            && (self.min_width == 0. || !self.kind.frame())
             && (self.serifs.is_empty()
                 || self.serifs.len() <= Serif::MANY
                     && matches!(&self.kind, Kind::Path(p) if self.serifs.iter().all(|s| s.valid(p))))

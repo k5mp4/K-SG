@@ -49,6 +49,7 @@ cargo run --locked -p k-sg -- --review-capture
 | `effect 操作` | Effects を変更。`pin` か、種類の名前の最初の単語（`bend`、`pucker` など）で追加。`toggle N`、`earlier N`、`later N`、`remove N` で N 番目（0から）を変更、`first N` と `second N` で2つある方式の左と右を選択、`expand` で確定。右パネルと同じ処理を直接呼ぶ |
 | `twist N 値` / `bevel N 値` / `round N 値` | N 番目（0から）の Effects の Angle / Size / Round を設定。`round` は −1〜1 |
 | `param 名前 N 値` | N 番目（0から）の Effects の数値を設定。名前は右パネルの項目名。割合は 1 が 100% |
+| `minimum N` | 選択中の図形の Min width を設定。右パネルと同じ処理を直接呼ぶ |
 | `serif 種類` / `serif flip` | 選択中の辺の Serif を `serif`、`brush`、`tome`、`hane`、`harai` に変更 / 両端を入れ替え。右パネルと同じ処理を直接呼ぶ |
 | `flare 端 名前 値` | 選択中の Serif の端 `a` か `b` の数値を設定。名前は `length`、`lift`、`reach`、`curve`、`swell`。1 が 100% |
 | `expect serifs N` | ドキュメント全体の Serif の数 |

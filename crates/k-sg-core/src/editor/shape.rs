@@ -133,7 +133,7 @@ impl Editor {
             return Err("先に Pathfinder を Release してください");
         }
         if ids.iter().any(|&id| self.has_effects(id)) {
-            return Err("先に Effects と Serif を Expand してください");
+            return Err("先に Effects、Serif、Min width を Expand してください");
         }
         if ids
             .iter()

@@ -106,13 +106,13 @@ pub(super) fn pucker(layer: &Layer, center: Point, amount: f64, tolerance: f64) 
 
 /// Curves are followed much closer than they are shown, so that short edges of
 /// a curve can be told from corners afterwards.
-fn fine(path: &BezPath) -> f64 {
+pub(super) fn fine(path: &BezPath) -> f64 {
     let b = path.bounding_box();
     (b.width().max(b.height()) * 2.5e-6).clamp(1e-7, 0.0025)
 }
 /// Turn polygons that came from curves back into few curves. Much faster than
 /// ranking every point, because it runs on each step of a drag.
-fn curves(data: &Contours) -> BezPath {
+pub(super) fn curves(data: &Contours) -> BezPath {
     let mut out = BezPath::new();
     let mut extent: Option<Rect> = None;
     for p in data.iter().flatten() {

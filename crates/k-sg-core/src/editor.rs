@@ -74,6 +74,8 @@ pub enum Field {
     Rotation,
     /// A number of one effect, counted from the first.
     Effect(usize, Param),
+    /// The least width of strokes in the filled area.
+    MinWidth,
     /// A number of the chosen endings, for one of their ends.
     Serif(usize, SerifParam),
 }
@@ -170,6 +172,7 @@ impl Item {
                     d.effect.set(param, v)
                 }
             }
+            (MinWidth, kind) if !kind.frame() => self.min_width = v.clamp(0., Self::WIDEST),
             (Width, _) => self.width = v.clamp(0., 1024.),
             (Radius, Kind::Rectangle { radius }) => {
                 *radius = v.clamp(0., self.rect.width().min(self.rect.height()) / 2.);
@@ -779,7 +782,9 @@ impl Editor {
                     return Err("先に Pathfinder を Release してから結合してください");
                 }
                 if self.has_effects(a) || self.has_effects(b) {
-                    return Err("先に Effects と Serif を Expand してから結合してください");
+                    return Err(
+                        "先に Effects、Serif、Min width を Expand してから結合してください",
+                    );
                 }
                 let oriented = self
                     .other_end

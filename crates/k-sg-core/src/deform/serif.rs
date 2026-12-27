@@ -359,13 +359,20 @@ impl Ring {
         ends
     }
     /// The parts of the outline between the ends, in the order of the path.
-    fn spans(&self, ends: &BTreeMap<usize, End>, serifs: &[Serif]) -> Vec<Span> {
+    fn spans(&self, ends: &BTreeMap<usize, End>, serifs: &[Serif], width: f64) -> Vec<Span> {
         let stops: Vec<_> = ends.keys().copied().collect();
         (0..stops.len())
-            .map(|k| self.span(stops[k], stops[(k + 1) % stops.len()], ends, serifs))
+            .map(|k| self.span(stops[k], stops[(k + 1) % stops.len()], ends, serifs, width))
             .collect()
     }
-    fn span(&self, v: usize, w: usize, ends: &BTreeMap<usize, End>, serifs: &[Serif]) -> Span {
+    fn span(
+        &self,
+        v: usize,
+        w: usize,
+        ends: &BTreeMap<usize, End>,
+        serifs: &[Serif],
+        width: f64,
+    ) -> Span {
         let (head, tail) = (&ends[&v], &ends[&w]);
         let mut run = self.run(v, w);
         // A curve leaves this part at an end, unless the part itself moves.
@@ -398,7 +405,12 @@ impl Ring {
         }
         let total: f64 = run.iter().map(|r| r.1).sum();
         let reach = |end: &End, back: bool| {
-            (end.flare.reach * end.along.hypot()).min(self.free(v, w, back, &run))
+            let mut reach = end.flare.reach * end.along.hypot();
+            if end.flare.tip != Vec2::ZERO && width > 0. {
+                // Room for the blunt tip and the curve behind it.
+                reach = reach.max(width * 1.6)
+            }
+            reach.min(self.free(v, w, back, &run))
         };
         let mut take = [
             if cuts[0] { reach(head, false) } else { 0. },
@@ -411,7 +423,38 @@ impl Ring {
         let cut = |end: &End, at: f64, back: bool| {
             let (root, way) = locate(&run, at);
             let away = if back { -way } else { way };
-            let straight = root - away * root.distance(end.corner);
+            let mut knee = root - away * root.distance(end.corner) + end.place(end.flare.knee);
+            let mut blunt = end.tip();
+            if width > 0. && end.flare.tip != Vec2::ZERO {
+                // The side as it is drawn, from this tip to the other one.
+                let other = ends
+                    .values()
+                    .find(|e| (e.serif, e.end) == (end.serif, 1 - end.end));
+                let chord = other.map_or(-end.along, |e| e.tip() - end.tip());
+                if chord.hypot() > end.along.hypot() * 1e-6 {
+                    let mut inner = Vec2::new(-chord.y, chord.x).normalize();
+                    if inner.dot(end.out) > 0. {
+                        inner = -inner
+                    }
+                    blunt += inner * width;
+                    let slope = away.dot(inner);
+                    // The curve ends as deep as the tip is thick.
+                    let depth = (knee - end.tip()).dot(inner);
+                    if slope > 0.3 && depth < width {
+                        let room = root.distance(knee) * 0.9;
+                        knee += away * ((width - depth) / slope).min(room)
+                    }
+                } else {
+                    // Both tips of a sweep share the width.
+                    let side = end.along.normalize();
+                    let way = (end.corner - end.along * 0.5 - end.tip()).normalize();
+                    let mut across = Vec2::new(-way.y, way.x);
+                    if across.dot(side) < 0. {
+                        across = -across
+                    }
+                    blunt += across * (width * 0.5)
+                }
+            }
             Cut {
                 serif: end.serif,
                 end: end.end,
@@ -419,7 +462,8 @@ impl Ring {
                 root,
                 away,
                 reach: if back { total - at } else { at } / end.along.hypot(),
-                knee: straight + end.place(end.flare.knee),
+                knee,
+                blunt,
                 bend: end.flare.bend,
             }
         };
@@ -468,6 +512,8 @@ struct Cut {
     reach: f64,
     knee: Point,
     bend: f64,
+    /// Where the curve ends. Apart from the tip if that may not be sharp.
+    blunt: Point,
 }
 /// Place and direction at a length along a run.
 fn locate(run: &[(PathSeg, f64)], at: f64) -> (Point, Vec2) {
@@ -515,8 +561,9 @@ fn join(out: &mut BezPath, from: Point, to: Point, cut: &Cut) {
         )
     }
 }
-/// The outline with all endings. None if there is no place for any of them.
-pub(crate) fn decorate(path: &BezPath, serifs: &[Serif]) -> Option<BezPath> {
+/// The outline with all endings, whose tips are as thick as a width. None if
+/// there is no place for any of them.
+pub(crate) fn decorate(path: &BezPath, serifs: &[Serif], width: f64) -> Option<BezPath> {
     let rings = rings(path);
     let mut out = BezPath::new();
     let mut base = 0;
@@ -530,25 +577,28 @@ pub(crate) fn decorate(path: &BezPath, serifs: &[Serif]) -> Option<BezPath> {
             continue;
         };
         changed = true;
-        let spans = ring.spans(&ends, serifs);
-        let mut begun = false;
-        let mut start = |out: &mut BezPath, p: Point| {
-            if !std::mem::replace(&mut begun, true) {
-                out.move_to(p)
+        let spans = ring.spans(&ends, serifs, width);
+        let mut pen: Option<Point> = None;
+        let mut go = |out: &mut BezPath, p: Point, end: Point| {
+            match pen.replace(end) {
+                None => out.move_to(p),
+                // Along the blunt end of a tip.
+                Some(at) if at.distance(p) > 1e-9 => out.line_to(p),
+                _ => (),
             }
         };
         for span in &spans {
             if let Some(cut) = &span.head {
-                start(&mut out, cut.tip);
-                join(&mut out, cut.tip, cut.root, cut)
+                go(&mut out, cut.blunt, cut.root);
+                join(&mut out, cut.blunt, cut.root, cut)
             }
             for seg in &span.middle {
-                start(&mut out, seg.start());
+                go(&mut out, seg.start(), seg.end());
                 out.push(seg.as_path_el())
             }
             if let Some(cut) = &span.tail {
-                start(&mut out, cut.root);
-                join(&mut out, cut.root, cut.tip, cut)
+                go(&mut out, cut.root, cut.blunt);
+                join(&mut out, cut.root, cut.blunt, cut)
             }
         }
         out.close_path()
@@ -570,7 +620,7 @@ pub(crate) struct Grip {
     /// What the outline really uses of the reach.
     reach: f64,
 }
-pub(crate) fn grips(path: &BezPath, serifs: &[Serif], serif: usize) -> Vec<Grip> {
+pub(crate) fn grips(path: &BezPath, serifs: &[Serif], serif: usize, width: f64) -> Vec<Grip> {
     let Some(s) = serifs.get(serif) else {
         return vec![];
     };
@@ -579,7 +629,7 @@ pub(crate) fn grips(path: &BezPath, serifs: &[Serif], serif: usize) -> Vec<Grip>
         return vec![];
     };
     let ends = ring.ends(serifs);
-    let spans = ring.spans(&ends, serifs);
+    let spans = ring.spans(&ends, serifs, width);
     let mut out = Vec::new();
     for cut in spans.iter().flat_map(|s| s.head.iter().chain(&s.tail)) {
         if cut.serif != serif {
@@ -804,14 +854,14 @@ mod tests {
     fn a_plain_ending_changes_nothing() {
         let mut s = top(SerifStyle::Serif);
         s.ends = [Flare::default(); 2];
-        let out = decorate(&bar(), &[s]).unwrap();
+        let out = decorate(&bar(), &[s], 0.).unwrap();
         assert!((out.area() - 8000.).abs() < 1e-9);
         assert_eq!(out.bounding_box(), bar().bounding_box());
     }
     #[test]
     fn curves_leave_the_sides_smoothly() {
         for style in SerifStyle::ALL {
-            let out = decorate(&bar(), &[top(style)]).unwrap();
+            let out = decorate(&bar(), &[top(style)], 0.).unwrap();
             for y in [out.bounding_box().y0, 100.] {
                 assert!(y.is_finite())
             }
@@ -832,7 +882,7 @@ mod tests {
             *e = Flare::new(0., 0.2, 0., 0.);
         }
         // Outwards from the top side of the hole is down, into the hole.
-        let out = decorate(&p, &[s]).unwrap();
+        let out = decorate(&p, &[s], 0.).unwrap();
         let hole = split(&out).pop().unwrap().bounding_box();
         assert!((hole.y0 - 100.).abs() < 1e-9 && (hole.y1 - 200.).abs() < 1e-9);
         assert!(out.winding(Point::new(150., 110.)) != 0 || hole.area() > 0.);
@@ -843,7 +893,7 @@ mod tests {
         let s = top(SerifStyle::Hane);
         let back = bar().reverse_subpaths();
         let moved = transfer(&[s], &bar(), &back, 1e-6);
-        let [a, b] = [(bar(), s), (back, moved[0])].map(|(p, s)| decorate(&p, &[s]).unwrap());
+        let [a, b] = [(bar(), s), (back, moved[0])].map(|(p, s)| decorate(&p, &[s], 0.).unwrap());
         assert!((a.area() + b.area()).abs() < 1e-9);
         let (a, b) = (a.bounding_box(), b.bounding_box());
         assert!((a.x0 - b.x0).abs() < 1e-9 && (a.x1 - b.x1).abs() < 1e-9);
