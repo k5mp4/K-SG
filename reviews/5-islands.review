@@ -1,8 +1,8 @@
-title Separate remaining parts
+title 離れた部分の分割
 open star.ksg
-try Hold Alt and click the center. Four shapes remain in Layers.
-try Press Ctrl+Z, then click the center without Alt.
-try Press V and move one part.
+try Alt を押しながら中央をクリックします。Layers に4つの図形が残ります。
+try Ctrl+Z で戻し、Alt なしで中央をクリックします。
+try V を押して、1つを動かします。
 click 20 250
 hold shift
 click 300 100

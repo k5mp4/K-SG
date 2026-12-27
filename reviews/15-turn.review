@@ -1,9 +1,9 @@
-title Rotate and draw from the center
+title 回転と中心からの作成
 open overlap.svg
-try Click a shape and move just outside a corner. Drag the curved arrow to rotate.
-try Hold Shift while rotating for 15 degree steps.
-try Press R or O and drag. Press or release Alt on the way to draw from the center.
-try Shift-click both shapes and rotate them together.
+try 図形をクリックし、角のすぐ外側に移動します。曲がった矢印をドラッグして回します。
+try Shift を押すと15°単位で回ります。
+try R か O を押してドラッグします。途中で Alt を押すか離すと、中心からの作成が切り替わります。
+try 2つの図形を Shift＋クリックで選び、まとめて回します。
 click 110 140
 demo
 move 372 88

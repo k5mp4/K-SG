@@ -54,13 +54,17 @@ impl Editor {
     /// Insert anchors at the sharpest points without changing the outline.
     pub fn add_tips(&mut self, hover: Option<usize>) -> Result<usize, &'static str> {
         self.cancel();
-        let id = self.curve_id().ok_or("Select one path first")?;
-        let (path, added) = tips::add_tips(&self.eval(id).path, &self.points, hover)
-            .ok_or("No tip here   ·   Select two neighboring points or hover over a curve")?;
+        let id = self.curve_id().ok_or("先にパスを1つ選択してください")?;
+        self.refresh_symmetry();
+        let twin = |i| self.twin_span(i).map(|t| t.0);
+        let (path, added) = tips::add_tips(&self.eval(id).path, &self.points, hover, twin).ok_or(
+            "先端が見つかりません   ·   隣り合う2点を選ぶか、曲線にポインターを重ねてください",
+        )?;
         let before = self.state.clone();
         if !self.replace_curve(id, &path) {
-            return Err("Unable to add a point here");
+            return Err("ここには点を追加できません");
         }
+        self.link(id, &before.doc, None);
         let n = added.len();
         self.commit(before);
         self.index.refresh_effects(&self.state.doc);
@@ -119,19 +123,19 @@ impl Editor {
     fn buildable(&self) -> Result<(), &'static str> {
         let ids = &self.regions.ids;
         if ids.is_empty() {
-            return Err("Select shapes first");
+            return Err("先に図形を選択してください");
         }
         if self.planar().is_none() {
-            return Err("Too many points for the shape builder");
+            return Err("点が多すぎて、シェイプ形成を使えません");
         }
         if ids.iter().any(|&id| self.in_combination(id)) {
-            return Err("Release pathfinder operations before building shapes");
+            return Err("先に Pathfinder を Release してください");
         }
         if ids
             .iter()
             .any(|&id| self.item(id).parent != self.item(ids[0]).parent)
         {
-            return Err("Choose artwork in the same frame");
+            return Err("同じフレーム内の図形を選択してください");
         }
         Ok(())
     }
@@ -211,7 +215,7 @@ impl Editor {
                 .all(|p| regions[p.regions[0]].covers.len() == 1)
             && (0..sources).all(|k| pieces.iter().any(|p| p.source == k));
         if pieces.is_empty() || unchanged {
-            return Err("No crossings to divide");
+            return Err("分割できる交点がありません");
         }
         let removed: Vec<_> = pieces.iter().map(|p| p.regions[0]).collect();
         let n = pieces.len();

@@ -122,6 +122,8 @@ enum Action {
     Curvature,
     Continuity,
     LockG2,
+    Symmetry,
+    NextSymmetry,
     /// Add anchors at tips, preferably on the segment under the pointer.
     Tips(Option<usize>),
     /// Turn the handle under the pointer, or the paired one, to match the base.
@@ -222,6 +224,7 @@ impl Studio {
         focus.focus(w);
         let mut editor = Editor::new(Document::sample());
         editor.smart = true;
+        editor.mirror = true;
         editor.select(Some(3), false);
         cx.observe_window_activation(w, |s, w, cx| {
             if !w.is_window_active() && !s.scripted() {
@@ -359,15 +362,16 @@ impl Studio {
     }
     fn finish_pen(&mut self, closed: bool) -> bool {
         if self.pen.nodes().len() < 2 {
-            self.note = "Place at least two anchors".into();
+            self.note = "点を2つ以上置いてください".into();
             return false;
         }
         if closed && !self.pen.can_close() {
-            self.note = "Add a third point to close or press Enter for a line".into();
+            self.note =
+                "閉じるには3つ目の点を追加してください。線にするなら Enter を押します".into();
             return false;
         }
         if self.editor.add_path(&self.pen, closed).is_none() {
-            self.note = "Invalid path · move the last anchor or press Esc".into();
+            self.note = "パスを作れません   ·   最後の点を動かすか、Esc を押してください".into();
             return false;
         }
         self.pen = Pen::default();
@@ -425,6 +429,8 @@ impl Studio {
                 | Action::Curvature
                 | Action::Continuity
                 | Action::LockG2
+                | Action::Symmetry
+                | Action::NextSymmetry
                 | Action::Align(..)
                 | Action::Theme
         ) {
@@ -434,6 +440,8 @@ impl Studio {
         match a {
             Action::Hex(channel) => self.hex = Some((channel, String::new())),
             Action::Smart => self.editor.smart = !self.editor.smart,
+            Action::Symmetry => self.editor.mirror = !self.editor.mirror,
+            Action::NextSymmetry => self.editor.next_symmetry(),
             Action::Continuity => self.diagnostics = !self.diagnostics,
             Action::LockG2 => {
                 if let Err(msg) = self.editor.toggle_g2() {
@@ -446,7 +454,8 @@ impl Studio {
                         .any(|j| locks.contains(&j.index) && j.continuity != Continuity::Smooth)
                     {
                         self.note =
-                            "G2 conflict   ·   Move an adjacent point or release a lock".into()
+                            "G2 が競合しています   ·   隣の点を動かすか、固定を外してください"
+                                .into()
                     }
                 }
             }
@@ -456,17 +465,16 @@ impl Studio {
                         self.target = Some(CurveTarget::Anchor(k))
                     }
                     self.note = format!(
-                        "{n} tip point{} added   ·   Drag to reshape   ·   L locks G2",
-                        if n == 1 { "" } else { "s" }
+                        "先端に点を {n}個追加しました   ·   ドラッグで変形   ·   L で G2 を固定"
                     )
                 }
                 Err(msg) => self.note = msg.into(),
             },
             Action::Align(relation, hover) => {
                 self.note = match self.handle_pair(hover) {
-                    None => "Click the handle to use as the base first".into(),
+                    None => "先に、基準にするハンドルをクリックしてください".into(),
                     Some((_, others)) if others.is_empty() => {
-                        "Point at another handle, or Shift + click it".into()
+                        "別のハンドルにポインターを重ねるか、Shift＋クリックしてください".into()
                     }
                     Some((base, others)) => {
                         let mut both = vec![base];
@@ -474,9 +482,9 @@ impl Studio {
                         self.editor.select_handles(both);
                         match self.editor.align_handles(base, &others, relation) {
                             Ok(()) if relation == Relation::Parallel => {
-                                "Handles are parallel   ·   T for a right angle".into()
+                                "ハンドルを平行にしました   ·   T で直角".into()
                             }
-                            Ok(()) => "Handles form a right angle   ·   I for parallel".into(),
+                            Ok(()) => "ハンドルを直角にしました   ·   I で平行".into(),
                             Err(msg) => msg.into(),
                         }
                     }
@@ -484,20 +492,22 @@ impl Studio {
             }
             Action::Divide => {
                 self.note = match self.editor.divide() {
-                    Ok(n) => format!("Divided into {n} shapes   ·   Ctrl Z to undo"),
+                    Ok(n) => format!("{n}個の図形に分割しました   ·   Ctrl Z で元に戻す"),
                     Err(msg) => msg.into(),
                 }
             }
             Action::Outline => {
                 self.note = match self.editor.outline_stroke() {
-                    Ok(1) => "Line is now a shape   ·   Ctrl Z to undo".into(),
-                    Ok(n) => format!("{n} lines are now shapes   ·   Ctrl Z to undo"),
+                    Ok(1) => "線をシェイプに変換しました   ·   Ctrl Z で元に戻す".into(),
+                    Ok(n) => format!("{n}本の線をシェイプに変換しました   ·   Ctrl Z で元に戻す"),
                     Err(msg) => msg.into(),
                 }
             }
             Action::Simplify => {
                 self.note = match self.editor.simplify() {
-                    Ok((old, new)) => format!("{old} points → {new}   ·   Ctrl Z to undo"),
+                    Ok((old, new)) => {
+                        format!("点を {old}個から {new}個に減らしました   ·   Ctrl Z で元に戻す")
+                    }
                     Err(msg) => msg.into(),
                 }
             }
@@ -515,7 +525,7 @@ impl Studio {
             Action::JoinPaths => match self.editor.join_paths() {
                 Ok(()) => {
                     self.tool = Tool::Direct;
-                    self.note = "Path joined   ·   Ctrl Z to undo".into()
+                    self.note = "パスを結合しました   ·   Ctrl Z で元に戻す".into()
                 }
                 Err(msg) => self.note = msg.into(),
             },
@@ -560,7 +570,7 @@ impl Studio {
             Action::Redo => self.editor.redo(),
             Action::Copy => {
                 self.editor.copy();
-                self.note = "Selection copied".into()
+                self.note = "選択した図形をコピーしました".into()
             }
             Action::Paste => self.editor.paste(),
             Action::Grid => self.grid = !self.grid,
@@ -674,7 +684,7 @@ impl Studio {
                     }
                     self.hex = None;
                 }
-                "enter" => self.note = "Enter six hex digits, e.g. FF572E".into(),
+                "enter" => self.note = "16進数を6桁で入力してください。例: FF572E".into(),
                 _ if !ctrl && text.len() < 6 => {
                     let ch = e.keystroke.key_char.as_deref().unwrap_or(key);
                     if ch.len() == 1 && ch.as_bytes()[0].is_ascii_hexdigit() {
@@ -695,7 +705,7 @@ impl Studio {
                         self.number = None;
                         self.target = None;
                     } else {
-                        self.note = "Enter a number or press Esc to cancel".into()
+                        self.note = "数値を入力するか、Esc で取り消してください".into()
                     }
                 }
                 "escape" => self.number = None,
@@ -840,15 +850,16 @@ impl Studio {
         if !ctrl && self.tool == Tool::Direct && matches!(key, "backspace" | "delete") {
             if !self.editor.anchors().is_empty() {
                 if self.editor.join_target().is_some() {
-                    self.note = "Press Ctrl J to join these endpoints or click a single path".into()
+                    self.note =
+                        "Ctrl J で端点を結合するか、パスを1つだけクリックしてください".into()
                 } else if self.editor.delete_points() {
                     self.target = None;
                     self.curve_hover = None
                 } else {
-                    self.note = "Keep at least two anchors, or three for a closed path".into()
+                    self.note = "開いたパスは2点、閉じたパスは3点が必要です".into()
                 }
             } else {
-                self.note = "Select an anchor to remove it, or press V to delete the object".into()
+                self.note = "消す点を選択してください。図形ごと消すには V を押します".into()
             }
             cx.notify();
             return;
@@ -860,7 +871,7 @@ impl Studio {
                 self.target = None;
                 self.note.clear();
                 if self.editor.anchors().is_empty() {
-                    self.note = "Click a path first".into()
+                    self.note = "先にパスをクリックしてください".into()
                 }
             }
             cx.notify();
@@ -895,6 +906,8 @@ impl Studio {
                 "k" if self.tool != Tool::Pen => Action::Curvature,
                 "j" if self.tool == Tool::Direct => Action::Continuity,
                 "l" if self.tool == Tool::Direct => Action::LockG2,
+                "b" if self.tool == Tool::Direct && m.shift => Action::NextSymmetry,
+                "b" if self.tool == Tool::Direct => Action::Symmetry,
                 "e" if self.tool == Tool::Direct => Action::Tips(match self.curve_hover {
                     Some(CurveTarget::Segment(k, _)) => Some(k),
                     _ => None,
@@ -1290,8 +1303,8 @@ fn main() {
                         }
                         let answer = w.prompt(
                             gpui::PromptLevel::Warning,
-                            "Discard unsaved changes?",
-                            Some("Cancel to save your project first."),
+                            "保存していない変更を破棄しますか？",
+                            Some("先に保存する場合は Cancel を押してください。"),
                             &["Cancel", "Discard"],
                             cx,
                         );

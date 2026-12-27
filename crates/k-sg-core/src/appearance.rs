@@ -136,18 +136,18 @@ impl Document {
         let mut used = HashSet::new();
         for fx in &self.combinations {
             if fx.sources.len() < 2 {
-                return Err("Pathfinder needs two shapes".into());
+                return Err("Pathfinder には図形が2つ必要です".into());
             }
             let mut parent = None;
             for id in &fx.sources {
                 let Some(i) = entries.get(id) else {
-                    return Err("Missing pathfinder source".into());
+                    return Err("Pathfinder の元の図形がありません".into());
                 };
                 if i.kind.frame()
                     || *parent.get_or_insert(i.parent) != i.parent
                     || !used.insert((fx.channel, *id))
                 {
-                    return Err("Invalid pathfinder assignment".into());
+                    return Err("Pathfinder の設定が正しくありません".into());
                 }
             }
         }

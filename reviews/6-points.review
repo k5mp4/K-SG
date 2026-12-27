@@ -1,8 +1,8 @@
-title Number of points
+title 頂点の数
 open facets.svg
-try Press Simplify under Points on the right.
-try Drag Count left and right to compare.
-try Double-click Count to type a number.
+try 右パネルの Points で Simplify を押します。
+try Count を左右にドラッグして見比べます。
+try Count をダブルクリックして数値を入力します。
 click 350 300
 key a
 demo

@@ -26,7 +26,7 @@ cargo run --locked -p k-sg -- --review-capture
 
 ## 場面を追加する
 
-`reviews/<番号>-<名前>.review` と、`reviews/` に置いた .svg または .ksg を用意する。座標はドキュメント座標。`demo` より前は準備で、手動の場合も実行する。画面に出る title と try は英語で書く。
+`reviews/<番号>-<名前>.review` と、`reviews/` に置いた .svg または .ksg を用意する。座標はドキュメント座標。`demo` より前は準備で、手動の場合も実行する。画面に出る title と try は日本語で書く。
 
 | 行 | 動作 |
 |---|---|

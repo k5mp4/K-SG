@@ -371,6 +371,9 @@ impl Studio {
                     }
                 }
                 let handles = curve_handles(data);
+                if !preview {
+                    self.draw_symmetry(w, map, id, &handles)
+                }
                 let mut guide = BezPath::new();
                 for h in &handles {
                     if let Some(p) = h.origin {
@@ -476,7 +479,7 @@ impl Studio {
                         && let Some(angle) = handle_angle(data, *base, h.target)
                     {
                         let text = if angle < 0.05 {
-                            "Parallel".into()
+                            "平行".into()
                         } else {
                             format!("{angle:.1}°")
                         };
@@ -573,7 +576,7 @@ impl Studio {
                         0x303543
                     };
                     let text = if conflict {
-                        "!  G2 conflict".into()
+                        "!  G2 競合".into()
                     } else if locked {
                         "G2   ·   ON".into()
                     } else {
@@ -902,6 +905,85 @@ impl Studio {
             fill(bounds(Rect::from_origin_size(p, (width, 24.))), rgb(ink)).corner_radii(px(5.)),
         );
         label(w, cx, p + Vec2::new(9., 2.), text, 0xffffff);
+    }
+    /// The axis or center, what follows, and where the active points reappear.
+    fn draw_symmetry(
+        &self,
+        w: &mut Window,
+        map: impl Fn(Point) -> Point + Copy,
+        id: Id,
+        handles: &[CurveHandle],
+    ) {
+        const INK: u32 = 0x9a4dff;
+        let ed = &self.editor;
+        let Some(m) = ed.mirroring() else { return };
+        let mut area = ed.eval(id).rect;
+        for &(other, _) in &m.partners {
+            area = area.union(ed.eval(other).rect);
+            path(w, &ed.eval(other).path, map, Some(1.35), INK)
+        }
+        let all: Vec<_> = m.partners.iter().map(|p| p.1).chain(m.own).collect();
+        for (k, &s) in all.iter().enumerate() {
+            match s {
+                // Two mirrored pairs may share one axis.
+                _ if all[..k].contains(&s) => (),
+                Symmetry::Line { at, angle } => {
+                    let u = Vec2::from_angle(angle);
+                    // From the middle of the artwork, over its whole extent.
+                    let at = at + u * (area.center() - at).dot(u);
+                    let reach = (area.width() * u.x.abs() + area.height() * u.y.abs()) * 0.5
+                        + 24. / self.camera.zoom;
+                    let mut b = PathBuilder::stroke(px(1.4)).dash_array(&[px(7.), px(5.)]);
+                    b.move_to(pos(map(at - u * reach)));
+                    b.line_to(pos(map(at + u * reach)));
+                    if let Ok(line) = b.build() {
+                        w.paint_path(line, rgb(INK))
+                    }
+                }
+                Symmetry::Point(at) => {
+                    let mut cross = BezPath::new();
+                    let c = map(at);
+                    for v in [Vec2::new(7., 0.), Vec2::new(0., 7.)] {
+                        cross.move_to(c - v);
+                        cross.line_to(c + v)
+                    }
+                    path(w, &cross, |p| p, Some(1.6), INK);
+                    w.paint_quad(quad(
+                        bounds(Rect::from_center_size(c, (10., 10.))),
+                        px(5.),
+                        rgba(0),
+                        px(1.6),
+                        rgb(INK),
+                        BorderStyle::Solid,
+                    ))
+                }
+            }
+        }
+        let hover = self.curve_hover.filter(|_| !ed.dragging());
+        for h in handles {
+            let chosen = match h.target {
+                CurveTarget::Anchor(k) => ed.anchors().contains(&k),
+                t => ed.selected_handles().contains(&t),
+            };
+            if !chosen && hover != Some(h.target) {
+                continue;
+            }
+            for &s in &all {
+                let twin = map(s.affine() * h.at);
+                if twin.distance(map(h.at)) < 1. {
+                    continue;
+                }
+                // Wider than the rings that mark joints.
+                w.paint_quad(quad(
+                    bounds(Rect::from_center_size(twin, (26., 26.))),
+                    px(13.),
+                    rgba(0),
+                    px(2.),
+                    rgb(INK),
+                    BorderStyle::Solid,
+                ))
+            }
+        }
     }
     fn draw_pen(&self, w: &mut Window, map: impl Fn(Point) -> Point + Copy, accent: u32) {
         let pen = &self.pen;

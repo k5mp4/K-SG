@@ -130,8 +130,8 @@ impl Editor {
     /// Remove every anchor the outline does not need. Returns the old and new counts.
     pub fn simplify(&mut self) -> Result<(usize, usize), &'static str> {
         self.cancel();
-        let before = self.point_count().ok_or("Select a path first")?;
-        let ladder = self.ladder().ok_or("Too many points to simplify at once")?;
+        let before = self.point_count().ok_or("先にパスを選択してください")?;
+        let ladder = self.ladder().ok_or("点が多すぎて、一度に減らせません")?;
         // 0.05% of the longer side stays below a pixel at usual sizes.
         let target = ladder.count_within(5e-4);
         if target < before {
@@ -141,7 +141,7 @@ impl Editor {
         if after < before {
             Ok((before, after))
         } else {
-            Err("No points to spare   ·   Lower the count to simplify further")
+            Err("減らせる点がありません   ·   さらに減らすには Count を下げてください")
         }
     }
 }

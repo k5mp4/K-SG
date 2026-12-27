@@ -1,8 +1,8 @@
-title Split at a crossing
+title 交点で分割
 open lobes.svg
-try Click the upper side to split it off.
-try Hold Alt and click a side to erase it.
-try Press Ctrl+Z, then Enter to divide everything.
+try 上側をクリックして切り離します。
+try Alt を押しながら片側をクリックして消します。
+try Ctrl+Z で戻し、Enter ですべて分割します。
 click 660 570
 key shift-m
 demo

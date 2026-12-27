@@ -1,8 +1,8 @@
-title Merge areas
+title 領域の合体
 open overlap.svg
-try Click the overlap to make it a separate shape.
-try Drag across areas to merge them.
-try Press Esc while dragging to cancel.
+try 重なりをクリックして、別の図形にします。
+try 領域をドラッグでなぞって合体します。
+try ドラッグ中に Esc を押すと取り消します。
 click 120 140
 hold shift
 click 480 260

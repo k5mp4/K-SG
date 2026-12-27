@@ -1,9 +1,9 @@
-title Stretch and move handles
+title ハンドルの伸縮と移動
 open arch.svg
-try Click a round handle, press S and move the pointer. The angle stays.
-try Shift-click more handles, or drag a box around them, then press S or G.
-try After G, press X or Y to keep one axis. The same key again releases it.
-try Click or press Enter to apply. Press Esc or right-click to cancel.
+try 丸いハンドルをクリックし、S を押してポインターを動かします。角度は変わりません。
+try Shift＋クリックか範囲選択でハンドルを増やし、S か G を押します。
+try G のあとに X か Y を押すと軸を固定します。同じキーで解除します。
+try クリックか Enter で確定し、Esc か右クリックで取り消します。
 click 300 120
 key a
 demo

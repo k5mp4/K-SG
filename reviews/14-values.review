@@ -1,9 +1,9 @@
-title Type handle angles and lengths
+title ハンドルの角度と長さを入力
 open arch.svg
-try Double-click Angle on the right, type 45 and press Enter.
-try Drag Angle or Length sideways. Esc cancels, Ctrl Z undoes.
-try Shift-click more handles. A typed value applies to all of them.
-try Press R and turn. The label also shows the absolute angle.
+try 右の Angle をダブルクリックし、45 と入力して Enter を押します。
+try Angle か Length を左右にドラッグします。Esc で取り消し、Ctrl Z で元に戻します。
+try Shift＋クリックでハンドルを増やします。入力した値は全体に適用されます。
+try R を押して回します。ラベルには実際の角度も出ます。
 click 300 120
 key a
 click 200 120

@@ -5,10 +5,13 @@ mod outline;
 mod points;
 pub use modal::{Transform, Transforming};
 mod shape;
+mod symmetry;
+use crate::symmetry::Lead;
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
 };
+pub use symmetry::Mirroring;
 
 #[derive(Clone, Default)]
 struct State {
@@ -80,10 +83,36 @@ fn set_corner(overrides: &mut std::collections::BTreeMap<u32, f64>, k: u32, valu
 }
 impl Item {
     fn round_path(&mut self, index: usize, value: f64) -> Option<f64> {
+        self.round_corner(index, value, None)
+    }
+    /// Round two corners alike. Returns the radius and the new index of the first.
+    fn round_twins(&mut self, index: usize, twin: usize, value: f64) -> Option<(f64, usize)> {
         let path = self
             .kind
             .path_with_corners(self.rect, &self.corner_overrides);
-        let (corner, sharp, previous) = LineCorner::source(&path, index)?;
+        let limit = LineCorner::source(&path, index)?.0.max_radius;
+        let (_, _, previous) = LineCorner::source(&path, twin)?;
+        // Later corners first, because an arc shifts the elements behind it.
+        let mut radius = 0.;
+        for k in [index.max(twin), index.min(twin)] {
+            radius = self.round_corner(k, value, Some(limit))?
+        }
+        let shift = match (previous > 0., radius > 0.) {
+            _ if twin > index => 0,
+            (false, true) => 1,
+            (true, false) => -1,
+            _ => 0,
+        };
+        Some((radius, index.checked_add_signed(shift)?))
+    }
+    /// The limit replaces the free length beside the corner, which an equal
+    /// neighbor may already have used up.
+    fn round_corner(&mut self, index: usize, value: f64, limit: Option<f64>) -> Option<f64> {
+        let path = self
+            .kind
+            .path_with_corners(self.rect, &self.corner_overrides);
+        let (mut corner, sharp, previous) = LineCorner::source(&path, index)?;
+        corner.max_radius = limit.unwrap_or(corner.max_radius);
         let radius = if value < 1e-8 {
             0.
         } else {
@@ -235,6 +264,8 @@ pub struct Editor {
     clipboard: (Vec<Item>, Vec<Combination>),
     pub snap: bool,
     pub smart: bool,
+    /// Repeat edits of points and handles on symmetric artwork.
+    pub mirror: bool,
     pub guide_view: Option<Rect>,
     points: Vec<usize>,
     /// Selected Bézier handles, the base first. Never together with points.
@@ -245,6 +276,7 @@ pub struct Editor {
     built: Option<Id>,
     detail: Option<crate::simplify::Ladder>,
     origins: HashMap<Id, points::Origin>,
+    links: symmetry::Links,
 }
 impl Editor {
     pub fn new(doc: Document) -> Self {
@@ -396,33 +428,42 @@ impl Editor {
         self.cancel();
         let id = self
             .curve_id()
-            .ok_or("Choose a path and an interior anchor")?;
+            .ok_or("パスを選び、両側に線がある点を選択してください")?;
         let selected: Vec<_> = self
             .selected_junctions()
             .into_iter()
             .filter(|j| j.lockable)
             .collect();
         if selected.is_empty() {
-            return Err("Select a junction with at least one curve");
+            return Err("片側以上が曲線の接続点を選択してください");
         }
         let before = self.state.clone();
         let mut locks = self.item(id).g2_locks.clone();
         let enable = !selected.iter().all(|j| locks.contains(&j.index));
-        for j in selected {
+        for j in &selected {
             if enable {
                 locks.insert(j.index);
             } else {
                 locks.remove(&j.index);
             }
         }
+        self.refresh_symmetry();
+        for j in selected.iter().filter_map(|j| self.twin_anchor(j.index)) {
+            if enable {
+                locks.insert(j);
+            } else {
+                locks.remove(&j);
+            }
+        }
         if enable {
             let src = self.eval(id).path.clone();
             if !self.replace_with_locks(id, &src, locks) {
-                return Err("Unable to fit a stable G2 join");
+                return Err("G2 でつなげませんでした");
             }
         } else {
             self.edit(id).g2_locks = locks;
         }
+        self.link(id, &before.doc, None);
         self.commit(before);
         self.index.refresh_effects(&self.state.doc);
         Ok(())
@@ -537,35 +578,38 @@ impl Editor {
         relation: Relation,
     ) -> Result<(), &'static str> {
         self.cancel();
-        let id = self.curve_id().ok_or("Select one path first")?;
+        let id = self.curve_id().ok_or("先にパスを1つ選択してください")?;
         let mut path = self.eval(id).path.clone();
         let goal = if relation == Relation::Parallel {
             0.
         } else {
             90.
         };
+        self.refresh_symmetry();
         let before = self.state.clone();
         let mut locks = self.item(id).g2_locks.clone();
         let mut changed = false;
         for &target in targets.iter().filter(|&&t| t != base) {
-            let angle =
-                handle_angle(&path, base, target).ok_or("Choose two handles of one path")?;
+            let angle = handle_angle(&path, base, target)
+                .ok_or("同じパスのハンドルを2つ選択してください")?;
             if (angle - goal).abs() < 1e-6 {
                 continue;
             }
             let (new, anchor) = curve::align_handle(&path, base, target, relation)
-                .ok_or("Unable to turn this handle")?;
+                .ok_or("このハンドルは回せません")?;
             path = new;
             // A G2 projection would turn the handle away again.
             locks.remove(&anchor);
             changed = true;
         }
         if !changed {
-            return Err("These handles already match");
+            return Err("ハンドルの角度はすでにそろっています");
         }
         if !self.store_curve(id, &path, locks) {
-            return Err("Unable to turn this handle");
+            return Err("このハンドルは回せません");
         }
+        let turned: Vec<_> = targets.iter().copied().filter(|&t| t != base).collect();
+        self.link(id, &before.doc, Some(Lead::Controls(&turned)));
         self.commit(before);
         self.index.refresh_effects(&self.state.doc);
         Ok(())
@@ -581,12 +625,20 @@ impl Editor {
         let Some(id) = self.curve_id() else {
             return false;
         };
+        self.refresh_symmetry();
         let before = self.state.clone();
         let path = self.eval(id).path.clone();
         let locks = self.item(id).g2_locks.clone();
         if !self.grab(id, &path, delta, locks) {
             return false;
         }
+        let (points, grips) = (self.points.clone(), self.grips.clone());
+        let lead = if grips.is_empty() {
+            Lead::Anchors(&points)
+        } else {
+            Lead::Controls(&grips)
+        };
+        self.link(id, &before.doc, Some(lead));
         let rev = before.rev;
         self.commit(before);
         self.merge_nudge(rev, held);
@@ -625,8 +677,13 @@ impl Editor {
         if self.points.is_empty() {
             return false;
         }
+        self.refresh_symmetry();
         let mut path = self.eval(id).path.clone();
-        for &k in self.points.iter().rev() {
+        let mut points = self.points.clone();
+        points.extend(self.points.iter().filter_map(|&k| self.twin_anchor(k)));
+        points.sort_unstable();
+        points.dedup();
+        for &k in points.iter().rev() {
             let Some(next) = remove_anchor(&path, k) else {
                 return false;
             };
@@ -636,6 +693,7 @@ impl Editor {
         if !self.replace_curve(id, &path) {
             return false;
         }
+        self.link(id, &before.doc, None);
         self.clear_anchors();
         self.commit(before);
         self.index.refresh_effects(&self.state.doc);
@@ -655,11 +713,11 @@ impl Editor {
                     || p.elements().len() < 3
                     || (!self.points.is_empty() && self.points != [0, p.elements().len() - 1])
                 {
-                    return Err("Select both ends of one open path, or two open paths");
+                    return Err("開いたパス1本の両端か、開いたパス2本を選択してください");
                 }
                 p.close_path();
                 if !self.replace_curve(id, &p) {
-                    return Err("Cannot close this path");
+                    return Err("このパスは閉じられません");
                 }
             }
             [a, b]
@@ -672,13 +730,13 @@ impl Editor {
                     .iter()
                     .any(|fx| fx.sources.contains(&a) || fx.sources.contains(&b))
                 {
-                    return Err("Release pathfinder operations before joining");
+                    return Err("先に Pathfinder を Release してから結合してください");
                 }
                 let oriented = self
                     .other_end
                     .and_then(|(_, k)| self.points.first().map(|&first| (first == 0, k != 0)));
                 let p = path_tools::connect(&self.eval(a).path, &self.eval(b).path, oriented)
-                    .ok_or("Choose two single, open paths")?;
+                    .ok_or("輪郭が1本の開いたパスを2つ選択してください")?;
                 let mut locked_points = Vec::new();
                 for id in [a, b] {
                     locked_points.extend(
@@ -690,12 +748,12 @@ impl Editor {
                 }
                 let locks = smooth::transfer(locked_points.into_iter(), &p);
                 if !self.replace_with_locks(a, &p, locks) {
-                    return Err("Cannot join these paths");
+                    return Err("これらのパスは結合できません");
                 }
                 self.state.doc.items.retain(|i| i.id != b);
                 self.state.selection = vec![a];
             }
-            _ => return Err("Select one or two open paths in the same frame"),
+            _ => return Err("同じフレーム内の開いたパスを1本か2本選択してください"),
         }
         self.clear_anchors();
         self.commit(before);
@@ -776,10 +834,12 @@ impl Editor {
         let id = self.curve_id()?;
         let path = self.eval(id).path.clone();
         if split && let CurveTarget::Segment(i, t) = target {
-            let result = split_segment(&path, i, t)?;
+            self.refresh_symmetry();
+            let (result, i) = self.split_twins(&path, i, t)?;
             if !self.replace_curve(id, &result) {
                 return None;
             }
+            self.link(id, &before.doc, None);
             self.commit(before);
             self.index.refresh_effects(&self.state.doc);
             self.points = vec![i];
@@ -1064,6 +1124,19 @@ impl Editor {
         })
     }
     fn begin(&mut self, start: Point, mode: Gesture, before: State) {
+        if matches!(
+            mode,
+            Gesture::Curve(..)
+                | Gesture::Tangent(..)
+                | Gesture::Modal(_)
+                | Gesture::Round(_)
+                | Gesture::Scrub(
+                    Field::Fillet(_) | Field::HandleAngle | Field::HandleLength,
+                    _
+                )
+        ) {
+            self.refresh_symmetry()
+        }
         // Only a marquee may start without a selection.
         let empty = matches!(mode, Gesture::Marquee(_)).then(|| Rect::from_points(start, start));
         if let Some(bounds) = self.bounds(true).or(empty) {
@@ -1477,10 +1550,10 @@ impl Editor {
                 }
                 Gesture::Round(grip) => {
                     let radius = (grip.radius + delta.dot(grip.axis)).clamp(0., grip.limit);
-                    d.fillet = i.round_path(grip.index, radius).map(|v| (grip.index, v));
+                    d.fillet = self.round_linked(&mut i, grip.index, radius);
                 }
                 Gesture::Scrub(Field::Fillet(index), _) => {
-                    d.fillet = i.round_path(index, delta.x).map(|radius| (index, radius));
+                    d.fillet = self.round_linked(&mut i, index, delta.x);
                 }
                 Gesture::Scrub(f, v) => {
                     if delta.x != 0. {
@@ -1587,6 +1660,27 @@ impl Editor {
                 self.index.update(&self.state.doc, id);
             }
         }
+        if let Some(id) = self.curve_id() {
+            let points = self.points.clone();
+            let grip;
+            let lead = match &d.mode {
+                Gesture::Curve(CurveTarget::Segment(k, _), _) => Some(Lead::Segment(*k)),
+                Gesture::Curve(..) => Some(Lead::Anchors(&points)),
+                Gesture::Tangent(t, _) => {
+                    grip = [t.handle()];
+                    Some(Lead::Controls(&grip))
+                }
+                _ => None,
+            };
+            if lead.is_some()
+                || matches!(
+                    d.mode,
+                    Gesture::Round(_) | Gesture::Scrub(Field::Fillet(_), _)
+                )
+            {
+                self.link(id, &d.before.doc, lead)
+            }
+        }
         if self.effects().iter().any(|fx| {
             fx.sources.iter().any(|&id| {
                 self.selected().contains(&id)
@@ -1640,6 +1734,18 @@ impl Editor {
         {
             self.clear_anchors()
         }
+        if let Gesture::Round(grip) = &d.mode
+            && let Some((_, radius)) = d.fillet
+            && let Some(id) = self.curve_id()
+        {
+            // An arc at the twin may have shifted this corner.
+            let mut before = (*d.before.doc.items[self.index.slots[&id]]).clone();
+            if let Some(twin) = self.twin_corner(&before, grip.index)
+                && let Some((_, k)) = before.round_twins(grip.index, twin, radius)
+            {
+                self.points = vec![k]
+            }
+        }
         if let Some(k) = d.toggle_on_click {
             self.points.retain(|&v| v != k)
         }
@@ -1654,6 +1760,7 @@ impl Editor {
                 let mut locks = self.item(id).g2_locks.clone();
                 locks.retain(|k| !anchors.contains(k));
                 self.replace_with_locks(id, &new, locks);
+                self.link(id, &d.before.doc, Some(Lead::Anchors(&anchors)));
                 if self.in_combination(id) {
                     self.index.refresh_effects(&self.state.doc)
                 }
@@ -1724,13 +1831,13 @@ impl Editor {
         self.cancel();
         let mut sources: Vec<_> = self.selected().to_vec();
         if sources.is_empty() {
-            return Err("Select artwork first");
+            return Err("先に図形を選択してください");
         }
         let existing = self.selected_effect(channel).cloned();
         let before = self.state.clone();
         if let Some(operation) = operation {
             if sources.len() == 1 {
-                let fx = existing.ok_or("Select two or more shapes")?;
+                let fx = existing.ok_or("図形を2つ以上選択してください")?;
                 sources = fx.sources;
             } else {
                 sources.sort_by_key(|id| self.index.slots[id]);
@@ -1740,13 +1847,13 @@ impl Editor {
                 .iter()
                 .any(|&id| self.item(id).kind.frame() || self.item(id).parent != parent)
             {
-                return Err("Choose artwork in the same frame");
+                return Err("同じフレーム内の図形を選択してください");
             }
             if sources.iter().any(|&id| {
                 self.item(id).color(channel).is_none()
                     || (channel == Channel::Stroke && self.item(id).width <= 0.)
             }) {
-                return Err("Enable this paint on each source first");
+                return Err("先に、選択した図形すべてに塗りか線を設定してください");
             }
             if self.effects().iter().any(|fx| {
                 fx.channel == channel
@@ -1754,7 +1861,7 @@ impl Editor {
                     && (fx.sources.len() != sources.len()
                         || !fx.sources.iter().all(|id| sources.contains(id)))
             }) {
-                return Err("Release the existing operation on this channel first");
+                return Err("先に、既存の演算を Release してください");
             }
             if let Some(fx) = self
                 .state

@@ -29,6 +29,33 @@ fn main() {
             e.visible(viewport).len()
         );
     }
+    for n in [100, 1000, 10000] {
+        let mut e = Editor::new(Document::scene(n));
+        e.mirror = true;
+        let mut total = std::time::Duration::ZERO;
+        for id in 1..=20 {
+            e.select(Some(id), false);
+            let now = Instant::now();
+            e.refresh_symmetry();
+            total += now.elapsed();
+        }
+        println!("{n} find symmetry {:?}", total / 20);
+    }
+    let mut e = Editor::new(Document::sample());
+    e.mirror = true;
+    e.select(Some(3), false);
+    e.command(Command::Set(Field::Count, 96.));
+    let now = Instant::now();
+    e.refresh_symmetry();
+    println!("96 lobes find symmetry {:?}", now.elapsed());
+    let start = curve_handles(&e.eval(3).path)[0].at;
+    e.press_curve(start, 1., false, false);
+    let now = Instant::now();
+    for i in 0..200 {
+        e.drag_to(start + Vec2::new(1. + (i % 25) as f64, 1.), false, 0.);
+    }
+    println!("96 lobes linked point {:?}", now.elapsed() / 200);
+    e.cancel();
     let mut e = Editor::new(Document::sample());
     e.select(Some(3), false);
     e.command(Command::Set(Field::Count, 96.));

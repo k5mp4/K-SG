@@ -5,9 +5,10 @@ use std::path::Path;
 impl Studio {
     /// Show another document with a fresh history and view.
     pub(crate) fn replace(&mut self, doc: Document, source: Option<PathBuf>) {
-        let smart = self.editor.smart;
+        let (smart, mirror) = (self.editor.smart, self.editor.mirror);
         self.editor = Editor::new(doc);
         self.editor.smart = smart;
+        self.editor.mirror = mirror;
         self.layers = Default::default();
         self.pen = Pen::default();
         self.target = None;
@@ -31,7 +32,7 @@ impl Studio {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("Choose export folder".into()),
+            prompt: Some("書き出し先のフォルダーを選択".into()),
         });
         cx.spawn(async move |this, cx| {
             let result = picker.await;
@@ -39,12 +40,12 @@ impl Studio {
                 s.note = match result {
                     Ok(Ok(Some(paths))) if !paths.is_empty() => {
                         match s.editor.export_frames(&paths[0]) {
-                            Ok(folder) => format!("Exported · {}", folder.display()),
-                            Err(e) => format!("Export failed · {e}"),
+                            Ok(folder) => format!("書き出しました   ·   {}", folder.display()),
+                            Err(e) => format!("書き出せませんでした   ·   {e}"),
                         }
                     }
                     Ok(Ok(None)) => String::new(),
-                    _ => "Folder dialog failed".into(),
+                    _ => "フォルダーの選択画面を開けませんでした".into(),
                 };
                 cx.notify();
             });
@@ -55,8 +56,8 @@ impl Studio {
         let prompt = self.editor.dirty().then(|| {
             w.prompt(
                 PromptLevel::Warning,
-                "Discard unsaved changes?",
-                Some("Cancel to save your project first."),
+                "保存していない変更を破棄しますか？",
+                Some("先に保存する場合は Cancel を押してください。"),
                 &["Cancel", "Discard"],
                 cx,
             )
@@ -75,7 +76,7 @@ impl Studio {
                         files: true,
                         directories: false,
                         multiple: false,
-                        prompt: Some("Open K-SG or SVG".into()),
+                        prompt: Some("K-SG か SVG を開く".into()),
                     })
                 });
                 let Ok(picker) = picker else { return };
@@ -84,7 +85,7 @@ impl Studio {
                     Ok(Ok(None)) => return,
                     _ => {
                         let _ = this.update(cx, |s, cx| {
-                            s.note = "Open dialog failed".into();
+                            s.note = "ファイルの選択画面を開けませんでした".into();
                             cx.notify()
                         });
                         return;
@@ -112,7 +113,7 @@ impl Studio {
                 };
                 match result {
                     Ok(doc) => s.replace(doc, source),
-                    Err(e) => s.note = format!("Open failed · {e}"),
+                    Err(e) => s.note = format!("開けませんでした   ·   {e}"),
                 }
                 cx.notify()
             });
@@ -122,7 +123,7 @@ impl Studio {
     fn write_file(&mut self, path: PathBuf, data: &str, project: bool) {
         match save_atomic(&path, data) {
             Ok(()) => {
-                self.note = format!("Saved · {}", path.display());
+                self.note = format!("保存しました   ·   {}", path.display());
                 if project {
                     self.title = path
                         .file_stem()
@@ -133,7 +134,7 @@ impl Studio {
                     self.editor.mark_saved();
                 }
             }
-            Err(e) => self.note = format!("Save failed · {e}"),
+            Err(e) => self.note = format!("保存できませんでした   ·   {e}"),
         }
     }
     pub fn save(&mut self, as_new: bool, svg: bool, selection: bool, cx: &mut Context<Self>) {
@@ -179,7 +180,7 @@ impl Studio {
                         if path.extension().is_none() {
                             path.set_extension(extension);
                             if path.exists(){
-                                s.note=format!("Already exists · select the full .{extension} filename to replace");
+                                s.note=format!("同名のファイルがあります   ·   置き換えるには .{extension} まで含めて選択してください");
                                 cx.notify();
                                 return
                             }
@@ -188,15 +189,15 @@ impl Studio {
                             .extension()
                             .is_some_and(|v| v.eq_ignore_ascii_case(extension))
                         {
-                            s.note = format!("Choose a .{extension} filename");
+                            s.note = format!("ファイル名の末尾を .{extension} にしてください");
                         } else if snapshot != *s.editor.doc() {
-                            s.note = "Document changed · please save again".into()
+                            s.note = "途中で内容が変わりました   ·   もう一度保存してください".into()
                         } else {
                             s.write_file(path, &data, !svg)
                         }
                     }
                     Ok(Ok(None)) => (),
-                    _ => s.note = "Save dialog failed".into(),
+                    _ => s.note = "保存画面を開けませんでした".into(),
                 }
                 cx.notify()
             });
@@ -207,7 +208,7 @@ impl Studio {
         match self.editor.svg(None) {
             Ok(data) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(data));
-                self.note = "SVG copied".into()
+                self.note = "SVG をコピーしました".into()
             }
             Err(e) => self.note = e,
         }
