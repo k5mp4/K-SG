@@ -1,5 +1,6 @@
 //! Rings that round the corners of any shape, on the canvas and by number.
 use super::*;
+use crate::deform::serif;
 
 /// Corners closer together than this on the screen would hide each other.
 const ROOM: f64 = 24.;
@@ -23,9 +24,13 @@ impl Item {
             smooth::constrain(&mut rounded, &self.g2_locks);
         }
         let (kind, rect) = normalize_path(&rounded)?;
+        if old.elements().len() != rounded.elements().len() {
+            self.serifs = serif::transfer(&self.serifs, old, &rounded, 1e-7)
+        }
         self.kind = kind;
         self.corner_overrides.clear();
-        self.rect = rect;
+        let before = std::mem::replace(&mut self.rect, rect);
+        self.carry(before, Affine::IDENTITY);
         Some(())
     }
     /// Round several corners of a path alike, or all of them. Each one stops
@@ -41,6 +46,7 @@ impl Item {
             }
             if let Some((corner, sharp, previous)) = LineCorner::source(&path, k)
                 && corner.visible()
+                && !self.serif_corner(&old, corner.point())
             {
                 tips.push(corner.point());
                 if previous > 0. {
@@ -100,6 +106,9 @@ impl Editor {
                 .into_iter()
                 .collect();
         }
+        if !direct && self.pinned().is_some() {
+            return vec![];
+        }
         let alone = self.selected().len() == 1;
         let mut grips = Vec::new();
         for &id in self.selected() {
@@ -113,7 +122,7 @@ impl Editor {
             let mask = self
                 .masked_by(id)
                 .filter(|m| self.selected().contains(m))
-                .map(|m| &self.eval(m).path);
+                .map(|m| self.eval(m).outline());
             let mut add = |g: RoundGrip| {
                 let shown = mask.is_none_or(|m| kurbo::Shape::contains(m, g.origin));
                 if shown && g.side * zoom >= ROOM {
@@ -154,7 +163,14 @@ impl Editor {
                 }
                 Kind::Path(_) if e.path.elements().len() <= MANY => {
                     let grips = e.grips.get_or_init(|| path_grips(&e.path).collect());
-                    grips.iter().copied().for_each(add)
+                    // An ending gives its corners another shape.
+                    let offset = e.rect.origin() - i.rect.origin();
+                    let source = (!i.serifs.is_empty()).then(|| i.outline());
+                    let free = |g: &RoundGrip| {
+                        let at = g.origin - offset;
+                        source.as_ref().is_none_or(|p| !i.serif_corner(p, at))
+                    };
+                    grips.iter().copied().filter(free).for_each(add)
                 }
                 _ => (),
             }

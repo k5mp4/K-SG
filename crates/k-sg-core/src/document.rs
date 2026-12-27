@@ -25,6 +25,12 @@ pub struct Item {
     pub fill: Option<u32>,
     pub stroke: Option<u32>,
     pub width: f64,
+    /// Endings of sides. They come before the effects.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) serifs: Vec<Serif>,
+    /// Applied in this order to the outline.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) deformers: Vec<Deformer>,
     #[serde(default, skip_serializing_if = "Appearance::is_default")]
     pub appearance: Appearance,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -45,12 +51,20 @@ impl Item {
             fill: Some(fill),
             stroke: None,
             width: 2.,
+            serifs: vec![],
+            deformers: vec![],
             appearance: Default::default(),
         }
     }
     pub fn valid(&self) -> bool {
         valid_rect(self.rect)
             && self.kind.valid()
+            && self.deformers.len() <= Deformer::MANY
+            && (self.deformers.is_empty() || !self.kind.frame())
+            && self.deformers.iter().all(Deformer::valid)
+            && (self.serifs.is_empty()
+                || self.serifs.len() <= Serif::MANY
+                    && matches!(&self.kind, Kind::Path(p) if self.serifs.iter().all(|s| s.valid(p))))
             && (self.g2_locks.is_empty()
                 || matches!(&self.kind,Kind::Path(p)
                 if junctions(p).iter().filter(|j|j.lockable && self.g2_locks.contains(&j.index)).count()==self.g2_locks.len()))
@@ -189,7 +203,13 @@ fn envelope(r: Rect) -> AABB<[f64; 2]> {
 }
 pub struct Evaluated {
     pub rect: Rect,
+    /// The source outline, which direct editing works on.
     pub path: BezPath,
+    /// The outline after the effects of the item, if they change it.
+    pub(crate) deformed: Option<BezPath>,
+    /// Areas that effects add behind the shape, and what a mask leaves of them.
+    pub(crate) relief: Vec<Side>,
+    clipped: Option<Vec<Side>>,
     /// None uses the source geometry. An empty path suppresses just this channel.
     pub fill_area: Option<BezPath>,
     pub stroke_area: Option<BezPath>,
@@ -204,6 +224,38 @@ pub struct Evaluated {
     entry: Entry,
 }
 impl Evaluated {
+    /// The outline that is painted.
+    pub fn outline(&self) -> &BezPath {
+        self.deformed.as_ref().unwrap_or(&self.path)
+    }
+    /// What is painted behind the fill, from the back to the front.
+    pub fn sides(&self) -> &[Side] {
+        self.clipped.as_deref().unwrap_or(&self.relief)
+    }
+    /// The box around everything behind the fill.
+    fn behind(&self) -> Option<Rect> {
+        let areas = self.sides().iter().filter(|s| !s.area.is_empty());
+        areas
+            .map(|s| s.area.bounding_box())
+            .reduce(|a, b| a.union(b))
+    }
+    pub fn is_deformed(&self) -> bool {
+        self.deformed.is_some()
+    }
+    /// Everything the outline and a centered line can cover.
+    fn reach(&self, i: &Item) -> Rect {
+        let path = self.outline();
+        let pad = i.line_reach(path);
+        let bounds = path.bounding_box();
+        // The source of a changed outline is not painted.
+        let bounds = if self.is_deformed() {
+            bounds
+        } else {
+            self.rect.union(bounds)
+        };
+        let bounds = bounds.inflate(pad, pad);
+        self.behind().map_or(bounds, |b| bounds.union(b))
+    }
     pub fn extent(&self) -> Rect {
         let a = self.entry.0.lower();
         let b = self.entry.0.upper();
@@ -212,25 +264,35 @@ impl Evaluated {
     fn new(i: &Item, offset: Vec2) -> Self {
         let rect = i.rect + offset;
         let path = i.kind.path_with_corners(rect, &i.corner_overrides);
-        let pad = i.line_reach(&path);
-        let mut bounds = rect.union(path.bounding_box()).inflate(pad, pad);
-        let stroke_area = i.outlined(&path).then(|| stroke_outline(i, &path));
+        let (deformed, relief) = match i.deformed(&path, rect) {
+            Some(d) => (Some(d.path), d.sides),
+            None => (None, vec![]),
+        };
+        let mut e = Self {
+            rect,
+            path,
+            deformed,
+            relief,
+            clipped: None,
+            entry: Entry(envelope(rect), i.id),
+            fill_area: None,
+            stroke_area: None,
+            unmasked: None,
+            merged: None,
+            owner: false,
+            grips: Default::default(),
+        };
+        let path = e.outline();
+        let stroke_area = i.outlined(path).then(|| stroke_outline(i, path));
+        let mut bounds = e.reach(i);
         if let Some(area) = &stroke_area
             && !area.is_empty()
         {
             bounds = bounds.union(area.bounding_box());
         }
-        Self {
-            rect,
-            path,
-            entry: Entry(envelope(bounds), i.id),
-            fill_area: None,
-            stroke_area,
-            unmasked: None,
-            merged: None,
-            owner: false,
-            grips: Default::default(),
-        }
+        e.stroke_area = stroke_area;
+        e.entry = Entry(envelope(bounds), i.id);
+        e
     }
     /// The common outline before masks around the metaball cut it.
     pub(crate) fn merged_area(&self) -> Option<&BezPath> {
@@ -258,7 +320,8 @@ impl Evaluated {
         };
         if i.fill.is_some()
             && i.appearance.fill_alpha > 0.
-            && hit_area(self.fill_area.as_ref().unwrap_or(&self.path), tolerance)
+            && (hit_area(self.fill_area.as_ref().unwrap_or(self.outline()), tolerance)
+                || self.sides().iter().any(|s| hit_area(&s.area, tolerance)))
         {
             return true;
         }
@@ -267,14 +330,14 @@ impl Evaluated {
                 return hit_area(path, tolerance);
             }
             return self
-                .path
+                .outline()
                 .segments()
                 .any(|s| s.nearest(p, 0.01).distance_sq <= (tolerance + i.width / 2.).powi(2));
         }
         i.stroke.is_none()
             && i.fill.is_none()
             && self
-                .path
+                .outline()
                 .segments()
                 .any(|s| s.nearest(p, 0.01).distance_sq <= tolerance * tolerance)
     }
@@ -340,8 +403,11 @@ impl Index {
             let e = self.cache.get_mut(&id).unwrap();
             self.tree.remove(&e.entry);
             e.fill_area = None;
-            e.stroke_area = i.outlined(&e.path).then(|| stroke_outline(i, &e.path));
+            e.stroke_area = i
+                .outlined(e.outline())
+                .then(|| stroke_outline(i, e.outline()));
             e.unmasked = None;
+            e.clipped = None;
             e.merged = None;
             e.owner = false;
         }
@@ -354,7 +420,7 @@ impl Index {
                 fx,
                 fx.sources.iter().filter_map(|id| {
                     let i = &*d.items[self.slots[id]];
-                    (!i.hidden).then_some((i, &self.cache[id].path))
+                    (!i.hidden).then_some((i, self.cache[id].outline()))
                 }),
             );
             let mut result = Some(output);
@@ -362,7 +428,11 @@ impl Index {
                 let e = self.cache.get_mut(id).unwrap();
                 let area = Some(result.take().unwrap_or_default());
                 match fx.channel {
-                    Channel::Fill => e.fill_area = area,
+                    Channel::Fill => {
+                        e.fill_area = area;
+                        // The sides would not fit the result.
+                        e.clipped = Some(vec![])
+                    }
                     Channel::Stroke => e.stroke_area = area,
                 }
             }
@@ -379,14 +449,14 @@ impl Index {
                 let shown = areas
                     .filter(|a| !a.is_empty())
                     .map(|a| a.bounding_box())
+                    .chain(e.behind())
                     .reduce(|a, b| a.union(b));
                 let c = e.rect.center();
                 e.entry = Entry(envelope(shown.unwrap_or(Rect::from_points(c, c))), id);
                 self.tree.insert(e.entry.clone());
                 continue;
             }
-            let pad = i.line_reach(&e.path);
-            let mut bounds = e.rect.union(e.path.bounding_box()).inflate(pad, pad);
+            let mut bounds = e.reach(i);
             for area in [&e.fill_area, &e.stroke_area].into_iter().flatten() {
                 if !area.is_empty() {
                     bounds = bounds.union(area.bounding_box());
@@ -428,7 +498,7 @@ impl Index {
         let mut sources = Vec::new();
         for i in inside.iter().filter(|i| shown(i)) {
             let e = &self.cache[&i.id];
-            let fill = e.fill_area.as_ref().unwrap_or(&e.path);
+            let fill = e.fill_area.as_ref().unwrap_or(e.outline());
             let source = metaball::source(i, fill, e.stroke_area.as_ref());
             if !source.is_empty() {
                 owner = owner.or(Some(i.id));
@@ -447,6 +517,7 @@ impl Index {
         for i in inside {
             let e = self.cache.get_mut(&i.id).unwrap();
             e.unmasked = None;
+            e.clipped = Some(vec![]);
             e.merged = Some(g);
             e.owner = owner == Some(i.id);
             (e.fill_area, e.stroke_area) = if !e.owner {
@@ -465,14 +536,19 @@ impl Index {
         let Some(mask) = d.active_mask(g, |m| !item(m).hidden) else {
             return;
         };
-        let shape = Clip::new(item(mask), &self.cache[&mask].path);
+        let shape = Clip::new(item(mask), self.cache[&mask].outline());
         for &i in inside {
             let e = self.cache.get_mut(&i.id).unwrap();
             let before = [e.fill_area.take(), e.stroke_area.take()];
             let (mut fill, mut stroke) = (BezPath::new(), BezPath::new());
+            let mut sides = vec![];
             if i.id != mask {
+                sides = e.sides().to_vec();
+                for s in &mut sides {
+                    s.area = clip(i, &s.area, std::iter::once(&shape))
+                }
                 if i.fill.is_some() {
-                    let area = before[0].as_ref().unwrap_or(&e.path);
+                    let area = before[0].as_ref().unwrap_or(e.outline());
                     fill = clip(i, area, std::iter::once(&shape))
                 }
                 if i.stroke.is_some() {
@@ -480,7 +556,7 @@ impl Index {
                     let area = match &before[1] {
                         Some(area) => area,
                         None => {
-                            line = stroke_outline(i, &e.path);
+                            line = stroke_outline(i, e.outline());
                             &line
                         }
                     };
@@ -489,6 +565,7 @@ impl Index {
             }
             e.fill_area = Some(fill);
             e.stroke_area = Some(stroke);
+            e.clipped = Some(sides);
             // The first state counts, before any of several masks.
             e.unmasked.get_or_insert_with(|| Box::new(before));
         }

@@ -20,6 +20,10 @@ pub struct Metaball {
     /// Radius of the outer corners of every shape.
     #[serde(default)]
     pub soften: f64,
+    /// How gradually the joins begin. 0 keeps circular arcs, 1 blends them into
+    /// the shapes like the corners of a squircle.
+    #[serde(default)]
+    pub smooth: f64,
 }
 impl Metaball {
     pub const LIMIT: f64 = 1e5;
@@ -27,6 +31,7 @@ impl Metaball {
         [self.reach, self.soften]
             .iter()
             .all(|v| (0.0..=Self::LIMIT).contains(v))
+            && (0.0..=1.0).contains(&self.smooth)
     }
 }
 /// Accuracy of a draft as a part of the whole size. A shape that fills the
@@ -42,20 +47,21 @@ pub(crate) struct Blob {
     pub halo: BezPath,
 }
 
+/// The sign tells outer rings from holes.
+pub(crate) fn ring_area(ring: &[[f64; 2]]) -> f64 {
+    let next = ring.iter().cycle().skip(1);
+    let sum: f64 = ring
+        .iter()
+        .zip(next)
+        .map(|(a, b)| a[0] * b[1] - a[1] * b[0])
+        .sum();
+    sum * 0.5
+}
 fn area(data: &Contours) -> f64 {
-    let ring = |c: &Vec<[f64; 2]>| {
-        let next = c.iter().cycle().skip(1);
-        let sum: f64 = c
-            .iter()
-            .zip(next)
-            .map(|(a, b)| a[0] * b[1] - a[1] * b[0])
-            .sum();
-        sum * 0.5
-    };
-    data.iter().map(ring).sum::<f64>().abs()
+    data.iter().map(|c| ring_area(c)).sum::<f64>().abs()
 }
 /// Move every outline outwards, or inwards for a negative distance.
-fn offset(data: &Contours, distance: f64, tolerance: f64) -> Contours {
+pub(crate) fn offset(data: &Contours, distance: f64, tolerance: f64) -> Contours {
     if data.is_empty() || distance == 0. {
         return data.clone();
     }
@@ -64,7 +70,7 @@ fn offset(data: &Contours, distance: f64, tolerance: f64) -> Contours {
     data.outline(&style).into_iter().flatten().collect()
 }
 /// Outer rings run one way and holes the other, as offsetting expects.
-fn oriented(data: Contours, rule: FillRule) -> Contours {
+pub(crate) fn oriented(data: Contours, rule: FillRule) -> Contours {
     if data.is_empty() {
         return data;
     }
@@ -140,7 +146,7 @@ impl Blob {
         } else {
             (size * 5e-5).clamp(1e-6, 0.02)
         };
-        let mut all = Vec::new();
+        let (mut all, mut shapes) = (Vec::new(), Vec::new());
         for s in &sources {
             let s = if draft {
                 let thin = |ring: &Vec<[f64; 2]>| {
@@ -156,6 +162,9 @@ impl Blob {
                 s.clone()
             };
             let s = oriented(s, FillRule::EvenOdd);
+            if settings.smooth > 0. {
+                shapes.extend(s.iter().cloned())
+            }
             all.extend(soften(s, settings.soften, tolerance))
         }
         let all = oriented(all, FillRule::NonZero);
@@ -170,12 +179,44 @@ impl Blob {
                 .filter(|c| thick(c, tolerance * 4.))
                 .collect::<Vec<_>>();
             if !filled.is_empty() {
-                result = overlay(&all, &filled, OverlayRule::Union);
-                result.retain(|c| thick(c, tolerance * 4.))
+                let direction = all.iter().map(|c| ring_area(c)).sum::<f64>().signum();
+                let merge = |filled: &Contours| {
+                    let mut rings = overlay(&all, filled, OverlayRule::Union);
+                    rings.retain(|c| thick(c, tolerance * 4.));
+                    rings
+                };
+                let pieces = |rings: &Contours| {
+                    let outer = |c: &&Vec<_>| ring_area(c) * direction > 0.;
+                    rings.iter().filter(outer).count()
+                };
+                result = merge(&filled);
+                // Rounding can leave a slit between a neck and its shape.
+                if pieces(&result) > pieces(&back) {
+                    result = merge(&offset(&filled, tolerance * 2., tolerance))
+                }
+                // Every outer ring contains a whole shape, and a circle with the
+                // radius of the reach fits into every hole. What is smaller is
+                // left over from edges that almost touch.
+                let sign = |c: &Vec<[f64; 2]>| ring_area(c);
+                let outer = |v: &f64| *v * direction > 0.;
+                let shape = all.iter().map(sign).filter(outer).map(f64::abs);
+                let shape = shape.fold(f64::INFINITY, f64::min) * 0.9;
+                let hole = 3. * settings.reach * settings.reach;
+                result.retain(|c| {
+                    let v = ring_area(c);
+                    v.abs() >= if outer(&v) { shape } else { hole }
+                })
             }
         }
+        let mut result: Contours = result
+            .into_iter()
+            .map(|ring| without_spikes(ring, tolerance * 1.5))
+            .collect();
+        if settings.smooth > 0. {
+            result = blend::soften_joins(result, &shapes, settings.smooth, tolerance)
+        }
         Self {
-            area: polygons(result.into_iter().map(without_spikes).collect()),
+            area: polygons(result),
             halo: polygons(halo),
             sources,
             settings: Some(settings),
@@ -185,11 +226,17 @@ impl Blob {
 }
 /// Merging leaves needles where a neck meets an outline: the path runs along an
 /// edge and straight back again.
-fn without_spikes(mut ring: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
+pub(crate) fn without_spikes(mut ring: Vec<[f64; 2]>, width: f64) -> Vec<[f64; 2]> {
     let turns_back = |a: [f64; 2], b: [f64; 2], c: [f64; 2]| {
         let (u, v) = ((b[0] - a[0], b[1] - a[1]), (c[0] - b[0], c[1] - b[1]));
         let (cross, dot) = (u.0 * v.1 - u.1 * v.0, u.0 * v.0 + u.1 * v.1);
-        dot <= 0. && cross.abs() <= dot.abs() * 0.02
+        let (long, short) = (u.0.hypot(u.1), v.0.hypot(v.1));
+        let (long, short) = (long.max(short), long.min(short));
+        if short < width * 0.01 {
+            return true;
+        }
+        // The way back runs next to the way there.
+        dot <= long * short * -0.7 && cross.abs() <= long * width
     };
     let mut k = 0;
     // Removing a tip can uncover the next one, so step back after each.

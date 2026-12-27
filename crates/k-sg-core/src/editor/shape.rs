@@ -47,6 +47,7 @@ fn turn_item(item: &Item, turn: kurbo::Affine, angle: f64) -> Option<Item> {
         _ => return None,
     }
     item.rect = r + (turn * r.center() - r.center());
+    item.carry(r, turn);
     Some(item)
 }
 
@@ -93,7 +94,7 @@ impl Editor {
         let sources: Vec<_> = ids
             .iter()
             .map(|&id| Source {
-                path: &self.eval(id).path,
+                path: self.eval(id).outline(),
                 filled: self.item(id).fill.is_some(),
             })
             .collect();
@@ -130,6 +131,9 @@ impl Editor {
         }
         if ids.iter().any(|&id| self.in_combination(id)) {
             return Err("先に Pathfinder を Release してください");
+        }
+        if ids.iter().any(|&id| self.has_effects(id)) {
+            return Err("先に Effects と Serif を Expand してください");
         }
         if ids
             .iter()
@@ -365,7 +369,8 @@ impl Editor {
     }
     /// The side of a single shape under the pointer, held at one of its crossings.
     pub fn pivot_at(&self, p: Point, z: f64, center: Point) -> Option<PivotPart> {
-        if !self.turning().is_empty() {
+        // The parts belong to the source outline.
+        if !self.turning().is_empty() || self.regions.ids.iter().any(|&id| self.has_effects(id)) {
             return None;
         }
         let planar = self.planar()?;
@@ -430,6 +435,7 @@ impl Editor {
         !r.contains(p)
             && corners(r).iter().any(|q| q.distance(p) * z <= 24.)
             && self.radial_corner().is_none()
+            && self.pinned().is_none()
             && !self.selected().iter().any(|&id| self.item(id).kind.frame())
             && self.handle_at(p, z).is_none()
     }
@@ -532,6 +538,13 @@ impl Editor {
                             ),
                         };
                         stored = self.store_curve(id, &turned.0, turned.1);
+                        if stored && !original.deformers.is_empty() {
+                            let turn = kurbo::Affine::rotate_about(angle, pivot.at - offset);
+                            let item = self.edit(id);
+                            item.deformers = original.deformers.clone();
+                            item.carry(original.rect, turn);
+                            self.index.update(&self.state.doc, id);
+                        }
                     }
                     if !stored {
                         *self.edit(id) = (**original).clone();

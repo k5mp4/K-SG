@@ -32,6 +32,13 @@ enum Step {
     SetAnchors(f64),
     SetField(Field, f64),
     SetSide(Align),
+    Effect(EffectEdit),
+    SerifStyle(SerifStyle),
+    /// Exchange both ends of the chosen endings.
+    SwapSerif,
+    Serifs(usize),
+    /// Open or close the effects to choose from.
+    AddEffect,
     /// Direction of the base handle in degrees.
     Angle(f64),
     Selected(usize),
@@ -101,11 +108,92 @@ impl Scene {
                     let value = rest.parse().map_err(|_| fail("value"))?;
                     steps.push(Step::SetField(Field::Width, value))
                 }
-                "reach" | "soften" => {
+                "reach" | "soften" | "smooth" => {
                     let value = rest.parse().map_err(|_| fail("value"))?;
-                    let reach = word == "reach";
-                    let field = if reach { Field::Reach } else { Field::Soften };
+                    let field = match word {
+                        "reach" => Field::Reach,
+                        "soften" => Field::Soften,
+                        _ => Field::Smooth,
+                    };
                     steps.push(Step::SetField(field, value))
+                }
+                // The place in the list, then the number for it.
+                "twist" | "bevel" | "round" | "param" => {
+                    let (name, rest) = match word {
+                        "twist" => ("Angle", rest),
+                        "bevel" => ("Size", rest),
+                        "round" => ("Round", rest),
+                        _ => rest
+                            .split_once(' ')
+                            .ok_or_else(|| fail("name place value"))?,
+                    };
+                    let (k, value) = rest.split_once(' ').ok_or_else(|| fail("place value"))?;
+                    let k: usize = k.parse().map_err(|_| fail("place"))?;
+                    let value = value.parse().map_err(|_| fail("value"))?;
+                    let known = Effect::all().into_iter().flat_map(|mut e| {
+                        // Numbers of the other mode count too.
+                        let mut all = e.numbers();
+                        if let Effect::Repeat { radial, .. } = &mut e {
+                            *radial = false;
+                            all.extend(e.numbers())
+                        }
+                        all
+                    });
+                    let param = known
+                        .map(|(p, _)| p)
+                        .find(|p| p.name().eq_ignore_ascii_case(name))
+                        .ok_or_else(|| fail("unknown number"))?;
+                    steps.push(Step::SetField(Field::Effect(k, param), value))
+                }
+                "serif" if rest == "flip" => steps.push(Step::SwapSerif),
+                "serif" => steps.push(Step::SerifStyle(
+                    SerifStyle::ALL
+                        .into_iter()
+                        .find(|s| s.name().eq_ignore_ascii_case(rest))
+                        .ok_or_else(|| fail("unknown style"))?,
+                )),
+                // The end, the name and the number, as in: flare a length 0.8
+                "flare" => {
+                    let words: Vec<_> = rest.split(' ').collect();
+                    let [end, name, value] = words[..] else {
+                        return Err(fail("end name value"));
+                    };
+                    let end = match end {
+                        "a" => 0,
+                        "b" => 1,
+                        _ => return Err(fail("end")),
+                    };
+                    let param = SerifParam::END
+                        .into_iter()
+                        .chain([SerifParam::Swell])
+                        .find(|p| p.name().eq_ignore_ascii_case(name))
+                        .ok_or_else(|| fail("unknown number"))?;
+                    let value = value.parse().map_err(|_| fail("value"))?;
+                    steps.push(Step::SetField(Field::Serif(end, param), value))
+                }
+                "effects" => steps.push(Step::AddEffect),
+                "effect" => {
+                    let (what, k) = rest.split_once(' ').unwrap_or((rest, "0"));
+                    let k: usize = k.parse().map_err(|_| fail("place"))?;
+                    steps.push(Step::Effect(match what {
+                        "pin" => EffectEdit::Add(Effect::corner_pin()),
+                        "toggle" => EffectEdit::Toggle(k),
+                        "earlier" => EffectEdit::Earlier(k),
+                        "later" => EffectEdit::Later(k),
+                        "remove" => EffectEdit::Remove(k),
+                        "first" => EffectEdit::Mode(k, false),
+                        "second" => EffectEdit::Mode(k, true),
+                        "expand" => EffectEdit::Expand,
+                        // The first word of a name is enough.
+                        _ => Effect::all()
+                            .into_iter()
+                            .find(|e| {
+                                let name = e.name().split(' ').next().unwrap();
+                                name.eq_ignore_ascii_case(what)
+                            })
+                            .map(EffectEdit::Add)
+                            .ok_or_else(|| fail("unknown effect"))?,
+                    }))
                 }
                 "align" => steps.push(Step::SetSide(match rest {
                     "inside" => Align::Inside,
@@ -127,6 +215,7 @@ impl Scene {
                     None if rest == "unchanged" => Step::Unchanged,
                     Some(("shapes", n)) => Step::Shapes(n.parse().map_err(|_| fail("count"))?),
                     Some(("selected", n)) => Step::Selected(n.parse().map_err(|_| fail("count"))?),
+                    Some(("serifs", n)) => Step::Serifs(n.parse().map_err(|_| fail("count"))?),
                     Some(("handles", n)) => Step::Handles(n.parse().map_err(|_| fail("count"))?),
                     Some(("angle", n)) => Step::Angle(n.parse().map_err(|_| fail("angle"))?),
                     Some(("points", n)) => Step::Points(n.parse().map_err(|_| fail("count"))?),
@@ -474,6 +563,19 @@ impl Player<'_> {
                     let found = s.editor.selected_handles().len();
                     (found != n).then(|| format!("expected {n} selected handles, found {found}"))
                 }),
+                Step::Serifs(n) => self.check(|s| {
+                    let found: usize = s.editor.doc().items().map(|i| i.serifs().len()).sum();
+                    (found != n).then(|| format!("expected {n} serifs, found {found}"))
+                }),
+                Step::SwapSerif | Step::SerifStyle(_) => {
+                    let done = self.read(|s| match step {
+                        Step::SerifStyle(style) => s.editor.set_serif_style(style),
+                        _ => s.editor.swap_serifs(),
+                    });
+                    if let Some(Err(why)) = done {
+                        self.check(|_| Some(why.into()))
+                    }
+                }
                 Step::Points(n) => self.check(|s| {
                     let found = s.editor.anchors().len();
                     (found != n).then(|| format!("expected {n} selected points, found {found}"))
@@ -487,6 +589,15 @@ impl Player<'_> {
                 }
                 Step::SetField(field, n) => {
                     self.read(|s| s.editor.command(Command::Set(field, n)));
+                }
+                Step::AddEffect => {
+                    self.read(|s| s.adding = !s.adding);
+                }
+                Step::Effect(edit) => {
+                    let done = self.read(|s| s.editor.edit_effects(edit));
+                    if let Some(Err(why)) = done {
+                        self.check(|_| Some(why.into()))
+                    }
                 }
                 Step::SetSide(align) => {
                     self.read(|s| s.editor.command(Command::LineAlign(align)));

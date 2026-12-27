@@ -55,7 +55,7 @@ impl Editor {
             .filter(|&&id| !self.hidden(id))
             .map(|&id| {
                 let (i, e) = (self.item(id), self.eval(id));
-                let fill = e.fill_area.as_ref().unwrap_or(&e.path);
+                let fill = e.fill_area.as_ref().unwrap_or(e.outline());
                 source(i, fill, e.stroke_area.as_ref())
             })
             .filter(|s| !s.is_empty())
@@ -70,6 +70,7 @@ impl Editor {
         let settings = Metaball {
             reach: round(suggest(&shapes)).clamp(0., Metaball::LIMIT),
             soften: 0.,
+            smooth: 0.,
         };
         self.wrap(Wrap::Metaball(settings))
     }
@@ -118,6 +119,8 @@ impl Editor {
         item.rect = rect - offset;
         item.corner_overrides.clear();
         item.g2_locks.clear();
+        item.deformers.clear();
+        item.serifs.clear();
         item.group = self.doc().groups[&g].parent;
         item.name = self.doc().groups[&g].name.clone();
         if item.fill.is_none() {
@@ -144,11 +147,12 @@ impl Editor {
         let Some(mut m) = before.doc.groups.get(&g).and_then(|g| g.metaball) else {
             return;
         };
-        let value = match f {
-            Field::Reach => &mut m.reach,
-            _ => &mut m.soften,
+        let (value, limit) = match f {
+            Field::Reach => (&mut m.reach, Metaball::LIMIT),
+            Field::Smooth => (&mut m.smooth, 1.),
+            _ => (&mut m.soften, Metaball::LIMIT),
         };
-        *value = new(*value).clamp(0., Metaball::LIMIT);
+        *value = new(*value).clamp(0., limit);
         self.state.doc.groups.get_mut(&g).unwrap().metaball = Some(m);
         self.index.refresh_effects(&self.state.doc);
     }
@@ -165,7 +169,7 @@ impl Editor {
     fn touches_source(&self, id: Id, p: Point, t: f64) -> bool {
         use kurbo::{ParamCurveNearest, Shape};
         let i = self.item(id);
-        let path = &self.eval(id).path;
+        let path = self.eval(id).outline();
         let reach = t + i.line_reach(path);
         i.fill.is_some() && path.winding(p).abs() % 2 == 1
             || path

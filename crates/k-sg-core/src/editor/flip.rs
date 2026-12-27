@@ -79,11 +79,17 @@ impl Editor {
             let item = self.edit(id);
             item.flip(vertical);
             let r = item.rect;
+            let mirror = if vertical {
+                Affine::new([1., 0., 0., -1., 0., 2. * c.y])
+            } else {
+                Affine::new([-1., 0., 0., 1., 2. * c.x, 0.])
+            };
             item.rect = if vertical {
                 Rect::new(r.x0, 2. * c.y - r.y1, r.x1, 2. * c.y - r.y0)
             } else {
                 Rect::new(2. * c.x - r.x1, r.y0, 2. * c.x - r.x0, r.y1)
             };
+            item.carry(r, mirror);
         }
         self.commit(before);
         self.rebuild();

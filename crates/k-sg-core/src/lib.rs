@@ -1,9 +1,13 @@
 //! K-SG editor core.
 mod appearance;
+mod blend;
 pub use appearance::*;
 pub use kurbo::{Cap, Join};
 mod curve;
+mod deform;
 pub use curve::*;
+pub use deform::serif::{Flare, Serif, SerifParam, SerifPart, SerifStyle};
+pub use deform::{Deformer, Effect, Param, Side};
 mod fillet;
 pub(crate) use fillet::LineCorner;
 pub use fillet::{RoundCorner, RoundGrip};

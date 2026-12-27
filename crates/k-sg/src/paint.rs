@@ -318,6 +318,14 @@ impl Studio {
                         let tint =
                             |c: u32, alpha: f64| rgba((c << 8) | (alpha * 255.).round() as u32);
                         if let Some(c) = i.fill {
+                            for (k, side) in e.sides().iter().enumerate() {
+                                if !side.area.is_empty() {
+                                    let ink = tint(side.color(c), i.appearance.fill_alpha);
+                                    // Reserved keys above the document IDs, like for lines.
+                                    let key = id | ((k as Id + 1) << 56) | (1 << 61);
+                                    self.cache.draw(w, key, &side.area, map, None, ink)
+                                }
+                            }
                             let ink = tint(c, i.appearance.fill_alpha);
                             match i.kind {
                                 _ if e.fill_area.is_some() => {
@@ -325,6 +333,9 @@ impl Studio {
                                     if !area.is_empty() {
                                         self.cache.draw(w, id, area, map, None, ink)
                                     }
+                                }
+                                _ if e.is_deformed() => {
+                                    self.cache.draw(w, id, e.outline(), map, None, ink)
                                 }
                                 Kind::Frame { .. } => w.paint_quad(fill(bounds(r), ink)),
                                 Kind::Rectangle { radius } => {
@@ -354,13 +365,14 @@ impl Studio {
                                     self.cache.draw(w, id | (1 << 63), area, map, None, ink)
                                 }
                             } else {
-                                self.cache.draw(w, id, &e.path, map, Some(i.width * z), ink)
+                                self.cache
+                                    .draw(w, id, e.outline(), map, Some(i.width * z), ink)
                             }
                         }
                         if hovered.contains(&id) && !ed.selected().contains(&id) && !ed.dragging() {
                             let shape = match ed.flowing(id) {
                                 Some(whole) if self.tool == Tool::Select => whole,
-                                _ => Some(&e.path),
+                                _ => Some(e.outline()),
                             };
                             if let Some(shape) = shape {
                                 path(w, shape, map, Some(1.5), theme.accent)
@@ -403,17 +415,25 @@ impl Studio {
                 self.draw_pen(w, map, theme.accent);
                 return;
             }
-            if matches!(self.tool, Tool::Build | Tool::Pivot) {
+            if matches!(self.tool, Tool::Build | Tool::Pivot | Tool::Serif) {
                 for &id in ed.selected() {
                     if !ed.item(id).kind.frame() {
                         // A second reserved key keeps this outline apart from the item's stroke.
                         let ink = rgb(theme.accent);
-                        self.cache
-                            .draw(w, id | (1 << 62), &ed.eval(id).path, map, Some(1.35), ink);
+                        self.cache.draw(
+                            w,
+                            id | (1 << 62),
+                            ed.eval(id).outline(),
+                            map,
+                            Some(1.35),
+                            ink,
+                        );
                     }
                 }
                 if self.tool == Tool::Build {
                     self.draw_builder(w, map, theme.accent)
+                } else if self.tool == Tool::Serif {
+                    self.draw_serifs(w, cx, map)
                 } else {
                     self.draw_pivots(w, cx, map, theme.accent)
                 }
@@ -428,6 +448,9 @@ impl Studio {
             {
                 let data = &ed.eval(id).path;
                 path(w, data, map, Some(1.35), theme.accent);
+                if ed.eval(id).is_deformed() {
+                    path(w, ed.eval(id).outline(), map, Some(1.), theme.muted)
+                }
                 if self.comb {
                     let (teeth, envelope) = curvature_comb(data, z, 1.);
                     if !teeth.is_empty() {
@@ -632,8 +655,33 @@ impl Studio {
                     .masked_by(id)
                     .is_some_and(|m| !ed.selected().contains(&m));
                 if ed.in_combination(id) || ed.is_mask(id) || clipped || ed.merged(id).is_some() {
-                    path(w, &ed.eval(id).path, map, Some(1.15), theme.accent);
+                    path(w, ed.eval(id).outline(), map, Some(1.15), theme.accent);
                 }
+            }
+            // Handles belong to the source, so show where it is.
+            if ed.pinned().is_none() {
+                for &id in ed.selected() {
+                    if ed.eval(id).is_deformed() {
+                        path(w, &ed.eval(id).path, map, Some(1.), theme.muted)
+                    }
+                }
+            }
+            if let Some(pins) = ed.pins().filter(|_| ed.marquee().is_none()) {
+                let moving = ed.dragging();
+                let mut quad = BezPath::new();
+                quad.move_to(pins[0]);
+                pins[1..].iter().for_each(|&p| quad.line_to(p));
+                quad.close_path();
+                path(w, &quad, map, Some(1.5), theme.accent);
+                for (k, p) in pins.into_iter().enumerate() {
+                    let hot = self.hot == Some(Handle::Pin(k));
+                    marker_sized(w, map(p), if hot { 15. } else { 12. }, hot, theme.accent);
+                    if hot && moving {
+                        let text = format!("X {:.1}   Y {:.1}", p.x, p.y);
+                        tag(w, cx, map(p) + Vec2::new(14., -32.), text)
+                    }
+                }
+                return;
             }
             if let Some(halo) = ed.halo() {
                 path(w, halo, map, Some(1.25), 0xf29a17)
@@ -803,6 +851,8 @@ impl Studio {
         });
     }
 }
+/// Colors of the two ends of a side, on the canvas and in the inspector.
+pub(crate) const SERIF_ENDS: [u32; 2] = [0xd97e00, 0x5566e8];
 /// The handle of a corner that can be rounded.
 fn ring(w: &mut Window, center: Point, size: f64) {
     w.paint_quad(quad(
@@ -836,6 +886,22 @@ fn marker(w: &mut Window, p: Point, round: bool, active: bool, accent: u32) {
         BorderStyle::Solid,
     ))
 }
+/// A round pin that stands out from the square handles of a box.
+fn marker_sized(w: &mut Window, p: Point, size: f64, active: bool, accent: u32) {
+    let (inside, edge) = if active {
+        (accent, 0xffffff)
+    } else {
+        (0xffffff, accent)
+    };
+    w.paint_quad(quad(
+        bounds(Rect::from_center_size(p, (size, size))),
+        px(9.),
+        rgb(inside),
+        px(2.5),
+        rgb(edge),
+        BorderStyle::Solid,
+    ))
+}
 /// A pale tint and a white rim stay visible on artwork of the same color.
 fn emphasize(w: &mut Window, data: &BezPath, map: impl Fn(Point) -> Point + Copy, ink: u32) {
     let pale = (ink & 0xfefefe) / 2 + 0x7f7f7f;
@@ -865,6 +931,86 @@ impl Studio {
         let ink = if erase { 0xe5344d } else { accent };
         for k in chosen {
             emphasize(w, &self.editor.regions()[k].path, map, ink)
+        }
+    }
+    fn draw_serifs(&self, w: &mut Window, cx: &mut App, map: impl Fn(Point) -> Point + Copy) {
+        let theme = self.theme();
+        let (ed, z) = (&self.editor, self.camera.zoom);
+        // The sides belong to the source.
+        for &id in ed.selected() {
+            if ed.eval(id).is_deformed() {
+                path(w, &ed.eval(id).path, map, Some(1.), theme.muted)
+            }
+        }
+        let bold = |w: &mut Window, line: &BezPath, ink| {
+            path(w, line, map, Some(5.5), 0xffffff);
+            path(w, line, map, Some(3.), ink)
+        };
+        let idle = self.pointing() && !ed.dragging();
+        let hot = ed
+            .pulling_serif()
+            .or_else(|| ed.serif_handle_at(self.cursor, z).filter(|_| idle));
+        for (_, tips) in ed.serif_tips() {
+            for p in tips {
+                marker(w, map(p), true, false, theme.muted)
+            }
+        }
+        for e in ed.serif_edges() {
+            bold(w, &e.line, 0xef408c)
+        }
+        if hot.is_none()
+            && idle
+            && let Some(e) = ed.serif_edge_at(self.cursor, z)
+            && !ed.serif_edges().contains(&e)
+        {
+            bold(w, &e.line, theme.accent)
+        }
+        let handles = ed.serif_handles();
+        let ink = |end: usize| SERIF_ENDS[end];
+        for h in handles.iter().filter(|h| h.part == SerifPart::Knee) {
+            // Both sides of the curve hang on this point.
+            for k in handles
+                .iter()
+                .filter(|k| k.beside(h) && k.part != SerifPart::Knee)
+            {
+                let mut line = BezPath::new();
+                line.move_to(map(k.at));
+                line.line_to(map(h.at));
+                path(w, &line, |p| p, Some(1.), ink(h.end))
+            }
+        }
+        for h in &handles {
+            let on = hot.is_some_and(|k| k.beside(h) && k.part == h.part);
+            let p = map(h.at);
+            match h.part {
+                SerifPart::Tip => {
+                    marker_sized(w, p, if on { 15. } else { 12. }, on, ink(h.end));
+                    let name = ["A", "B"][h.end];
+                    label(
+                        w,
+                        cx,
+                        p + Vec2::new([-13., 5.][h.end], -28.),
+                        name.into(),
+                        ink(h.end),
+                    )
+                }
+                SerifPart::Root => marker(w, p, false, on, ink(h.end)),
+                SerifPart::Knee => marker(w, p, true, on, ink(h.end)),
+            }
+        }
+        if ed.dragging()
+            && let Some(h) = hot
+        {
+            let text = match h.part {
+                SerifPart::Root => ed.picked_serif().map(|s| {
+                    let reach = s.get(h.end, SerifParam::Reach);
+                    format!("Reach  {:.0}%", reach * 100.)
+                }),
+                _ => Some(format!("X {:.1}   Y {:.1}", h.at.x, h.at.y)),
+            };
+            if let Some(text) = text {
+                tag(w, cx, map(h.at) + Vec2::new(14., -32.), text)
+            }
         }
     }
     fn draw_pivots(

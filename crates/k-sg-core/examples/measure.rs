@@ -188,5 +188,9 @@ fn main() {
         let drag = run(&mut e);
         e.cancel();
         println!("metaball of {count}: reach {reach:?} move one {drag:?}");
+        e.command(Command::Set(Field::Smooth, 1.));
+        e.press(Point::ZERO, 1., false);
+        println!("  with squircle joins, move one {:?}", run(&mut e));
+        e.cancel();
     }
 }

@@ -45,7 +45,14 @@ cargo run --locked -p k-sg -- --review-capture
 | `anchors N` | 選択中のパスの頂点数を変更。右パネルの Count と同じ処理を直接呼ぶ |
 | `angle N` / `length N` | 選択中のハンドルの角度 / 長さを設定。右パネルの Angle、Length と同じ処理を直接呼ぶ |
 | `width N` / `align inside` | 選択中の線の太さ / 位置（`inside`、`center`、`outside`）を設定。右パネルと同じ処理を直接呼ぶ |
-| `reach N` / `soften N` | 選択中のメタボールの Reach / Soften を設定。右パネルと同じ処理を直接呼ぶ |
+| `reach N` / `soften N` / `smooth N` | 選択中のメタボールの Reach / Soften / Smooth を設定。`smooth` は 0〜1 で、0 が Round。右パネルと同じ処理を直接呼ぶ |
+| `effect 操作` | Effects を変更。`pin` か、種類の名前の最初の単語（`bend`、`pucker` など）で追加。`toggle N`、`earlier N`、`later N`、`remove N` で N 番目（0から）を変更、`first N` と `second N` で2つある方式の左と右を選択、`expand` で確定。右パネルと同じ処理を直接呼ぶ |
+| `twist N 値` / `bevel N 値` / `round N 値` | N 番目（0から）の Effects の Angle / Size / Round を設定。`round` は −1〜1 |
+| `param 名前 N 値` | N 番目（0から）の Effects の数値を設定。名前は右パネルの項目名。割合は 1 が 100% |
+| `serif 種類` / `serif flip` | 選択中の辺の Serif を `serif`、`brush`、`tome`、`hane`、`harai` に変更 / 両端を入れ替え。右パネルと同じ処理を直接呼ぶ |
+| `flare 端 名前 値` | 選択中の Serif の端 `a` か `b` の数値を設定。名前は `length`、`lift`、`reach`、`curve`、`swell`。1 が 100% |
+| `expect serifs N` | ドキュメント全体の Serif の数 |
+| `effects` | 追加する Effects の一覧を開閉 |
 | `expect selected N` | 選択中の図形数 |
 | `expect handles N` | 選択中のハンドル数 |
 | `expect angle N` | 基準のハンドルの角度（度） |

@@ -67,7 +67,7 @@ impl Editor {
                 .filter(|i| self.selected().contains(&i.id) && !self.hidden(i.id))
             {
                 let e = self.eval(i.id);
-                let pad = i.line_reach(&e.path);
+                let pad = i.line_reach(e.outline());
                 let shown = |a: &Option<BezPath>| a.as_ref().is_some_and(|p| !p.is_empty());
                 let clipped = e.unmasked.is_some() || e.merged.is_some();
                 if self.is_mask(i.id) || clipped && !shown(&e.fill_area) && !shown(&e.stroke_area) {
@@ -80,8 +80,10 @@ impl Editor {
                 } else if e.fill_area.is_some() || e.stroke_area.is_some() {
                     e.extent()
                 } else {
-                    e.path.bounding_box().inflate(pad, pad)
+                    e.outline().bounding_box().inflate(pad, pad)
                 };
+                let sides = e.sides().iter().filter(|s| !s.area.is_empty());
+                let rect = sides.fold(rect, |r, s| r.union(s.area.bounding_box()));
                 extent = Some(extent.map_or(rect, |e| e.union(rect)));
                 ids.push(i.id);
             }
@@ -113,7 +115,7 @@ impl Editor {
                 out.push_str("\n</g>")
             }
             for m in &around[keep..] {
-                let path = (shift * &self.eval(*m).path).to_svg();
+                let path = (shift * self.eval(*m).outline()).to_svg();
                 write!(out, "\n<clipPath id=\"mask{m}\"><path d=\"{path}\" clip-rule=\"evenodd\"/></clipPath>\n<g clip-path=\"url(#mask{m})\">").unwrap()
             }
             open = around;
@@ -139,7 +141,7 @@ impl Editor {
                         && !self.hidden(fx.sources[0])
                 });
             // SVG lines are always centered, so write the others as areas.
-            let shape = outline.as_ref().unwrap_or(&e.path);
+            let shape = outline.as_ref().unwrap_or(e.outline());
             let one_sided = !stroke_fx && i.line_side(shape) != Align::Center;
             let raw_stroke = if stroke_fx || one_sided {
                 None
@@ -156,6 +158,11 @@ impl Editor {
                 let path = shift * p;
                 write!(out,"\n  <path d=\"{}\" fill=\"{}\" fill-rule=\"evenodd\" stroke=\"{}\" stroke-width=\"{}\" fill-opacity=\"{}\" stroke-opacity=\"{}\" stroke-linecap=\"{}\" stroke-linejoin=\"{}\"/>",path.to_svg(),paint(f),paint(s),i.width,alpha,a.stroke_alpha,cap,join).unwrap();
             };
+            if merged.is_none() && fill_area.is_none() {
+                for s in &e.relief {
+                    emit(&s.area, i.fill.map(|c| s.color(c)), a.fill_alpha, None)
+                }
+            }
             if outline.is_some() {
                 if i.fill.is_some() {
                     emit(shape, i.fill, a.fill_alpha, raw_stroke);
@@ -165,9 +172,9 @@ impl Editor {
                 }
             } else if let Some(area) = fill_area {
                 emit(area, fill, a.fill_alpha, None);
-                emit(&e.path, None, 1., raw_stroke);
+                emit(e.outline(), None, 1., raw_stroke);
             } else {
-                emit(&e.path, fill, a.fill_alpha, raw_stroke);
+                emit(e.outline(), fill, a.fill_alpha, raw_stroke);
             }
             if stroke_fx && let Some(area) = stroke_area {
                 emit(area, i.stroke, a.stroke_alpha, None);

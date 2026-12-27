@@ -220,6 +220,15 @@ fn canvas_events(view: &gpui::Entity<Studio>, w: &mut Window, cx: &mut App) {
         w.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
         assert_eq!(reach(cx), start);
     }
+    let smooth = |cx: &App| view.read(cx).editor.selected_metaball().unwrap().1.smooth;
+    for on in [true, false] {
+        view.update(cx, |s, cx| s.act(Action::Squircle(on), w, cx));
+        assert_eq!(smooth(cx), if on { 1. } else { 0. });
+    }
+    for left in [1., 0.] {
+        w.dispatch_keystroke(gpui::Keystroke::parse("ctrl-z").unwrap(), cx);
+        assert_eq!(smooth(cx), left);
+    }
     w.dispatch_keystroke(gpui::Keystroke::parse("ctrl-shift-b").unwrap(), cx);
     assert!(view.read(cx).editor.doc().items().eq(before.items()));
     for _ in 0..2 {
@@ -582,6 +591,107 @@ fn group_events(view: &gpui::Entity<Studio>, w: &mut Window, cx: &mut App) {
     assert!(view.read(cx).editor.doc().items().eq(&before));
 }
 
+fn serif_events(view: &gpui::Entity<Studio>, w: &mut Window, cx: &mut App) {
+    let mut e = Editor::default();
+    let r = Rect::new(0., 0., 40., 300.);
+    e.insert(
+        vec![Item::new(Kind::Rectangle { radius: 0. }, r, INK)],
+        Vec2::ZERO,
+    );
+    e.snap = false;
+    e.smart = false;
+    let id = e.primary().unwrap();
+    let before = e.doc().clone();
+    view.update(cx, |s, _| {
+        s.editor = e;
+        s.tool = Tool::Direct;
+        s.fit(false);
+    });
+    let key = |k: &str, w: &mut Window, cx: &mut App| {
+        w.dispatch_keystroke(gpui::Keystroke::parse(k).unwrap(), cx);
+    };
+    let send = |p: Point, what: &str, w: &mut Window, cx: &mut App| {
+        view.update(cx, |s, cx| {
+            let p = s.view.center() + s.camera.screen(p).to_vec2();
+            let position = point(px(p.x as f32), px(p.y as f32));
+            let (button, modifiers) = (MouseButton::Left, Default::default());
+            match what {
+                "down" => s.down(
+                    &MouseDownEvent {
+                        button,
+                        position,
+                        click_count: 1,
+                        ..Default::default()
+                    },
+                    w,
+                    cx,
+                ),
+                "move" => s.motion(
+                    &MouseMoveEvent {
+                        position,
+                        pressed_button: Some(button),
+                        modifiers,
+                    },
+                    w,
+                    cx,
+                ),
+                _ => s.up(
+                    &MouseUpEvent {
+                        button,
+                        position,
+                        modifiers,
+                        click_count: 1,
+                    },
+                    w,
+                    cx,
+                ),
+            }
+        })
+    };
+    let tip = |cx: &App| {
+        let all = view.read(cx).editor.serif_handles();
+        let mut tips = all.iter().filter(|h| h.part == SerifPart::Tip);
+        tips.next().unwrap().at
+    };
+    let doc = |cx: &App| view.read(cx).editor.doc().clone();
+    let count = |cx: &App| view.read(cx).editor.item(id).serifs().len();
+    // S alone stretches handles in the Direct tool.
+    key("shift-s", w, cx);
+    assert!(view.read(cx).tool == Tool::Serif);
+    let side = Point::new(20., 0.);
+    send(side, "down", w, cx);
+    send(side, "up", w, cx);
+    assert_eq!(count(cx), 1);
+    assert!(view.read(cx).tool == Tool::Serif);
+    // A tip follows the pointer out of the window, and Escape brings it back.
+    let shaped = doc(cx);
+    let at = tip(cx);
+    send(at, "down", w, cx);
+    send(at + Vec2::new(-5000., -20.), "move", w, cx);
+    assert!(tip(cx).x < at.x - 1000.);
+    key("escape", w, cx);
+    assert_eq!(doc(cx), shaped);
+    send(at, "up", w, cx);
+    send(at, "down", w, cx);
+    send(at + Vec2::new(-20., -20.), "move", w, cx);
+    send(at + Vec2::new(-20., -20.), "up", w, cx);
+    assert!(view.read(cx).tool == Tool::Serif);
+    assert_ne!(doc(cx), shaped);
+    key("ctrl-z", w, cx);
+    assert_eq!(doc(cx), shaped);
+    // Delete takes the ending away, never the shape.
+    key("delete", w, cx);
+    assert_eq!(count(cx), 0);
+    key("delete", w, cx);
+    assert_eq!(doc(cx).items().count(), 1);
+    key("ctrl-z", w, cx);
+    key("ctrl-z", w, cx);
+    assert_eq!(doc(cx), before);
+    key("escape", w, cx);
+    key("escape", w, cx);
+    assert!(view.read(cx).tool == Tool::Select);
+}
+
 #[test]
 #[ignore = "opens a GPUI test window on a graphical desktop"]
 fn captured_motion_outside_window() {
@@ -598,6 +708,7 @@ fn captured_motion_outside_window() {
                     canvas_events(&test, w, cx);
                     crossing_events(&test, w, cx);
                     group_events(&test, w, cx);
+                    serif_events(&test, w, cx);
                     passed.store(true, Ordering::Relaxed);
                     cx.quit()
                 })

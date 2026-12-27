@@ -1,5 +1,7 @@
 use super::*;
 use document::Index;
+mod deform;
+pub use deform::EffectEdit;
 mod falloff;
 mod flip;
 mod groups;
@@ -11,6 +13,8 @@ mod outline;
 mod points;
 mod rounding;
 pub use modal::{Transform, Transforming};
+mod serif;
+pub use serif::{SerifEdge, SerifHandle};
 mod shape;
 mod symmetry;
 use crate::symmetry::Lead;
@@ -36,6 +40,8 @@ pub enum Handle {
     Power,
     /// How far the shapes of a metaball reach out to each other.
     Reach,
+    /// A corner of the pin effect that is being edited.
+    Pin(usize),
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Field {
@@ -56,6 +62,7 @@ pub enum Field {
     /// Settings of the metaball around the selection.
     Reach,
     Soften,
+    Smooth,
     Power,
     Count,
     Inner,
@@ -65,6 +72,10 @@ pub enum Field {
     Valley,
     Twist,
     Rotation,
+    /// A number of one effect, counted from the first.
+    Effect(usize, Param),
+    /// A number of the chosen endings, for one of their ends.
+    Serif(usize, SerifParam),
 }
 #[derive(Clone, Debug)]
 pub enum Command {
@@ -154,6 +165,11 @@ impl Item {
                     Channel::Stroke => self.appearance.stroke_alpha = alpha,
                 }
             }
+            (Effect(k, param), _) => {
+                if let Some(d) = self.deformers.get_mut(k) {
+                    d.effect.set(param, v)
+                }
+            }
             (Width, _) => self.width = v.clamp(0., 1024.),
             (Radius, Kind::Rectangle { radius }) => {
                 *radius = v.clamp(0., self.rect.width().min(self.rect.height()) / 2.);
@@ -228,6 +244,7 @@ enum Gesture {
     Scrub(Field, f64),
     Build(shape::Stroke),
     Pivot(shape::Pivot),
+    Serif(serif::Pull),
 }
 /// Selecting objects with a rectangle. Until it moves, the press is a click.
 struct Marquee {
@@ -281,11 +298,16 @@ pub struct Editor {
     grips: Vec<CurveTarget>,
     other_end: Option<(Id, usize)>,
     radial_corner: Option<(Id, u32)>,
+    /// An effect whose pins are shown, as long as the selection stays.
+    pinned: Option<(Vec<Id>, usize)>,
     regions: shape::Cache,
     built: Option<Id>,
     detail: Option<crate::simplify::Ladder>,
     origins: HashMap<Id, points::Origin>,
     links: symmetry::Links,
+    /// Sides chosen for their endings.
+    picks: Vec<serif::Pick>,
+    style: SerifStyle,
 }
 impl Editor {
     pub fn new(doc: Document) -> Self {
@@ -392,6 +414,10 @@ impl Editor {
         }
         RoundGrip::find(path, index)
             .or_else(|| RoundGrip::find(path, index.checked_sub(1)?).filter(|g| g.radius > 0.))
+            .filter(|g| {
+                let mut ends = crate::deform::serif::corners(path, self.item(id).serifs());
+                !ends.any(|p| p.distance(g.origin) * 1e6 < g.side)
+            })
             .map(|g| RoundGrip { id, ..g })
     }
     pub fn rounding(&self) -> bool {
@@ -515,10 +541,18 @@ impl Editor {
         };
         let offset = self.index.offset(self.doc(), self.item(id).parent);
         let i = self.edit(id);
+        if !i.serifs.is_empty()
+            && let Kind::Path(old) = &i.kind
+            && old.elements().len() != data.elements().len()
+        {
+            let old = i.kind.path(i.rect + offset);
+            i.serifs = crate::deform::serif::transfer(&i.serifs, &old, data, 1e-6)
+        }
         i.kind = kind;
         i.g2_locks = locks;
         i.corner_overrides.clear();
-        i.rect = r - offset;
+        let before = std::mem::replace(&mut i.rect, r - offset);
+        i.carry(before, Affine::IDENTITY);
         self.index.update(&self.state.doc, id);
         true
     }
@@ -743,6 +777,9 @@ impl Editor {
                     .any(|fx| fx.sources.contains(&a) || fx.sources.contains(&b))
                 {
                     return Err("先に Pathfinder を Release してから結合してください");
+                }
+                if self.has_effects(a) || self.has_effects(b) {
+                    return Err("先に Effects と Serif を Expand してから結合してください");
                 }
                 let oriented = self
                     .other_end
@@ -1082,6 +1119,10 @@ impl Editor {
         let Some(r) = self.bounds(true) else {
             return vec![];
         };
+        if let Some(pins) = self.pins() {
+            let place = |(k, p)| (Handle::Pin(k), p);
+            return pins.into_iter().enumerate().map(place).collect();
+        }
         let mut h = Vec::new();
         if self.selected().len() == 1 {
             let item = self.item(self.primary().unwrap());
@@ -1210,7 +1251,7 @@ impl Editor {
                 return false;
             }
             let i = self.item(id);
-            let path = &self.eval(id).path;
+            let path = self.eval(id).outline();
             let tolerance = 4. / z + i.line_reach(path);
             (i.fill.is_some() && path.winding(p).abs() % 2 == 1)
                 || path
@@ -1271,7 +1312,7 @@ impl Editor {
                 self.edit_radial_corner(Some(k));
             }
             self.begin(p, Gesture::Handle(h, z), before);
-            if matches!(h, Handle::Corner(_)) {
+            if matches!(h, Handle::Corner(_) | Handle::Pin(_)) {
                 let targets = snap::Magnets::collect(self, z, false);
                 if let Some(d) = &mut self.drag {
                     d.magnets = targets
@@ -1330,16 +1371,18 @@ impl Editor {
                     }
                 }
                 let e = self.eval(id);
-                if e.merged.is_some() && item.fill.is_some() && meets(&e.path, area, true) {
+                if e.merged.is_some() && item.fill.is_some() && meets(e.outline(), area, true) {
                     return true;
                 }
                 if e.unmasked.is_some() || e.merged.is_some() {
-                    let mut shown = [&e.fill_area, &e.stroke_area].into_iter().flatten();
+                    let shown = [&e.fill_area, &e.stroke_area].into_iter().flatten();
+                    let mut shown = shown.chain(e.sides().iter().map(|s| &s.area));
                     return shown.any(|a| !a.is_empty() && meets(a, area, true));
                 }
-                let pad = item.line_reach(&e.path);
+                let pad = item.line_reach(e.outline());
                 !item.kind.frame()
-                    && (meets(&e.path, area.inflate(pad, pad), item.fill.is_some())
+                    && (meets(e.outline(), area.inflate(pad, pad), item.fill.is_some())
+                        || e.sides().iter().any(|s| meets(&s.area, area, true))
                         || e.stroke_area.as_ref().is_some_and(|a| meets(a, area, true)))
             })
             .collect()
@@ -1481,7 +1524,7 @@ impl Editor {
             self.drag = Some(d);
             return;
         }
-        if let Gesture::Scrub(f @ (Field::Reach | Field::Soften), _) = d.mode {
+        if let Gesture::Scrub(f @ (Field::Reach | Field::Soften | Field::Smooth), _) = d.mode {
             let delta = p.x - d.start.x;
             self.change_metaball(&d.before, f, |old| old + delta);
             self.drag = Some(d);
@@ -1490,6 +1533,17 @@ impl Editor {
         if let Gesture::Handle(Handle::Reach, _) = d.mode {
             let delta = p.x - d.start.x;
             self.change_metaball(&d.before, Field::Reach, |old| old + delta);
+            self.drag = Some(d);
+            return;
+        }
+        if let Gesture::Scrub(Field::Serif(end, param), _) = d.mode {
+            let delta = p.x - d.start.x;
+            self.change_serifs(&d.before, end, param, |old| old + delta);
+            self.drag = Some(d);
+            return;
+        }
+        if matches!(d.mode, Gesture::Serif(_)) {
+            self.drag_serif(&mut d, p, shift, grid, bypass);
             self.drag = Some(d);
             return;
         }
@@ -1519,6 +1573,15 @@ impl Editor {
             let at = src.elements()[k].end_point().unwrap();
             let grid_delta = snap(at + delta) - at;
             delta = d.magnets.adjust(&[at], delta, grid_delta, shift, bypass)
+        } else if let Gesture::Handle(Handle::Pin(k), _) = d.mode
+            && let Some(at) = self.pins_in(&d.before.doc).map(|pins| pins[k])
+        {
+            let grid_delta = snap(at + delta) - at;
+            if delta != Vec2::ZERO {
+                delta = d
+                    .magnets
+                    .adjust(&[at], delta, grid_delta, false, bypass || shift)
+            }
         } else {
             d.magnets.guides.clear()
         }
@@ -1557,7 +1620,8 @@ impl Editor {
                 | Gesture::Modal(_)
                 | Gesture::Marquee(_)
                 | Gesture::Build(_)
-                | Gesture::Pivot(_) => unreachable!(),
+                | Gesture::Pivot(_)
+                | Gesture::Serif(_) => unreachable!(),
                 Gesture::Tangent(ref t, ref path) => {
                     if let Some(new) = t.apply(path, delta, shift) {
                         let mut locks = i.g2_locks.clone();
@@ -1699,6 +1763,11 @@ impl Editor {
                         }
                     }
                     Handle::Reach => unreachable!("changes the group"),
+                    Handle::Pin(k) => {
+                        if delta != Vec2::ZERO {
+                            self.drag_pin(&mut i, &d.before.doc, k, delta, shift)
+                        }
+                    }
                     Handle::Power => {
                         if let Kind::Superellipse(n) = i.kind {
                             i.change(Field::Power, n + delta.x * 13. / r.width())
@@ -2010,10 +2079,18 @@ impl Editor {
             }
             return;
         }
-        if let Command::Set(f @ (Field::Reach | Field::Soften), v) = cmd {
+        if let Command::Set(f @ (Field::Reach | Field::Soften | Field::Smooth), v) = cmd {
             if v.is_finite() {
                 let before = self.state.clone();
                 self.change_metaball(&before, f, |_| v);
+                self.commit(before)
+            }
+            return;
+        }
+        if let Command::Set(Field::Serif(end, param), v) = cmd {
+            if v.is_finite() {
+                let before = self.state.clone();
+                self.change_serifs(&before, end, param, |_| v);
                 self.commit(before)
             }
             return;

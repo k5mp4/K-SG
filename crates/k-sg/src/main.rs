@@ -25,6 +25,7 @@ const BOTTOM: f64 = 30.;
 const GLIDE: f64 = 0.055;
 /// One step of the range of proportional editing.
 const RANGE: f64 = 1.15;
+const PINNING: &str = "4つの点をドラッグして変形   ·   Shift で対称な台形   ·   Esc で終了";
 fn pt(p: gpui::Point<Pixels>) -> Point {
     Point::new(f32::from(p.x) as f64, f32::from(p.y) as f64)
 }
@@ -45,6 +46,7 @@ enum Tool {
     Pan,
     Build,
     Pivot,
+    Serif,
 }
 impl Tool {
     fn name(self) -> &'static str {
@@ -64,6 +66,7 @@ impl Tool {
             Self::Pan => "Hand",
             Self::Build => "Shape builder",
             Self::Pivot => "Pivot rotate",
+            Self::Serif => "Serif",
         }
     }
     fn shape(self) -> Option<Kind> {
@@ -135,7 +138,20 @@ enum Action {
     Metaball,
     ReleaseMetaball,
     ExpandMetaball,
+    /// Circular joins of a metaball, or those of a squircle.
+    Squircle(bool),
     GroupVisibility(Id),
+    Effect(EffectEdit),
+    /// Show or hide the effects to choose from.
+    AddEffect,
+    /// Pull the pins of one effect on the canvas, or stop.
+    Pins(Option<usize>),
+    /// The same for the last pins, which are added if there are none.
+    CornerPin,
+    /// Give the chosen sides this ending, and those chosen next.
+    SerifStyle(SerifStyle),
+    SwapSerif,
+    RemoveSerif,
     Proportional,
     /// Multiply the range of proportional editing, or go back to automatic.
     Range(Option<f64>),
@@ -211,6 +227,8 @@ struct Studio {
     hex: Option<(Channel, String)>,
     comb: bool,
     diagnostics: bool,
+    /// Whether the effects to choose from are shown.
+    adding: bool,
     layers: workspace::Layers,
     palette: bool,
     pen: Pen,
@@ -275,6 +293,7 @@ impl Studio {
             hex: None,
             comb: false,
             diagnostics: true,
+            adding: false,
             layers: Default::default(),
             palette: true,
             pen: Pen::default(),
@@ -431,6 +450,11 @@ impl Studio {
                     | Action::ReleaseMetaball
                     | Action::ExpandMetaball
                     | Action::GroupVisibility(_)
+                    | Action::Effect(_)
+                    | Action::CornerPin
+                    | Action::SerifStyle(_)
+                    | Action::SwapSerif
+                    | Action::RemoveSerif
                     | Action::Paste
                     | Action::Visibility(_)
             ) {
@@ -516,6 +540,10 @@ impl Studio {
                     Err(msg) => msg.into(),
                 }
             }
+            Action::Squircle(on) => {
+                let amount = if on { 1. } else { 0. };
+                self.editor.command(Command::Set(Field::Smooth, amount))
+            }
             Action::ExpandMetaball => {
                 self.note = match self.editor.expand_metaball() {
                     Ok(()) => "1つのパスに変換しました   ·   Undo で戻せます".into(),
@@ -523,6 +551,58 @@ impl Studio {
                 }
             }
             Action::GroupVisibility(g) => self.editor.toggle_group_visible(g),
+            Action::AddEffect => self.adding = !self.adding,
+            Action::Effect(edit) => {
+                self.adding &= !matches!(edit, EffectEdit::Add(_));
+                self.note = match self.editor.edit_effects(edit) {
+                    Ok(()) => {
+                        if self.editor.pinned().is_some() {
+                            self.tool = Tool::Select
+                        }
+                        match edit {
+                            EffectEdit::Add(Effect::CornerPin { .. }) => PINNING.into(),
+                            EffectEdit::Expand => {
+                                "見た目のままパスに変換しました   ·   Undo で戻せます".into()
+                            }
+                            _ => String::new(),
+                        }
+                    }
+                    Err(msg) => msg.into(),
+                }
+            }
+            Action::Pins(effect) => {
+                self.tool = Tool::Select;
+                self.editor.show_pins(effect);
+                if effect.is_some() {
+                    self.note = PINNING.into()
+                }
+            }
+            Action::CornerPin => {
+                self.note = match self.editor.toggle_pins() {
+                    Ok(shown) => {
+                        self.tool = Tool::Select;
+                        if shown { PINNING.into() } else { String::new() }
+                    }
+                    Err(msg) => msg.into(),
+                }
+            }
+            Action::SerifStyle(style) => {
+                self.tool = Tool::Serif;
+                if let Err(msg) = self.editor.set_serif_style(style) {
+                    self.note = msg.into()
+                }
+            }
+            Action::SwapSerif => {
+                if let Err(msg) = self.editor.swap_serifs() {
+                    self.note = msg.into()
+                }
+            }
+            Action::RemoveSerif => {
+                self.note = match self.editor.remove_serifs() {
+                    Ok(()) => "Serif を外しました   ·   Undo で戻せます".into(),
+                    Err(msg) => msg.into(),
+                }
+            }
             Action::Proportional => {
                 self.editor.proportional = !self.editor.proportional;
                 self.note = if self.editor.proportional {
@@ -695,6 +775,9 @@ impl Studio {
         if self.tool != Tool::Pivot {
             self.center = None
         }
+        if self.tool != Tool::Serif {
+            self.editor.clear_serif_edges();
+        }
     }
     /// Recompute crossings when needed, and keep one of them as the center.
     fn sync_crossings(&mut self) {
@@ -747,6 +830,23 @@ impl Studio {
         // Another pair of shapes has other crossings.
         self.center = None;
         self.sync_crossings();
+    }
+    fn press_serif(&mut self, q: Point, m: Modifiers) {
+        self.hover = None;
+        match self.editor.press_serif(q, self.camera.zoom, m.shift, m.alt) {
+            Ok(true) => (),
+            Ok(false) => {
+                if !m.shift {
+                    self.editor.clear_serif_edges();
+                }
+                match self.shape_at(q) {
+                    Some(id) => self.editor.select(Some(id), m.shift),
+                    None if !m.shift => self.editor.select(None, false),
+                    None => (),
+                }
+            }
+            Err(msg) => self.note = msg.into(),
+        }
     }
     /// Artwork that a click selects while a crossing tool is active.
     fn shape_at(&self, q: Point) -> Option<Id> {
@@ -847,6 +947,25 @@ impl Studio {
                 && self.pan.is_none()
             {
                 self.act(Action::Corners(None), w, cx);
+                return;
+            }
+            if self.editor.pinned().is_some()
+                && !self.editor.dragging()
+                && self.pan.is_none()
+                && self.tool == Tool::Select
+            {
+                self.act(Action::Pins(None), w, cx);
+                return;
+            }
+            if self.tool == Tool::Serif
+                && !self.editor.dragging()
+                && self.pan.is_none()
+                && self.editor.clear_serif_edges()
+            {
+                // The next Escape leaves the tool.
+                self.abort();
+                self.note.clear();
+                cx.notify();
                 return;
             }
             let idle = !self.editor.dragging() && self.pan.is_none() && self.tool == Tool::Select;
@@ -1018,7 +1137,8 @@ impl Studio {
                     Action::Align(Relation::Perpendicular, self.curve_hover)
                 }
                 // A held key must not switch back and forth.
-                "o" | "d" if e.is_held => return,
+                "o" | "d" | "q" if e.is_held => return,
+                "q" if self.tool != Tool::Pen => Action::CornerPin,
                 "o" if self.tool != Tool::Pen => Action::Flip(self.flips_vertically() != m.shift),
                 "d" if self.tool == Tool::Direct => Action::Proportional,
                 "[" | "]" if self.tool == Tool::Direct && self.editor.proportional => {
@@ -1027,6 +1147,9 @@ impl Studio {
                 "enter" if self.tool == Tool::Build => Action::Divide,
                 "m" if m.shift => Action::Tool(Tool::Build),
                 "r" if m.shift => Action::Tool(Tool::Pivot),
+                "s" if m.shift => Action::Tool(Tool::Serif),
+                // Never the whole shape while its endings are edited.
+                "delete" | "backspace" if self.tool == Tool::Serif => Action::RemoveSerif,
                 "m" => Action::Smart,
                 "v" => Action::Tool(Tool::Select),
                 "a" => Action::Tool(Tool::Direct),
@@ -1096,6 +1219,8 @@ impl Studio {
             }
         } else if self.tool == Tool::Pivot {
             self.press_pivot(q, e.modifiers.shift)
+        } else if self.tool == Tool::Serif {
+            self.press_serif(q, e.modifiers)
         } else if self.tool == Tool::Pen {
             if self.pen.closes(q, self.camera.zoom) {
                 self.finish_pen(true);
@@ -1184,7 +1309,7 @@ impl Studio {
         }
         let p = pt(e.position);
         if !self.view.contains(p) && self.pan.is_none() && !self.editor.dragging() {
-            let crossings = matches!(self.tool, Tool::Build | Tool::Pivot);
+            let crossings = matches!(self.tool, Tool::Build | Tool::Pivot | Tool::Serif);
             // The highlighted part and the direction of O follow the pointer, so
             // let it leave. A transform may also start while it is outside.
             self.cursor = self.world(p);
@@ -1246,6 +1371,11 @@ impl Studio {
                 self.pivot_marker().is_some()
             };
             self.hover = if busy { None } else { self.shape_at(q) };
+        } else if self.tool == Tool::Serif {
+            let (q, z) = (self.cursor, self.camera.zoom);
+            let busy = self.editor.serif_handle_at(q, z).is_some()
+                || self.editor.serif_edge_at(q, z).is_some();
+            self.hover = if busy { None } else { self.shape_at(q) };
         } else if self.tool == Tool::Select {
             self.hot = self.editor.handle_at(self.cursor, self.camera.zoom);
             self.hover = if self.hot.is_none()
@@ -1305,7 +1435,10 @@ impl Studio {
                 self.target = None
             }
             self.scrub = None;
-            if !matches!(self.tool, Tool::Direct | Tool::Build | Tool::Pivot) {
+            if !matches!(
+                self.tool,
+                Tool::Direct | Tool::Build | Tool::Pivot | Tool::Serif
+            ) {
                 self.tool = Tool::Select;
             }
             self.hover = None;
@@ -1330,7 +1463,7 @@ impl Studio {
         } else if self.tool == Tool::Select && !self.editor.dragging() {
             self.curve_hover = None;
             cx.notify()
-        } else if matches!(self.tool, Tool::Build | Tool::Pivot) {
+        } else if matches!(self.tool, Tool::Build | Tool::Pivot | Tool::Serif) {
             cx.notify()
         }
     }

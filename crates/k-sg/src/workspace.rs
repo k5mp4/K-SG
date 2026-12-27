@@ -107,7 +107,7 @@ impl Studio {
                     if s.editor.group_hidden(id) {
                         return;
                     }
-                    let keep = matches!(s.tool, Tool::Build | Tool::Pivot);
+                    let keep = matches!(s.tool, Tool::Build | Tool::Pivot | Tool::Serif);
                     let tool = if keep { s.tool } else { Tool::Select };
                     s.act(Action::Tool(tool), w, cx);
                     s.editor.select_group(id, e.modifiers.shift);
@@ -222,7 +222,10 @@ impl Studio {
                         return;
                     }
                     // These tools work on the selection, so keep them while choosing it.
-                    let keep = matches!(s.tool, Tool::Direct | Tool::Build | Tool::Pivot);
+                    let keep = matches!(
+                        s.tool,
+                        Tool::Direct | Tool::Build | Tool::Pivot | Tool::Serif
+                    );
                     s.act(
                         Action::Tool(if keep { s.tool } else { Tool::Select }),
                         w,
@@ -401,6 +404,7 @@ impl Studio {
             (Tool::Direct, DIRECT, "A"),
             (Tool::Build, BUILD, "⇧M"),
             (Tool::Pivot, PIVOT, "⇧R"),
+            (Tool::Serif, SERIF, "⇧S"),
             (Tool::Pan, HAND, "H"),
             (Tool::Pen, PEN, "P"),
             (Tool::Frame, FRAME, "F"),
@@ -473,7 +477,7 @@ mod tests {
         for key in [
             DIRECT, PEN, CURVE, EYE, CLOSED, RAISE, LOWER, DUPLICATE, DOWN, UP, NEXT, STACK,
             POINTER, FRAME, RECT, ELLIPSE, RADIAL, SUPER, HAND, UNDO, REDO, EXPORT, THEME, GRID,
-            SNAP, LOGO, BUILD, PIVOT, MASK, METABALL,
+            SNAP, LOGO, BUILD, PIVOT, SERIF, MASK, METABALL,
         ]
         .into_iter()
         .chain(PRESETS.map(Tool::name))
