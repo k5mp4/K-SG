@@ -172,8 +172,14 @@ pub fn all_closed(path: &BezPath) -> bool {
     !open
 }
 
-type Contours = Vec<Vec<[f64; 2]>>;
-fn fill_tolerance(i: &Item) -> f64 {
+pub(crate) type Contours = Vec<Vec<[f64; 2]>>;
+pub(crate) fn overlay(a: &Contours, b: &Contours, rule: OverlayRule) -> Contours {
+    a.overlay(b, rule, FillRule::EvenOdd)
+        .into_iter()
+        .flatten()
+        .collect()
+}
+pub(crate) fn fill_tolerance(i: &Item) -> f64 {
     (i.rect.width().min(i.rect.height()) * 0.0005).clamp(0.00001, 0.04)
 }
 /// The inside of a mask, ready to be used for many shapes.
@@ -196,7 +202,7 @@ pub(crate) fn clip<'a>(i: &Item, area: &BezPath, masks: impl Iterator<Item = &'a
     });
     polygons(result)
 }
-fn contours(path: &BezPath, tolerance: f64) -> Contours {
+pub(crate) fn contours(path: &BezPath, tolerance: f64) -> Contours {
     let mut result = Vec::new();
     let mut contour = Vec::new();
     kurbo::flatten(path.iter(), tolerance, |el| {
@@ -216,7 +222,7 @@ fn contours(path: &BezPath, tolerance: f64) -> Contours {
     }
     result
 }
-fn polygons(data: Contours) -> BezPath {
+pub(crate) fn polygons(data: Contours) -> BezPath {
     let mut path = BezPath::new();
     for pts in data {
         if pts.len() < 3 {
@@ -276,6 +282,9 @@ fn tighter(seg: &PathSeg, radius: f64) -> bool {
 }
 fn stroke_tolerance(i: &Item) -> f64 {
     (i.width * 0.01).clamp(0.0001, 0.04)
+}
+pub(crate) fn stroke_contours(i: &Item, path: &BezPath) -> Contours {
+    stroke_area(i, path)
 }
 fn stroke_area(i: &Item, path: &BezPath) -> Contours {
     if i.width <= 0. {

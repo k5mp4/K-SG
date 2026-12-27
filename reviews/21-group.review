@@ -37,6 +37,7 @@ expect selected 8
 key ctrl-g
 shot 4-nested
 say まとめたまま反転や回転もできます
+move 780 330
 key o
 shot 5-flip
 say Ctrl + Shift + G で、外側から1段ずつ解除します

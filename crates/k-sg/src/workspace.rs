@@ -81,7 +81,13 @@ impl Studio {
         } else {
             t.ink
         };
-        let glyph = if group.mask.is_some() { MASK } else { STACK };
+        let glyph = if group.mask.is_some() {
+            MASK
+        } else if group.metaball.is_some() {
+            METABALL
+        } else {
+            STACK
+        };
         let title = row()
             .id(("group", id))
             .h_full()
@@ -467,7 +473,7 @@ mod tests {
         for key in [
             DIRECT, PEN, CURVE, EYE, CLOSED, RAISE, LOWER, DUPLICATE, DOWN, UP, NEXT, STACK,
             POINTER, FRAME, RECT, ELLIPSE, RADIAL, SUPER, HAND, UNDO, REDO, EXPORT, THEME, GRID,
-            SNAP, LOGO, BUILD, PIVOT, MASK,
+            SNAP, LOGO, BUILD, PIVOT, MASK, METABALL,
         ]
         .into_iter()
         .chain(PRESETS.map(Tool::name))

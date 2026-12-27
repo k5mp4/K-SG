@@ -66,7 +66,7 @@ impl Cache {
             return Some(mesh.clone());
         }
         let mesh = build(data, map, width)?;
-        if data.elements().len() <= 512
+        if data.elements().len() <= 8192
             && (self.meshes.len() < 256 || self.meshes.contains_key(&key))
         {
             self.meshes
@@ -136,9 +136,52 @@ pub(crate) fn label_sized(
 }
 impl Studio {
     pub(crate) fn over_round(&self) -> bool {
-        self.editor.round_grip().is_some_and(|g| {
-            g.position(self.camera.zoom).distance(self.cursor) * self.camera.zoom <= 8.
-        })
+        self.hot_grip().is_some()
+    }
+    fn hot_grip(&self) -> Option<RoundGrip> {
+        if !matches!(self.tool, Tool::Select | Tool::Direct) {
+            return None;
+        }
+        let direct = self.tool == Tool::Direct;
+        self.editor.grip_at(self.cursor, self.camera.zoom, direct)
+    }
+    /// Golden rings for all corners that can be rounded. Quiet until the
+    /// pointer comes close, or the anchor of the corner is chosen.
+    fn draw_rings(&self, w: &mut Window, cx: &mut App, map: impl Fn(Point) -> Point) {
+        let (ed, z) = (&self.editor, self.camera.zoom);
+        let direct = self.tool == Tool::Direct;
+        let hot = self.hot_grip().map(|g| (g.id, g.corner));
+        for g in ed.round_grips(z, direct) {
+            let center = map(g.position(z));
+            let active = ed.rounding() || hot == Some((g.id, g.corner));
+            let chosen =
+                direct && matches!(g.corner, RoundCorner::Path(k) if ed.anchors().contains(&k));
+            if active || chosen {
+                let mut line = BezPath::new();
+                line.move_to(map(g.origin));
+                line.line_to(center);
+                path(w, &line, |p| p, Some(1.25), 0xf29a17);
+            }
+            ring(
+                w,
+                center,
+                if active {
+                    16.
+                } else if chosen {
+                    13.
+                } else {
+                    9.5
+                },
+            );
+            if active {
+                let text = if matches!(g.corner, RoundCorner::Radial(_)) {
+                    format!("R  {:.0}%", g.radius * 100.)
+                } else {
+                    format!("R  {:.1}", g.radius)
+                };
+                tag(w, cx, center + Vec2::new(13., -12.), text)
+            }
+        }
     }
     /// Use the same screen-space geometry for drawing and hit testing. Do not
     /// put a badge over a control point, even at a low zoom.
@@ -315,7 +358,13 @@ impl Studio {
                             }
                         }
                         if hovered.contains(&id) && !ed.selected().contains(&id) && !ed.dragging() {
-                            path(w, &e.path, map, Some(1.5), theme.accent)
+                            let shape = match ed.flowing(id) {
+                                Some(whole) if self.tool == Tool::Select => whole,
+                                _ => Some(&e.path),
+                            };
+                            if let Some(shape) = shape {
+                                path(w, shape, map, Some(1.5), theme.accent)
+                            }
                         }
                     },
                 );
@@ -554,36 +603,8 @@ impl Studio {
                 if let Some(t) = transform {
                     self.draw_transform(w, cx, map, t)
                 }
-                if !preview && let Some(g) = ed.round_grip() {
-                    let center = map(g.position(z));
-                    let hot = ed.rounding() || self.over_round();
-                    let mut line = BezPath::new();
-                    line.move_to(map(g.origin));
-                    line.line_to(center);
-                    path(w, &line, |p| p, Some(1.25), 0xf29a17);
-                    let d = if hot { 16. } else { 13. };
-                    w.paint_quad(quad(
-                        bounds(Rect::from_center_size(center, (d, d))),
-                        px(9.),
-                        rgb(0xffffff),
-                        px(3.),
-                        rgb(0xeb9312),
-                        BorderStyle::Solid,
-                    ));
-                    if hot {
-                        let p = center + Vec2::new(13., -12.);
-                        w.paint_quad(
-                            fill(bounds(Rect::from_origin_size(p, (78., 24.))), rgb(0x332c21))
-                                .corner_radii(px(5.)),
-                        );
-                        label(
-                            w,
-                            cx,
-                            p + Vec2::new(8., 3.),
-                            format!("R  {:.1}", g.radius),
-                            0xffce65,
-                        );
-                    }
+                if !preview {
+                    self.draw_rings(w, cx, map)
                 }
                 if let Some((rect, j, locked)) = self.joint_badge() {
                     let conflict = locked && j.continuity != Continuity::Smooth;
@@ -610,9 +631,12 @@ impl Studio {
                 let clipped = ed
                     .masked_by(id)
                     .is_some_and(|m| !ed.selected().contains(&m));
-                if ed.in_combination(id) || ed.is_mask(id) || clipped {
+                if ed.in_combination(id) || ed.is_mask(id) || clipped || ed.merged(id).is_some() {
                     path(w, &ed.eval(id).path, map, Some(1.15), theme.accent);
                 }
+            }
+            if let Some(halo) = ed.halo() {
+                path(w, halo, map, Some(1.25), 0xf29a17)
             }
             // The entered group, as long as something in it is selected.
             if let Some(g) = ed.scope() {
@@ -657,7 +681,9 @@ impl Studio {
                 if ed.selected().len() > 1 {
                     let clipped =
                         |id: Id| ed.masked_by(id).is_some_and(|m| ed.selected().contains(&m));
-                    for &id in ed.selected().iter().filter(|&&id| !clipped(id)) {
+                    // Outlines show the parts of a metaball already.
+                    let plain = |id: Id| !clipped(id) && ed.merged(id).is_none();
+                    for &id in ed.selected().iter().filter(|&&id| plain(id)) {
                         w.paint_quad(outline(
                             bounds(screen(ed.eval(id).rect)),
                             rgba(0x6674e785),
@@ -672,6 +698,31 @@ impl Studio {
                 };
                 for (handle, p) in handles {
                     let p = map(p);
+                    if matches!(handle, Handle::Radius(_)) {
+                        ring(w, p, if self.hot == Some(handle) { 16. } else { 9.5 });
+                        continue;
+                    }
+                    if handle == Handle::Reach {
+                        let active = self.hot == Some(handle) || ed.halo().is_some();
+                        let mut line = BezPath::new();
+                        line.move_to((sr.x1, p.y));
+                        line.line_to(p);
+                        path(w, &line, |p| p, Some(1.25), 0xf29a17);
+                        let d = if active { 16. } else { 13. };
+                        w.paint_quad(quad(
+                            bounds(Rect::from_center_size(p, (d, d))),
+                            px(9.),
+                            rgb(0xeb9312),
+                            px(2.),
+                            rgb(0xffffff),
+                            BorderStyle::Solid,
+                        ));
+                        if active && let Some((_, m)) = ed.selected_metaball() {
+                            let text = format!("Reach  {:.1}", m.reach);
+                            tag(w, cx, p + Vec2::new(13., -12.), text)
+                        }
+                        continue;
+                    }
                     let selected =
                         matches!(handle, Handle::Round(k) if ed.radial_corner() == Some(k));
                     let hot = self.hot == Some(handle) || selected;
@@ -729,7 +780,9 @@ impl Studio {
                         BorderStyle::Solid,
                     ));
                 }
-                if ed.dragging() && ed.marquee().is_none() {
+                self.draw_rings(w, cx, map);
+                if ed.dragging() && ed.marquee().is_none() && !ed.rounding() && ed.halo().is_none()
+                {
                     let p = Point::new(sr.center().x - 48., sr.y1 + 12.);
                     w.paint_quad(
                         fill(
@@ -749,6 +802,23 @@ impl Studio {
             }
         });
     }
+}
+/// The handle of a corner that can be rounded.
+fn ring(w: &mut Window, center: Point, size: f64) {
+    w.paint_quad(quad(
+        bounds(Rect::from_center_size(center, (size, size))),
+        px(9.),
+        rgb(0xffffff),
+        px(if size < 12. { 2. } else { 3. }),
+        rgb(0xeb9312),
+        BorderStyle::Solid,
+    ))
+}
+fn tag(w: &mut Window, cx: &mut App, p: Point, text: String) {
+    let width = 24. + text.chars().count() as f64 * 6.8;
+    let area = Rect::from_origin_size(p, (width, 24.));
+    w.paint_quad(fill(bounds(area), rgb(0x332c21)).corner_radii(px(5.)));
+    label(w, cx, p + Vec2::new(8., 3.), text, 0xffce65)
 }
 fn marker(w: &mut Window, p: Point, round: bool, active: bool, accent: u32) {
     let size = if active { 10. } else { 8. };

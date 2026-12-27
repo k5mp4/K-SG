@@ -18,3 +18,26 @@ opt-level = 2
 
 [profile.dev.package.kurbo]
 opt-level = 2
+
+# Outlines are computed on every step of a drag. The generic code of i_overlay
+# is compiled as a part of the core.
+[profile.dev.package.k-sg-core]
+opt-level = 2
+
+[profile.dev.package.i_overlay]
+opt-level = 2
+
+[profile.dev.package.i_shape]
+opt-level = 2
+
+[profile.dev.package.i_float]
+opt-level = 2
+
+[profile.dev.package.i_key_sort]
+opt-level = 2
+
+[profile.dev.package.i_tree]
+opt-level = 2
+
+[profile.dev.package.rstar]
+opt-level = 2

@@ -100,3 +100,21 @@ fn selected_points_of_a_path_stay_selected() {
     e.flip(true).unwrap();
     assert_eq!(e.anchors().len(), n);
 }
+
+#[test]
+fn the_side_of_the_pointer_chooses_the_direction() {
+    let mut e = Editor::default();
+    assert!(!e.flips_vertically(Point::ZERO));
+    // A wide box: its diagonals, not the angles, divide the sides.
+    let item = Item::new(Kind::Ellipse, Rect::new(0., 0., 400., 100.), INK);
+    e.insert(vec![item], Vec2::ZERO);
+    for (x, y, vertical) in [
+        (500., 60., false),
+        (-10., 0., false),
+        (200., -30., true),
+        (300., 130., true),
+        (200., 50., false),
+    ] {
+        assert_eq!(e.flips_vertically(Point::new(x, y)), vertical, "{x} {y}");
+    }
+}

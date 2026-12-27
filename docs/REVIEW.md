@@ -45,6 +45,7 @@ cargo run --locked -p k-sg -- --review-capture
 | `anchors N` | 選択中のパスの頂点数を変更。右パネルの Count と同じ処理を直接呼ぶ |
 | `angle N` / `length N` | 選択中のハンドルの角度 / 長さを設定。右パネルの Angle、Length と同じ処理を直接呼ぶ |
 | `width N` / `align inside` | 選択中の線の太さ / 位置（`inside`、`center`、`outside`）を設定。右パネルと同じ処理を直接呼ぶ |
+| `reach N` / `soften N` | 選択中のメタボールの Reach / Soften を設定。右パネルと同じ処理を直接呼ぶ |
 | `expect selected N` | 選択中の図形数 |
 | `expect handles N` | 選択中のハンドル数 |
 | `expect angle N` | 基準のハンドルの角度（度） |

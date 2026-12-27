@@ -132,6 +132,9 @@ enum Action {
     Ungroup,
     Mask,
     ReleaseMask,
+    Metaball,
+    ReleaseMetaball,
+    ExpandMetaball,
     GroupVisibility(Id),
     Proportional,
     /// Multiply the range of proportional editing, or go back to automatic.
@@ -424,6 +427,9 @@ impl Studio {
                     | Action::Ungroup
                     | Action::Mask
                     | Action::ReleaseMask
+                    | Action::Metaball
+                    | Action::ReleaseMetaball
+                    | Action::ExpandMetaball
                     | Action::GroupVisibility(_)
                     | Action::Paste
                     | Action::Visibility(_)
@@ -464,8 +470,8 @@ impl Studio {
             Action::NextSymmetry => self.editor.next_symmetry(),
             Action::Flip(vertical) => {
                 self.note = match self.editor.flip(vertical) {
-                    Ok(()) if vertical => "上下に反転しました   ·   O で左右に反転".into(),
-                    Ok(()) => "左右に反転しました   ·   Shift O で上下に反転".into(),
+                    Ok(()) if vertical => "上下に反転しました".into(),
+                    Ok(()) => "左右に反転しました".into(),
                     Err(msg) => msg.into(),
                 }
             }
@@ -492,6 +498,27 @@ impl Studio {
             Action::ReleaseMask => {
                 self.note = match self.editor.release_mask() {
                     Ok(()) => "マスクを外しました".into(),
+                    Err(msg) => msg.into(),
+                }
+            }
+            Action::Metaball => {
+                self.note = match self.editor.metaball() {
+                    Ok(()) => {
+                        "メタボールにしました   ·   右の丸いハンドルをドラッグしてつながり方を調整"
+                            .into()
+                    }
+                    Err(msg) => msg.into(),
+                }
+            }
+            Action::ReleaseMetaball => {
+                self.note = match self.editor.release_metaball() {
+                    Ok(()) => "メタボールを外しました".into(),
+                    Err(msg) => msg.into(),
+                }
+            }
+            Action::ExpandMetaball => {
+                self.note = match self.editor.expand_metaball() {
+                    Ok(()) => "1つのパスに変換しました   ·   Undo で戻せます".into(),
                     Err(msg) => msg.into(),
                 }
             }
@@ -967,6 +994,8 @@ impl Studio {
                 "g" => Action::Group,
                 "m" if m.shift => Action::ReleaseMask,
                 "m" => Action::Mask,
+                "b" if m.shift => Action::ReleaseMetaball,
+                "b" => Action::Metaball,
                 "]" => Action::Edit(Command::Raise),
                 "[" => Action::Edit(Command::Lower),
                 _ => return,
@@ -990,7 +1019,7 @@ impl Studio {
                 }
                 // A held key must not switch back and forth.
                 "o" | "d" if e.is_held => return,
-                "o" if self.tool != Tool::Pen => Action::Flip(m.shift),
+                "o" if self.tool != Tool::Pen => Action::Flip(self.flips_vertically() != m.shift),
                 "d" if self.tool == Tool::Direct => Action::Proportional,
                 "[" | "]" if self.tool == Tool::Direct && self.editor.proportional => {
                     Action::Range(Some(if key == "]" { RANGE } else { 1. / RANGE }))
@@ -1021,6 +1050,11 @@ impl Studio {
             }
         };
         self.act(action, w, cx)
+    }
+    /// The direction of O: upside down with the pointer above or below the
+    /// selection, left to right beside it or outside of the canvas.
+    fn flips_vertically(&self) -> bool {
+        self.pointing() && self.editor.flips_vertically(self.cursor)
     }
     fn world(&self, p: Point) -> Point {
         self.camera.world((p - self.view.center()).to_point())
@@ -1136,6 +1170,8 @@ impl Studio {
             self.editor.create_at(q, kind, color, self.camera.zoom)
         } else if e.modifiers.alt {
             self.editor.press_copy(q, self.camera.zoom)
+        } else if self.editor.press_grip(q, self.camera.zoom, false) {
+            self.hover = None
         } else if e.modifiers.shift || !self.editor.press_turn(q, self.camera.zoom) {
             self.editor.press(q, self.camera.zoom, e.modifiers.shift)
         }
@@ -1149,11 +1185,9 @@ impl Studio {
         let p = pt(e.position);
         if !self.view.contains(p) && self.pan.is_none() && !self.editor.dragging() {
             let crossings = matches!(self.tool, Tool::Build | Tool::Pivot);
-            if crossings || self.tool == Tool::Direct {
-                // The highlighted part follows the pointer, so let it leave. A
-                // transform may also start while the pointer is outside.
-                self.cursor = self.world(p)
-            }
+            // The highlighted part and the direction of O follow the pointer, so
+            // let it leave. A transform may also start while it is outside.
+            self.cursor = self.world(p);
             if self.hover.take().is_some() || self.hot.take().is_some() || crossings {
                 cx.notify()
             }
@@ -1215,6 +1249,7 @@ impl Studio {
         } else if self.tool == Tool::Select {
             self.hot = self.editor.handle_at(self.cursor, self.camera.zoom);
             self.hover = if self.hot.is_none()
+                && !self.over_round()
                 && (e.modifiers.shift || !self.editor.turn_at(self.cursor, self.camera.zoom))
             {
                 self.editor.hit(self.cursor, self.camera.zoom)
@@ -1313,6 +1348,7 @@ impl Studio {
             && self.pan.is_none()
             && !(self.space || m.alt || m.shift)
             && self.pointing()
+            && !self.over_round()
             && self.editor.turn_at(self.cursor, self.camera.zoom);
         let r = self.editor.bounds(true).filter(|_| near)?;
         Some(self.cursor - r.center())

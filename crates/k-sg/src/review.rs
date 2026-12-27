@@ -101,6 +101,12 @@ impl Scene {
                     let value = rest.parse().map_err(|_| fail("value"))?;
                     steps.push(Step::SetField(Field::Width, value))
                 }
+                "reach" | "soften" => {
+                    let value = rest.parse().map_err(|_| fail("value"))?;
+                    let reach = word == "reach";
+                    let field = if reach { Field::Reach } else { Field::Soften };
+                    steps.push(Step::SetField(field, value))
+                }
                 "align" => steps.push(Step::SetSide(match rest {
                     "inside" => Align::Inside,
                     "center" => Align::Center,

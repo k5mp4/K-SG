@@ -3,10 +3,13 @@ use document::Index;
 mod falloff;
 mod flip;
 mod groups;
+mod metaball;
 pub use falloff::Influence;
+use groups::Wrap;
 mod modal;
 mod outline;
 mod points;
+mod rounding;
 pub use modal::{Transform, Transforming};
 mod shape;
 mod symmetry;
@@ -31,6 +34,8 @@ pub enum Handle {
     Radius(u32),
     Round(u32),
     Power,
+    /// How far the shapes of a metaball reach out to each other.
+    Reach,
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Field {
@@ -48,6 +53,9 @@ pub enum Field {
     /// Direction of the selected handles in degrees, as in `handle_value`.
     HandleAngle,
     HandleLength,
+    /// Settings of the metaball around the selection.
+    Reach,
+    Soften,
     Power,
     Count,
     Inner,
@@ -123,24 +131,12 @@ impl Item {
             value.min(corner.max_radius)
         };
         if (previous - radius).abs() > 1e-9 {
-            let mut rounded = if radius > 0. {
+            let rounded = if radius > 0. {
                 corner.apply(&sharp, radius)
             } else {
                 sharp.into_owned()
             };
-            if !self.g2_locks.is_empty() {
-                self.g2_locks = smooth::transfer(
-                    self.g2_locks
-                        .iter()
-                        .filter_map(|&i| path.elements()[i].end_point()),
-                    &rounded,
-                );
-                smooth::constrain(&mut rounded, &self.g2_locks);
-            }
-            let (kind, rect) = normalize_path(&rounded)?;
-            self.kind = kind;
-            self.corner_overrides.clear();
-            self.rect = rect;
+            self.store_rounded(&path, rounded)?
         }
         Some(radius)
     }
@@ -163,6 +159,7 @@ impl Item {
                 *radius = v.clamp(0., self.rect.width().min(self.rect.height()) / 2.);
                 self.corner_overrides.clear();
             }
+            (Radius, Kind::Path(_)) => self.round_corners(None, v.max(0.)),
             (CornerRound(k), Kind::Rectangle { radius }) if k < 4 => {
                 let value = v.clamp(0., self.rect.width().min(self.rect.height()) * 0.5);
                 set_corner(&mut self.corner_overrides, k, value, *radius);
@@ -222,7 +219,8 @@ enum Gesture {
     BoxSelect(Rect, Vec<usize>, Vec<CurveTarget>),
     Modal(modal::Modal),
     Marquee(Marquee),
-    Round(RoundGrip),
+    /// Rounding one corner, or all of the chosen anchors.
+    Round(RoundGrip, Option<Vec<usize>>),
     /// The flag keeps the center, instead of a corner, at the start.
     Create(Id, bool),
     Move,
@@ -370,7 +368,7 @@ impl Editor {
     }
     pub fn round_grip(&self) -> Option<RoundGrip> {
         if let Some(Drag {
-            mode: Gesture::Round(grip),
+            mode: Gesture::Round(grip, _),
             fillet,
             ..
         }) = &self.drag
@@ -387,23 +385,23 @@ impl Editor {
         if self.other_end.is_some() || self.dragging() {
             return None;
         }
-        let path = &self.eval(self.curve_id()?).path;
+        let id = self.curve_id()?;
+        let path = &self.eval(id).path;
+        if !matches!(self.item(id).kind, Kind::Path(_)) {
+            return None;
+        }
         RoundGrip::find(path, index)
             .or_else(|| RoundGrip::find(path, index.checked_sub(1)?).filter(|g| g.radius > 0.))
+            .map(|g| RoundGrip { id, ..g })
     }
     pub fn rounding(&self) -> bool {
-        matches!(self.drag.as_ref().map(|d| &d.mode), Some(Gesture::Round(_)))
+        matches!(
+            self.drag.as_ref().map(|d| &d.mode),
+            Some(Gesture::Round(..))
+        )
     }
     pub fn press_round(&mut self, p: Point, zoom: f64) -> bool {
-        let Some(grip) = self.round_grip() else {
-            return false;
-        };
-        if grip.position(zoom).distance(p) * zoom > 8. {
-            return false;
-        }
-        self.begin(p, Gesture::Round(grip), self.state.clone());
-        self.points = vec![grip.index];
-        true
+        self.press_grip(p, zoom, true)
     }
     pub fn tangent_drag(&self) -> Option<(TangentMode, CurveTarget, bool)> {
         let d = self.drag.as_ref()?;
@@ -941,7 +939,8 @@ impl Editor {
         Arc::make_mut(&mut self.state.doc.items[self.index.slots[&id]])
     }
     fn rebuild(&mut self) {
-        self.index = Index::new(self.doc())
+        let blobs = std::mem::take(&mut self.index.blobs);
+        self.index = Index::reusing(self.doc(), blobs)
     }
     fn commit(&mut self, before: State) {
         self.state.doc.prune_groups();
@@ -999,6 +998,7 @@ impl Editor {
                 self.clip(id).is_none_or(|r| r.contains(p))
                     && self.eval(id).hit(self.item(id), p, t)
             })
+            .map(|id| self.source_at(id, p, t))
     }
     fn frame_at(&self, p: Point) -> Option<Id> {
         self.visible(Rect::from_center_size(p, (1., 1.)))
@@ -1119,6 +1119,12 @@ impl Editor {
         for (i, p) in corners(r).into_iter().enumerate() {
             h.push((Handle::Corner(i), p))
         }
+        if let Some((g, m)) = self.selected_metaball()
+            && self.selected_group() == Some(g)
+        {
+            let at = Point::new(r.x1 + m.reach + 24. / z, r.center().y);
+            h.push((Handle::Reach, at))
+        }
         h
     }
     pub fn handle_at(&self, p: Point, z: f64) -> Option<Handle> {
@@ -1142,7 +1148,7 @@ impl Editor {
             Gesture::Curve(..)
                 | Gesture::Tangent(..)
                 | Gesture::Modal(_)
-                | Gesture::Round(_)
+                | Gesture::Round(..)
                 | Gesture::Scrub(
                     Field::Fillet(_) | Field::HandleAngle | Field::HandleLength,
                     _
@@ -1194,7 +1200,10 @@ impl Editor {
             let clipped = self
                 .masked_by(id)
                 .is_some_and(|m| !self.selected().contains(&m));
-            if !(self.in_combination(id) || self.is_mask(id) || clipped)
+            if !(self.in_combination(id)
+                || self.is_mask(id)
+                || clipped
+                || self.merged(id).is_some())
                 || self.hidden(id)
                 || self.clip(id).is_some_and(|r| !r.contains(p))
             {
@@ -1321,7 +1330,10 @@ impl Editor {
                     }
                 }
                 let e = self.eval(id);
-                if e.unmasked.is_some() {
+                if e.merged.is_some() && item.fill.is_some() && meets(&e.path, area, true) {
+                    return true;
+                }
+                if e.unmasked.is_some() || e.merged.is_some() {
                     let mut shown = [&e.fill_area, &e.stroke_area].into_iter().flatten();
                     return shown.any(|a| !a.is_empty() && meets(a, area, true));
                 }
@@ -1383,6 +1395,7 @@ impl Editor {
         let Some(mut d) = self.drag.take() else {
             return;
         };
+        self.index.draft = true;
         let r = d.bounds;
         let mut delta = p - d.start;
         if delta.hypot() > 1e-8 {
@@ -1465,6 +1478,18 @@ impl Editor {
         if let Gesture::Scrub(f @ (Field::HandleAngle | Field::HandleLength), _) = d.mode {
             let delta = p.x - d.start.x;
             self.change_handles(&d.before, f, |old| old + delta);
+            self.drag = Some(d);
+            return;
+        }
+        if let Gesture::Scrub(f @ (Field::Reach | Field::Soften), _) = d.mode {
+            let delta = p.x - d.start.x;
+            self.change_metaball(&d.before, f, |old| old + delta);
+            self.drag = Some(d);
+            return;
+        }
+        if let Gesture::Handle(Handle::Reach, _) = d.mode {
+            let delta = p.x - d.start.x;
+            self.change_metaball(&d.before, Field::Reach, |old| old + delta);
             self.drag = Some(d);
             return;
         }
@@ -1579,9 +1604,16 @@ impl Editor {
                     }
                     continue;
                 }
-                Gesture::Round(grip) => {
-                    let radius = (grip.radius + delta.dot(grip.axis)).clamp(0., grip.limit);
-                    d.fillet = self.round_linked(&mut i, grip.index, radius);
+                Gesture::Round(ref grip, ref chosen) => {
+                    let moved = delta.dot(grip.axis);
+                    let radius = self.drag_round(&mut i, grip, chosen.as_deref(), moved, shift);
+                    if id == grip.id {
+                        let single = match grip.corner {
+                            RoundCorner::Path(k) if chosen.is_none() && !shift => k,
+                            _ => usize::MAX,
+                        };
+                        d.fillet = Some((single, radius))
+                    }
                 }
                 Gesture::Scrub(Field::Fillet(index), _) => {
                     d.fillet = self.round_linked(&mut i, index, delta.x);
@@ -1666,6 +1698,7 @@ impl Editor {
                             i.change(Field::CornerRound(k), base + delta.x * zoom * 0.01);
                         }
                     }
+                    Handle::Reach => unreachable!("changes the group"),
                     Handle::Power => {
                         if let Kind::Superellipse(n) = i.kind {
                             i.change(Field::Power, n + delta.x * 13. / r.width())
@@ -1706,7 +1739,7 @@ impl Editor {
             if lead.is_some()
                 || matches!(
                     d.mode,
-                    Gesture::Round(_) | Gesture::Scrub(Field::Fillet(_), _)
+                    Gesture::Round(..) | Gesture::Scrub(Field::Fillet(_), _)
                 )
             {
                 self.link(id, &d.before.doc, lead)
@@ -1732,6 +1765,12 @@ impl Editor {
         }
     }
     pub fn finish(&mut self) {
+        self.finish_drag();
+        if std::mem::take(&mut self.index.draft) {
+            self.index.refresh_effects(&self.state.doc)
+        }
+    }
+    fn finish_drag(&mut self) {
         let Some(mut d) = self.drag.take() else {
             return;
         };
@@ -1762,14 +1801,27 @@ impl Editor {
         {
             self.clear_anchors()
         }
-        if let Gesture::Round(grip) = &d.mode
+        if let Gesture::Round(..) = &d.mode
+            && self.state.doc != d.before.doc
+            && !d.fillet.is_some_and(|f| f.0 != usize::MAX)
+        {
+            // Several corners changed, and with them the numbers of the anchors.
+            self.clear_anchors()
+        } else if let Gesture::Round(
+            RoundGrip {
+                corner: RoundCorner::Path(index),
+                ..
+            },
+            _,
+        ) = &d.mode
+            && !self.points.is_empty()
             && let Some((_, radius)) = d.fillet
             && let Some(id) = self.curve_id()
         {
             // An arc at the twin may have shifted this corner.
             let mut before = (*d.before.doc.items[self.index.slots[&id]]).clone();
-            if let Some(twin) = self.twin_corner(&before, grip.index)
-                && let Some((_, k)) = before.round_twins(grip.index, twin, radius)
+            if let Some(twin) = self.twin_corner(&before, *index)
+                && let Some((_, k)) = before.round_twins(*index, twin, radius)
             {
                 self.points = vec![k]
             }
@@ -1955,6 +2007,14 @@ impl Editor {
         if let Command::Set(Field::Points, v) = cmd {
             if v.is_finite() {
                 self.set_points(v)
+            }
+            return;
+        }
+        if let Command::Set(f @ (Field::Reach | Field::Soften), v) = cmd {
+            if v.is_finite() {
+                let before = self.state.clone();
+                self.change_metaball(&before, f, |_| v);
+                self.commit(before)
             }
             return;
         }

@@ -69,11 +69,15 @@ impl Editor {
                 let e = self.eval(i.id);
                 let pad = i.line_reach(&e.path);
                 let shown = |a: &Option<BezPath>| a.as_ref().is_some_and(|p| !p.is_empty());
-                let clipped = e.unmasked.is_some();
+                let clipped = e.unmasked.is_some() || e.merged.is_some();
                 if self.is_mask(i.id) || clipped && !shown(&e.fill_area) && !shown(&e.stroke_area) {
                     continue;
                 }
-                let rect = if e.fill_area.is_some() || e.stroke_area.is_some() {
+                let rect = if e.merged.is_some() {
+                    let areas = [&e.fill_area, &e.stroke_area].into_iter().flatten();
+                    let boxes = areas.filter(|a| !a.is_empty()).map(|a| a.bounding_box());
+                    boxes.reduce(|a, b| a.union(b)).unwrap_or(e.rect)
+                } else if e.fill_area.is_some() || e.stroke_area.is_some() {
                     e.extent()
                 } else {
                     e.path.bounding_box().inflate(pad, pad)
@@ -92,13 +96,16 @@ impl Editor {
         // Masks around the current item, outermost first.
         let mut open: Vec<Id> = vec![];
         for id in ids {
+            // What happens inside of a metaball is part of its outline.
+            let merged = self.merged(id);
             let mut around: Vec<_> = self
                 .doc()
                 .chain(self.item(id))
+                .skip_while(|&g| merged.is_some_and(|m| m != g))
                 .filter_map(|g| self.doc().active_mask(g, |m| !self.item(m).hidden))
                 .collect();
             around.reverse();
-            if around.contains(&id) {
+            if around.contains(&id) || merged.is_some() && !self.eval(id).owner {
                 continue;
             }
             let keep = open.iter().zip(&around).take_while(|(a, b)| a == b).count();
@@ -119,18 +126,21 @@ impl Editor {
                 Some([fill, stroke]) => (fill, stroke),
                 None => (&e.fill_area, &e.stroke_area),
             };
+            let outline = e.merged_area().map(metaball::trace);
             let a = i.appearance;
             let (cap, join) = (
                 format!("{:?}", a.cap).to_lowercase(),
                 format!("{:?}", a.join).to_lowercase(),
             );
-            let stroke_fx = self.effects().iter().any(|fx| {
-                fx.channel == Channel::Stroke
-                    && fx.sources.contains(&id)
-                    && !self.hidden(fx.sources[0])
-            });
+            let stroke_fx = merged.is_none()
+                && self.effects().iter().any(|fx| {
+                    fx.channel == Channel::Stroke
+                        && fx.sources.contains(&id)
+                        && !self.hidden(fx.sources[0])
+                });
             // SVG lines are always centered, so write the others as areas.
-            let one_sided = !stroke_fx && i.line_side(&e.path) != Align::Center;
+            let shape = outline.as_ref().unwrap_or(&e.path);
+            let one_sided = !stroke_fx && i.line_side(shape) != Align::Center;
             let raw_stroke = if stroke_fx || one_sided {
                 None
             } else {
@@ -146,7 +156,14 @@ impl Editor {
                 let path = shift * p;
                 write!(out,"\n  <path d=\"{}\" fill=\"{}\" fill-rule=\"evenodd\" stroke=\"{}\" stroke-width=\"{}\" fill-opacity=\"{}\" stroke-opacity=\"{}\" stroke-linecap=\"{}\" stroke-linejoin=\"{}\"/>",path.to_svg(),paint(f),paint(s),i.width,alpha,a.stroke_alpha,cap,join).unwrap();
             };
-            if let Some(area) = fill_area {
+            if outline.is_some() {
+                if i.fill.is_some() {
+                    emit(shape, i.fill, a.fill_alpha, raw_stroke);
+                } else {
+                    emit(shape, i.stroke, a.stroke_alpha, None);
+                    continue;
+                }
+            } else if let Some(area) = fill_area {
                 emit(area, fill, a.fill_alpha, None);
                 emit(&e.path, None, 1., raw_stroke);
             } else {
@@ -156,7 +173,7 @@ impl Editor {
                 emit(area, i.stroke, a.stroke_alpha, None);
             }
             if one_sided && i.stroke.is_some() {
-                emit(&stroke_shape(i, &e.path), i.stroke, a.stroke_alpha, None);
+                emit(&stroke_shape(i, shape), i.stroke, a.stroke_alpha, None);
             }
         }
         for _ in open {
@@ -297,7 +314,7 @@ fn read_masked(
         Group {
             name: n.attribute("id").unwrap_or("Mask").into(),
             parent: style.group,
-            mask: None,
+            ..Default::default()
         },
     );
     style.group = Some(g);
@@ -345,7 +362,7 @@ fn read_content(
                     Group {
                         name: n.attribute("id").unwrap_or("Group").into(),
                         parent: style.group,
-                        mask: None,
+                        ..Default::default()
                     },
                 );
                 style.group = Some(g)

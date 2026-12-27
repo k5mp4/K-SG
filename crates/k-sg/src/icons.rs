@@ -12,6 +12,8 @@ pub const UP: &str = "M5 15L12 8L19 15";
 pub const NEXT: &str = "M9 5L16 12L9 19";
 pub const STACK: &str = "M2 8L12 3L22 8L12 13ZM2 12L12 17L22 12M2 16L12 21L22 16";
 pub const MASK: &str = "M3 3H16V16H3ZM21 15A6 6 0 1 1 9 15A6 6 0 1 1 21 15";
+pub const METABALL: &str =
+    "M7 4C12 4 11 9 14.5 9C18 9 22 11 22 15.5C22 24 11 23 11 17C11 13 2 15 2 9C2 6 4 4 7 4Z";
 pub const POINTER: &str = "M4 3L20 13L13 14L10 21Z";
 pub const FRAME: &str = "M7 2V22M17 2V22M2 7H22M2 17H22";
 pub const RECT: &str = "M4 4H20V20H4Z";

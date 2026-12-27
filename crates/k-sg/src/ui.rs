@@ -878,10 +878,11 @@ impl Studio {
                             ("Frame", "F"),
                             ("Rectangle", "R"),
                             ("Ellipse", "E"),
-                            ("Flip horizontal", "O"),
-                            ("Flip vertical", "Shift O"),
+                            ("Flip toward pointer", "O"),
+                            ("Flip the other way", "Shift O"),
                             ("Group", "Ctrl G"),
                             ("Mask", "Ctrl M"),
+                            ("Metaball", "Ctrl B"),
                             ("Radial", "S"),
                             ("Superellipse", "U"),
                             ("Hand", "H"),
@@ -962,6 +963,41 @@ impl Studio {
                             .text_size(px(11.))
                             .text_color(rgb(t.muted))
                             .child("左にドラッグすると点が減ります。角と G2 の固定は残ります。"),
+                    ),
+            );
+        }
+        if let Some((_, m)) = self.editor.selected_metaball() {
+            panel = panel.child(
+                self.section("Metaball")
+                    .child(
+                        row()
+                            .child(self.field(cx, "Reach", Field::Reach, m.reach, 1.))
+                            .child(self.field(cx, "Soften", Field::Soften, m.soften, 1.)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(rgb(t.muted))
+                            .child("Reach を上げると離れた図形がつながり、くぼみが滑らかになります。Soften は外側の角を丸めます。"),
+                    )
+                    .child(
+                        row()
+                            .child(
+                                self.text_button(cx, "Release", Action::ReleaseMetaball)
+                                    .flex_1()
+                                    .bg(rgb(t.field)),
+                            )
+                            .child(
+                                self.text_button(cx, "Expand", Action::ExpandMetaball)
+                                    .flex_1()
+                                    .bg(rgb(t.field)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(rgb(t.muted))
+                            .child("Expand で1つのパスに変換します。"),
                     ),
             );
         }
@@ -1174,6 +1210,17 @@ impl Studio {
                     }
                     panel = panel.child(section)
                 }
+                Kind::Path(_) => {
+                    if let Some(radius) = item.corner_radius() {
+                        panel = panel.child(self.section("Corners").child(row().child(self.field(
+                            cx,
+                            "All",
+                            Field::Radius,
+                            radius,
+                            1.,
+                        ))))
+                    }
+                }
                 Kind::Superellipse(n) => {
                     panel =
                         panel.child(self.section("Superellipse").child(row().child(self.field(
@@ -1208,12 +1255,12 @@ impl Studio {
             .child(
                 row()
                     .child(
-                        self.text_button(cx, "Flip H   O", Action::Flip(false))
+                        self.text_button(cx, "Flip H", Action::Flip(false))
                             .flex_1()
                             .bg(rgb(t.field)),
                     )
                     .child(
-                        self.text_button(cx, "Flip V   Shift O", Action::Flip(true))
+                        self.text_button(cx, "Flip V", Action::Flip(true))
                             .flex_1()
                             .bg(rgb(t.field)),
                     ),
@@ -1245,6 +1292,12 @@ impl Studio {
                         .text_color(rgb(t.muted))
                         .child("Mask は一番手前の図形で切り抜きます。"),
                 )
+        }
+        if !item.kind.frame() && self.editor.selected_metaball().is_none() {
+            actions = actions.child(
+                self.text_button(cx, "Metaball   ·   Ctrl B", Action::Metaball)
+                    .bg(rgb(t.field)),
+            )
         }
         let masked = self.editor.selected().iter().any(|&id| {
             let groups = self.editor.doc().groups();
@@ -1376,7 +1429,7 @@ impl Render for Studio {
             || (self.held(w).alt && !self.editor.dragging() && self.curve_hover.is_none())
         {
             CursorStyle::DragCopy
-        } else if self.hot.is_some() {
+        } else if self.hot.is_some() || self.over_round() {
             CursorStyle::PointingHand
         } else {
             CursorStyle::Arrow
@@ -1481,8 +1534,10 @@ impl Render for Studio {
             }
         } else if preview {
             "図形をドラッグで複製   ·   点やハンドルをドラッグで変形"
-        } else if self.tool == Tool::Direct && (self.editor.rounding() || self.over_round()) {
-            "金色のリングを角から離すと半径が大きくなります   ·   Esc で取り消し"
+        } else if self.editor.rounding() || self.over_round() {
+            "リングを角から離すと丸くなります   ·   Shift ですべての角   ·   Esc で取り消し"
+        } else if self.editor.halo().is_some() {
+            "右へドラッグすると離れた図形までつながります   ·   Esc で取り消し"
         } else if let Some(t) = self.editor.transforming() {
             match t.kind {
                 Transform::Grab => {
@@ -1549,6 +1604,7 @@ impl Render for Studio {
                 Handle::Rotate => "ドラッグで回転   ·   Shift で15°単位",
                 Handle::Radius(_) => "ドラッグでこの角を丸める   ·   Shift で四隅すべて",
                 Handle::Round(_) => "左右にドラッグしてこの角を変更",
+                Handle::Reach => "左右にドラッグして図形のつながり方を調整",
                 Handle::Power => "ドラッグで指数を変更",
                 Handle::Corner(_) => "ドラッグで拡縮   ·   Shift で比率を固定",
             }
@@ -1561,6 +1617,13 @@ impl Render for Studio {
                 "角を左右にドラッグ   ·   Esc で終了"
             } else {
                 "金色の点をドラッグして変形   ·   数値はダブルクリックで入力"
+            }
+        } else if self.tool == Tool::Select && self.editor.primary().is_some() {
+            // The direction follows the pointer, so tell it before the key.
+            if self.flips_vertically() {
+                "O で上下に反転   ·   Shift O で左右に反転   ·   Alt＋ドラッグで複製   ·   矢印キーで移動"
+            } else {
+                "O で左右に反転   ·   Shift O で上下に反転   ·   Alt＋ドラッグで複製   ·   矢印キーで移動"
             }
         } else {
             "ドラッグで範囲選択   ·   Alt＋ドラッグで複製   ·   矢印キーで移動   ·   Space＋ドラッグで画面移動"

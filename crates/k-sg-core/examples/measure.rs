@@ -160,4 +160,33 @@ fn main() {
         black_box(black_box(&shape).path(Rect::new(0., 0., 400., 300.)));
     }
     println!("superellipse path {:?}", now.elapsed() / 1000);
+
+    // Shapes that flow together, while one of them moves and as the reach grows.
+    for count in [5, 20, 60] {
+        let mut e = Editor::default();
+        for k in 0..count {
+            let at = Point::new((k % 8) as f64 * 110., (k / 8) as f64 * 110.);
+            let item = Item::new(Kind::Ellipse, Rect::from_center_size(at, (90., 90.)), INK);
+            e.insert(vec![item], Vec2::ZERO);
+        }
+        let ids: Vec<_> = e.doc().items().map(|i| i.id).collect();
+        e.select(None, false);
+        ids.iter().for_each(|&id| e.select(Some(id), true));
+        e.metaball().unwrap();
+        let run = |e: &mut Editor| {
+            let now = Instant::now();
+            for i in 0..50 {
+                e.drag_to(Point::new(1. + i as f64 * 0.5, 0.), false, 0.);
+            }
+            now.elapsed() / 50
+        };
+        e.begin_scrub(Field::Reach, 0.);
+        let reach = run(&mut e);
+        e.cancel();
+        e.select_item(ids[0], false);
+        e.press(Point::ZERO, 1., false);
+        let drag = run(&mut e);
+        e.cancel();
+        println!("metaball of {count}: reach {reach:?} move one {drag:?}");
+    }
 }

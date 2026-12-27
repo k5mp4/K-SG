@@ -195,6 +195,12 @@ pub struct Evaluated {
     pub stroke_area: Option<BezPath>,
     /// Both areas before a mask took part of them away.
     pub(crate) unmasked: Option<Box<[Option<BezPath>; 2]>>,
+    /// The outermost metaball around the item, and whether its result is
+    /// painted with this item.
+    pub(crate) merged: Option<Id>,
+    pub(crate) owner: bool,
+    /// Corners of the path that can be rounded, found when they are needed.
+    pub(crate) grips: std::cell::OnceCell<Vec<RoundGrip>>,
     entry: Entry,
 }
 impl Evaluated {
@@ -221,7 +227,24 @@ impl Evaluated {
             fill_area: None,
             stroke_area,
             unmasked: None,
+            merged: None,
+            owner: false,
+            grips: Default::default(),
         }
+    }
+    /// The common outline before masks around the metaball cut it.
+    pub(crate) fn merged_area(&self) -> Option<&BezPath> {
+        if !self.owner {
+            return None;
+        }
+        let [fill, stroke] = match self.unmasked.as_deref() {
+            Some([fill, stroke]) => [fill, stroke],
+            None => [&self.fill_area, &self.stroke_area],
+        };
+        let shown = |a: &&BezPath| !a.is_empty();
+        fill.as_ref()
+            .filter(shown)
+            .or(stroke.as_ref().filter(shown))
     }
     pub fn hit(&self, i: &Item, p: Point, tolerance: f64) -> bool {
         if i.kind.frame() {
@@ -264,10 +287,21 @@ pub(crate) struct Index {
     tree: RTree<Entry>,
     children: HashMap<Id, Vec<Id>>,
     pub roots: Vec<Id>,
+    /// Results by group, kept while their sources stay the same.
+    pub blobs: HashMap<Id, metaball::Blob>,
+    /// Metaballs may be less accurate during a drag.
+    pub draft: bool,
 }
 impl Index {
     pub fn new(d: &Document) -> Self {
-        let mut idx = Self::default();
+        Self::reusing(d, HashMap::new())
+    }
+    /// Start over, but keep the metaballs that did not change.
+    pub fn reusing(d: &Document, blobs: HashMap<Id, metaball::Blob>) -> Self {
+        let mut idx = Self {
+            blobs,
+            ..Self::default()
+        };
         for (k, i) in d.items().enumerate() {
             idx.slots.insert(i.id, k);
             if let Some(p) = i.parent {
@@ -287,7 +321,7 @@ impl Index {
         idx
     }
     pub fn refresh_effects(&mut self, d: &Document) {
-        let masks = d.groups.values().any(|g| g.mask.is_some());
+        let masks = d.groups.values().any(Group::changes);
         if d.combinations.is_empty() && !masks {
             return;
         }
@@ -296,7 +330,7 @@ impl Index {
         let sources = d.combinations.iter().flat_map(|fx| &fx.sources).copied();
         let masked = d
             .items()
-            .filter(|i| masks && d.chain(i).any(|g| d.groups[&g].mask.is_some()))
+            .filter(|i| masks && d.chain(i).any(|g| d.groups[&g].changes()))
             .map(|i| i.id);
         for id in sources.chain(masked) {
             if !affected.insert(id) {
@@ -308,6 +342,8 @@ impl Index {
             e.fill_area = None;
             e.stroke_area = i.outlined(&e.path).then(|| stroke_outline(i, &e.path));
             e.unmasked = None;
+            e.merged = None;
+            e.owner = false;
         }
         for fx in &d.combinations {
             let root = fx.sources[0];
@@ -332,7 +368,7 @@ impl Index {
             }
         }
         if masks {
-            self.apply_masks(d)
+            self.apply_groups(d)
         }
         for id in affected {
             let i = &d.items[self.slots[&id]];
@@ -360,30 +396,84 @@ impl Index {
             self.tree.insert(e.entry.clone());
         }
     }
-    /// Masks are not painted, and the rest of their group only inside of them.
-    fn apply_masks(&mut self, d: &Document) {
-        let item = |id: Id| &*d.items[self.slots[&id]];
-        let active: HashMap<Id, Id> = d
+    /// Work from the inner groups outwards, so that each one takes what the
+    /// groups inside of it show.
+    fn apply_groups(&mut self, d: &Document) {
+        let mut order: Vec<_> = d
             .groups
-            .keys()
-            .filter_map(|&g| Some((g, d.active_mask(g, |m| !item(m).hidden)?)))
+            .iter()
+            .filter(|(_, g)| g.changes())
+            .map(|(&id, g)| {
+                let outer = std::iter::successors(g.parent, |p| d.groups.get(p)?.parent);
+                (outer.count(), id)
+            })
             .collect();
-        let clips: HashMap<Id, Clip> = active
-            .values()
-            .map(|&m| (m, Clip::new(item(m), &self.cache[&m].path)))
-            .collect();
-        for i in d.items() {
-            let around: Vec<_> = d.chain(i).filter_map(|g| active.get(&g)).collect();
-            if around.is_empty() {
-                continue;
+        order.sort_unstable_by(|a, b| b.cmp(a));
+        self.blobs
+            .retain(|g, _| d.groups.get(g).is_some_and(|g| g.metaball.is_some()));
+        for (_, g) in order {
+            let inside: Vec<_> = d.items().filter(|i| d.chain(i).any(|k| k == g)).collect();
+            if let Some(settings) = d.groups[&g].metaball {
+                self.apply_metaball(d, g, settings, &inside)
+            } else {
+                self.apply_mask(d, g, &inside)
             }
+        }
+    }
+    /// One item, the back one, is painted with the common outline.
+    fn apply_metaball(&mut self, d: &Document, g: Id, settings: Metaball, inside: &[&Item]) {
+        let shown =
+            |i: &Item| !i.hidden && i.parent.is_none_or(|p| !d.items[self.slots[&p]].hidden);
+        let mut owner = None;
+        let mut sources = Vec::new();
+        for i in inside.iter().filter(|i| shown(i)) {
+            let e = &self.cache[&i.id];
+            let fill = e.fill_area.as_ref().unwrap_or(&e.path);
+            let source = metaball::source(i, fill, e.stroke_area.as_ref());
+            if !source.is_empty() {
+                owner = owner.or(Some(i.id));
+                sources.push(source)
+            }
+        }
+        let known = self
+            .blobs
+            .get(&g)
+            .is_some_and(|b| b.fits(&sources, settings, self.draft));
+        if !known {
+            let blob = metaball::Blob::new(sources, settings, self.draft);
+            self.blobs.insert(g, blob);
+        }
+        let area = &self.blobs[&g].area;
+        for i in inside {
+            let e = self.cache.get_mut(&i.id).unwrap();
+            e.unmasked = None;
+            e.merged = Some(g);
+            e.owner = owner == Some(i.id);
+            (e.fill_area, e.stroke_area) = if !e.owner {
+                (Some(BezPath::new()), Some(BezPath::new()))
+            } else if i.fill.is_some() {
+                let line = i.stroke.is_some().then(|| stroke_outline(i, area));
+                (Some(area.clone()), Some(line.unwrap_or_default()))
+            } else {
+                (Some(BezPath::new()), Some(area.clone()))
+            };
+        }
+    }
+    /// Masks are not painted, and the rest of their group only inside of them.
+    fn apply_mask(&mut self, d: &Document, g: Id, inside: &[&Item]) {
+        let item = |id: Id| &*d.items[self.slots[&id]];
+        let Some(mask) = d.active_mask(g, |m| !item(m).hidden) else {
+            return;
+        };
+        let shape = Clip::new(item(mask), &self.cache[&mask].path);
+        for &i in inside {
             let e = self.cache.get_mut(&i.id).unwrap();
             let before = [e.fill_area.take(), e.stroke_area.take()];
             let (mut fill, mut stroke) = (BezPath::new(), BezPath::new());
-            if !around.contains(&&i.id) {
-                let masks = || around.iter().map(|m| &clips[m]);
+            if i.id != mask {
                 if i.fill.is_some() {
-                    fill = clip(i, before[0].as_ref().unwrap_or(&e.path), masks())
+                    let area = before[0].as_ref().unwrap_or(&e.path);
+                    fill = clip(i, area, std::iter::once(&shape))
                 }
                 if i.stroke.is_some() {
                     let line;
@@ -394,12 +484,13 @@ impl Index {
                             &line
                         }
                     };
-                    stroke = clip(i, area, masks())
+                    stroke = clip(i, area, std::iter::once(&shape))
                 }
             }
             e.fill_area = Some(fill);
             e.stroke_area = Some(stroke);
-            e.unmasked = Some(Box::new(before));
+            // The first state counts, before any of several masks.
+            e.unmasked.get_or_insert_with(|| Box::new(before));
         }
     }
     pub fn offset(&self, d: &Document, parent: Option<Id>) -> Vec2 {

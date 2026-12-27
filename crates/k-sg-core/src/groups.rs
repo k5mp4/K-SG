@@ -13,6 +13,15 @@ pub struct Group {
     /// painted itself. While it is hidden, nothing is clipped.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mask: Option<Id>,
+    /// Shows all members as one outline that flows around them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metaball: Option<Metaball>,
+}
+impl Group {
+    /// Whether members look different from what they are on their own.
+    pub(crate) fn changes(&self) -> bool {
+        self.mask.is_some() || self.metaball.is_some()
+    }
 }
 pub type Groups = BTreeMap<Id, Group>;
 
@@ -75,6 +84,7 @@ impl Document {
                 && outer.is_none()
                 && !homes.contains_key(&id)
                 && g.name.len() <= 256
+                && g.metaball.is_none_or(|m| m.valid() && g.mask.is_none())
                 && g.mask.is_none_or(|m| homes.get(&m) == Some(&Some(id)))
         };
         if self.groups.iter().all(fits)

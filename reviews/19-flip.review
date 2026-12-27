@@ -1,16 +1,19 @@
 title 図形の反転
 open pairs.svg
-try O で左右、Shift+O で上下に反転します。同じキーをもう一度押すと元の形に戻ります。
+try 図形の左右にマウスを置いて O を押すと左右に、上下に置いて O を押すと上下に反転します。
+try Shift+O はもう一方の向きに反転します。同じ位置で同じキーをもう一度押すと元の形に戻ります。
 try Shift＋クリックで複数選ぶと、全体の中心を軸にまとめて反転します。
 try A で点を編集しているときも、O で図形全体を反転できます。
 click 120 180
 demo
 shot 1-ready
-say O で左右に反転します
+say マウスが図形の横にあるときは、O で左右に反転します
+move 235 175
 key o
 shot 2-horizontal
-say Shift + O で上下に反転します
-key shift-o
+say マウスが図形の上か下にあるときは、O で上下に反転します
+move 135 40
+key o
 shot 3-vertical
 key ctrl-z
 key ctrl-z

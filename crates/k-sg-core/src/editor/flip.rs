@@ -38,6 +38,14 @@ impl Item {
     }
 }
 impl Editor {
+    /// Whether a pointer asks for upside down: above or below the selection,
+    /// divided by the diagonals of its box, but not beside it.
+    pub fn flips_vertically(&self, pointer: Point) -> bool {
+        self.bounds(true).is_some_and(|r| {
+            let d = pointer - r.center();
+            d.y.abs() * r.width() > d.x.abs() * r.height()
+        })
+    }
     /// Mirror the selection around the center of its box, left to right or
     /// upside down. A frame stays, and its content is mirrored inside it.
     pub fn flip(&mut self, vertical: bool) -> Result<(), &'static str> {

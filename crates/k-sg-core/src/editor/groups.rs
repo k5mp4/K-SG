@@ -2,6 +2,13 @@
 use super::*;
 
 /// Artwork in transit, with the groups that were copied as a whole.
+/// What a new group does with its members.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Wrap {
+    Plain,
+    Mask,
+    Metaball(Metaball),
+}
 #[derive(Clone, Default)]
 pub(super) struct Copied {
     pub items: Vec<Item>,
@@ -10,7 +17,7 @@ pub(super) struct Copied {
 }
 
 impl Editor {
-    fn chain(&self, id: Id) -> Vec<Id> {
+    pub(super) fn chain(&self, id: Id) -> Vec<Id> {
         self.doc().chain(self.item(id)).collect()
     }
     /// The group that a click on this item takes as a whole. Inside an entered
@@ -147,11 +154,16 @@ impl Editor {
             || self
                 .doc()
                 .chain(self.item(id))
-                .any(|g| self.doc().groups.get(&g).is_some_and(|g| g.mask.is_some()))
+                .any(|g| self.doc().groups.get(&g).is_some_and(Group::changes))
     }
 
-    fn wrap(&mut self, mask: bool) -> Result<(), &'static str> {
+    pub(super) fn wrap(&mut self, kind: Wrap) -> Result<(), &'static str> {
         self.cancel();
+        let mask = kind == Wrap::Mask;
+        let metaball = match kind {
+            Wrap::Metaball(m) => Some(m),
+            _ => None,
+        };
         let Some(&top) = self
             .selected()
             .iter()
@@ -176,7 +188,7 @@ impl Editor {
                 .map_or(Layer::Item(id), Layer::Group)
         };
         let units: HashSet<_> = self.selected().iter().map(|&id| unit(id)).collect();
-        if units.len() < 2 {
+        if units.len() < 2 && metaball.is_none() {
             return Err(if mask {
                 "切り抜く図形と、その手前に置いたマスク用の図形を選択してください"
             } else {
@@ -208,9 +220,14 @@ impl Editor {
         self.state.doc.groups.insert(
             g,
             Group {
-                name: format!("{} {g:02}", if mask { "Mask" } else { "Group" }),
+                name: match kind {
+                    Wrap::Plain => format!("Group {g:02}"),
+                    Wrap::Mask => format!("Mask {g:02}"),
+                    Wrap::Metaball(_) => format!("Metaball {g:02}"),
+                },
                 parent: container,
                 mask: mask.then_some(top),
+                metaball,
             },
         );
         for u in units {
@@ -235,11 +252,11 @@ impl Editor {
         Ok(())
     }
     pub fn group(&mut self) -> Result<(), &'static str> {
-        self.wrap(false)
+        self.wrap(Wrap::Plain)
     }
     /// Clip the selection with its front shape.
     pub fn mask(&mut self) -> Result<(), &'static str> {
-        self.wrap(true)
+        self.wrap(Wrap::Mask)
     }
     /// Take the selected groups apart by one level.
     pub fn ungroup(&mut self) -> Result<(), &'static str> {
@@ -266,7 +283,11 @@ impl Editor {
             .collect();
         self.dissolve(groups, "先にマスクした図形を選択してください")
     }
-    fn dissolve(&mut self, groups: HashSet<Id>, none: &'static str) -> Result<(), &'static str> {
+    pub(super) fn dissolve(
+        &mut self,
+        groups: HashSet<Id>,
+        none: &'static str,
+    ) -> Result<(), &'static str> {
         if groups.is_empty() {
             return Err(none);
         }

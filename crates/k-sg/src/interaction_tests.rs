@@ -183,6 +183,50 @@ fn canvas_events(view: &gpui::Entity<Studio>, w: &mut Window, cx: &mut App) {
         assert_eq!(view.read(cx).editor.doc(), &before);
     }
 
+    // The same rings work in V, without choosing a point first.
+    view.update(cx, |s, _| s.tool = Tool::Select);
+    let s = view.read(cx);
+    let (z, id) = (s.camera.zoom, s.editor.primary());
+    let grips = s.editor.round_grips(z, false);
+    let grip = grips.iter().find(|g| g.origin == grip.origin).unwrap();
+    let ring = screen(grip.position(z), cx);
+    let end = ring + grip.axis * 30.;
+    for key in ["escape", "ctrl-z"] {
+        press(ring, w, cx);
+        drag(end, w, cx);
+        assert!(view.read(cx).editor.rounding());
+        assert_ne!(view.read(cx).editor.doc(), &before);
+        if key == "ctrl-z" {
+            release(end, w, cx)
+        }
+        w.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
+        assert_eq!(view.read(cx).editor.doc(), &before);
+        assert!(view.read(cx).tool == Tool::Select);
+        assert_eq!(view.read(cx).editor.primary(), id);
+    }
+    w.dispatch_keystroke(gpui::Keystroke::parse("ctrl-b").unwrap(), cx);
+    let reach = |cx: &App| view.read(cx).editor.selected_metaball().unwrap().1.reach;
+    let start = reach(cx);
+    let handles = view.read(cx).editor.handles(z);
+    let at = handles.iter().find(|h| h.0 == Handle::Reach).unwrap().1;
+    let at = screen(at, cx);
+    for key in ["escape", "ctrl-z"] {
+        press(at, w, cx);
+        drag(at + Vec2::new(20., 0.), w, cx);
+        assert!((reach(cx) - start - 20. / z).abs() < 0.01);
+        if key == "ctrl-z" {
+            release(at + Vec2::new(20., 0.), w, cx)
+        }
+        w.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
+        assert_eq!(reach(cx), start);
+    }
+    w.dispatch_keystroke(gpui::Keystroke::parse("ctrl-shift-b").unwrap(), cx);
+    assert!(view.read(cx).editor.doc().items().eq(before.items()));
+    for _ in 0..2 {
+        w.dispatch_keystroke(gpui::Keystroke::parse("ctrl-z").unwrap(), cx);
+    }
+    assert_eq!(view.read(cx).editor.doc(), &before);
+
     // V + Alt should go straight to tangent editing, even at a box corner.
     view.update(cx, |s, _| {
         s.tool = Tool::Select;
@@ -411,6 +455,22 @@ fn crossing_events(view: &gpui::Entity<Studio>, w: &mut Window, cx: &mut App) {
             assert_eq!(view.read(cx).editor.doc(), &before);
         }
     }
+    // The pointer beside or above the shape chooses the direction.
+    let r = view.read(cx).editor.bounds(true).unwrap();
+    let results = [
+        (Vec2::new(r.width() * 0.4, 0.), "o"),
+        (Vec2::new(0., r.height() * -0.4), "o"),
+        (Vec2::new(0., r.height() * -0.4), "shift-o"),
+    ]
+    .map(|(away, name)| {
+        drag(screen(r.center() + away, cx), w, cx);
+        key(name, w, cx);
+        let doc = view.read(cx).editor.doc().clone();
+        key("ctrl-z", w, cx);
+        doc
+    });
+    assert_eq!(results[0], results[2]);
+    assert_ne!(results[0], results[1]);
     key("d", w, cx);
     let s = view.read(cx);
     let at = s.editor.eval(blade).path.elements()[0].end_point().unwrap();
