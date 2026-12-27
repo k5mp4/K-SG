@@ -151,6 +151,7 @@ enum Action {
     /// Give the chosen sides this ending, and those chosen next.
     SerifStyle(SerifStyle),
     SwapSerif,
+    FlipSerif,
     RemoveSerif,
     Proportional,
     /// Multiply the range of proportional editing, or go back to automatic.
@@ -242,7 +243,7 @@ struct Studio {
     close_ok: bool,
     initial: bool,
 }
-/// Keys that start a transform in the Direct tool.
+/// Keys that start a transform in the Direct and Serif tools.
 fn transform_key(key: &str) -> Option<Transform> {
     match key {
         "g" => Some(Transform::Grab),
@@ -370,10 +371,13 @@ impl Studio {
             self.editor.select_handles(vec![t])
         }
         self.note.clear();
-        if let Err(msg) = self
-            .editor
-            .begin_transform(kind, self.cursor, self.camera.zoom)
-        {
+        let (at, z) = (self.cursor, self.camera.zoom);
+        let started = if self.tool == Tool::Serif {
+            self.editor.begin_serif_transform(kind, at, z)
+        } else {
+            self.editor.begin_transform(kind, at, z)
+        };
+        if let Err(msg) = started {
             self.note = msg.into()
         }
     }
@@ -454,6 +458,7 @@ impl Studio {
                     | Action::CornerPin
                     | Action::SerifStyle(_)
                     | Action::SwapSerif
+                    | Action::FlipSerif
                     | Action::RemoveSerif
                     | Action::Paste
                     | Action::Visibility(_)
@@ -595,6 +600,13 @@ impl Studio {
             Action::SwapSerif => {
                 if let Err(msg) = self.editor.swap_serifs() {
                     self.note = msg.into()
+                }
+            }
+            Action::FlipSerif => {
+                self.note = match self.editor.flip_serifs() {
+                    Ok(true) => "Serif の向きを反転しました".into(),
+                    Ok(false) => "左右対称な形なので、反転しても変わりません".into(),
+                    Err(msg) => msg.into(),
                 }
             }
             Action::RemoveSerif => {
@@ -836,14 +848,9 @@ impl Studio {
         match self.editor.press_serif(q, self.camera.zoom, m.shift, m.alt) {
             Ok(true) => (),
             Ok(false) => {
-                if !m.shift {
-                    self.editor.clear_serif_edges();
-                }
-                match self.shape_at(q) {
-                    Some(id) => self.editor.select(Some(id), m.shift),
-                    None if !m.shift => self.editor.select(None, false),
-                    None => (),
-                }
+                let hit = self.shape_at(q);
+                self.editor
+                    .press_serif_marquee(q, self.camera.zoom, m.shift, hit)
             }
             Err(msg) => self.note = msg.into(),
         }
@@ -960,7 +967,7 @@ impl Studio {
             if self.tool == Tool::Serif
                 && !self.editor.dragging()
                 && self.pan.is_none()
-                && self.editor.clear_serif_edges()
+                && (self.editor.clear_serif_handles() || self.editor.clear_serif_edges())
             {
                 // The next Escape leaves the tool.
                 self.abort();
@@ -1002,10 +1009,12 @@ impl Studio {
                 "y" => self.editor.toggle_axis(1),
                 "enter" => self.editor.finish(),
                 _ => {
-                    if let Some(kind) = transform_key(key)
-                        && kind != now.kind
-                    {
-                        self.begin_transform(kind)
+                    if let Some(kind) = transform_key(key) {
+                        if kind != now.kind {
+                            self.begin_transform(kind)
+                        } else if kind == Transform::Rotate {
+                            self.editor.toggle_sliding()
+                        }
                     }
                 }
             }
@@ -1016,7 +1025,7 @@ impl Studio {
             return;
         }
         if let Some(kind) = transform_key(key)
-            && self.tool == Tool::Direct
+            && matches!(self.tool, Tool::Direct | Tool::Serif)
             && !(ctrl || m.alt || m.shift)
         {
             // The key may still be down after a drag has ended.
@@ -1139,6 +1148,13 @@ impl Studio {
                 // A held key must not switch back and forth.
                 "o" | "d" | "q" if e.is_held => return,
                 "q" if self.tool != Tool::Pen => Action::CornerPin,
+                "o" if self.tool == Tool::Serif && !self.editor.serif_edges().is_empty() => {
+                    if m.shift {
+                        Action::SwapSerif
+                    } else {
+                        Action::FlipSerif
+                    }
+                }
                 "o" if self.tool != Tool::Pen => Action::Flip(self.flips_vertically() != m.shift),
                 "d" if self.tool == Tool::Direct => Action::Proportional,
                 "[" | "]" if self.tool == Tool::Direct && self.editor.proportional => {

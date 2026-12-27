@@ -966,6 +966,7 @@ impl Studio {
             bold(w, &e.line, theme.accent)
         }
         let handles = ed.serif_handles();
+        let chosen = ed.chosen_serif_handles();
         let ink = |end: usize| SERIF_ENDS[end];
         for h in handles.iter().filter(|h| h.part == SerifPart::Knee) {
             // Both sides of the curve hang on this point.
@@ -980,7 +981,8 @@ impl Studio {
             }
         }
         for h in &handles {
-            let on = hot.is_some_and(|k| k.beside(h) && k.part == h.part);
+            let same = |k: &SerifHandle| k.beside(h) && k.part == h.part;
+            let on = hot.as_ref().is_some_and(same) || chosen.iter().any(same);
             let p = map(h.at);
             match h.part {
                 SerifPart::Tip => {
@@ -1011,6 +1013,9 @@ impl Studio {
             if let Some(text) = text {
                 tag(w, cx, map(h.at) + Vec2::new(14., -32.), text)
             }
+        }
+        if let Some(t) = ed.transforming() {
+            self.draw_transform(w, cx, map, t)
         }
     }
     fn draw_pivots(
@@ -1152,6 +1157,11 @@ impl Studio {
                 format!("X  {:+.1}   Y  {:+.1}", t.delta.x, t.delta.y),
             ),
         };
+        let mut text = text;
+        if let Some(other) = self.editor.parallel_to() {
+            path(w, other, map, Some(3.), 0xef408c);
+            text += "   Parallel"
+        }
         if !line.elements().is_empty() {
             path(w, &line, |p| p, Some(1.2), ink)
         }

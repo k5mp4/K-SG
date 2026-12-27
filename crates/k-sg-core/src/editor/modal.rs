@@ -1,6 +1,7 @@
 //! Selected Bézier handles, and moving, stretching or rotating them without a
 //! held button.
 use super::*;
+use crate::slant::Slant;
 use std::collections::BTreeSet;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -27,6 +28,16 @@ pub(super) struct Modal {
     from: Option<Point>,
     /// Turn in steps of 15 degrees.
     snap: bool,
+    /// The end of a stroke, whose corners can slide along its sides.
+    slant: Option<Slant>,
+    sliding: bool,
+    /// The direction of the side that turns, and other ends of the same shape
+    /// to become parallel to.
+    chord: Vec2,
+    others: Vec<BezPath>,
+    bypass: bool,
+    /// What the Serif tool changes, instead of the edited path.
+    pub(super) serif: Option<serif::Work>,
 }
 /// What the running transform shows on the canvas.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -38,12 +49,21 @@ pub struct Transforming {
     pub factor: f64,
     /// Radians, clockwise on the screen.
     pub angle: f64,
+    /// Whether the corners slide along the sides of a stroke while its end
+    /// turns. None if that is not possible.
+    pub sliding: Option<bool>,
 }
 /// Handles of one path, as long as its structure stays the same.
 pub(super) struct Kept(Id, usize, Vec<CurveTarget>);
 
+/// From the start to the end of a line.
+fn ends(line: &BezPath) -> Vec2 {
+    let el = line.elements();
+    let at = |k: usize| el[k].end_point().unwrap_or_default();
+    at(el.len() - 1) - at(0)
+}
 /// Release the locks of these anchors where the curvature no longer matches.
-fn release_locks(
+pub(super) fn release_locks(
     locks: &mut BTreeSet<usize>,
     path: &BezPath,
     anchors: impl Iterator<Item = usize>,
@@ -57,17 +77,66 @@ fn release_locks(
 }
 
 impl Modal {
-    pub fn moves_anchors(&self) -> bool {
-        self.kind == Transform::Grab && self.targets.is_empty()
+    pub fn new(kind: Transform, p: Point, z: f64, path: BezPath, origins: &[Point]) -> Self {
+        let sum: Vec2 = origins.iter().map(|o| o.to_vec2()).sum();
+        Self {
+            pointer: p,
+            kind,
+            axis: None,
+            path,
+            pivot: (sum / origins.len() as f64).to_point(),
+            targets: vec![],
+            reach: 40. / z,
+            from: None,
+            snap: false,
+            slant: None,
+            sliding: false,
+            chord: Vec2::ZERO,
+            others: vec![],
+            bypass: false,
+            serif: None,
+        }
     }
-    pub fn follow(&mut self, p: Point, snap: bool) {
+    /// Offer to slide the corners of this end.
+    pub fn slide(&mut self, slant: Option<Slant>, on: bool) {
+        self.sliding = on && slant.is_some();
+        self.slant = slant
+    }
+    pub fn moves_anchors(&self) -> bool {
+        self.kind == Transform::Grab && self.targets.is_empty() && self.serif.is_none()
+    }
+    /// Let this side snap to the directions of others.
+    pub fn attract(&mut self, chord: Vec2, others: Vec<BezPath>) {
+        self.chord = chord;
+        self.others = others
+    }
+    /// The turn that makes the side parallel to a nearby direction.
+    fn parallel(&self, angle: f64) -> Option<(f64, &BezPath)> {
+        use std::f64::consts::PI;
+        const NEAR: f64 = 4.;
+        if self.kind != Transform::Rotate || self.snap || self.bypass {
+            return None;
+        }
+        let now = self.chord.atan2() + angle;
+        self.others
+            .iter()
+            .map(|line| {
+                let v = ends(line);
+                let far = (v.atan2() - now + PI / 2.).rem_euclid(PI) - PI / 2.;
+                (angle + far, line)
+            })
+            .filter(|(new, _)| (new - angle).abs() <= NEAR.to_radians())
+            .min_by(|a, b| (a.0 - angle).abs().total_cmp(&(b.0 - angle).abs()))
+    }
+    pub fn follow(&mut self, p: Point, snap: bool, bypass: bool) {
+        self.bypass = bypass;
         self.pointer = p;
         self.snap = snap;
         if self.from.is_none() && p.distance(self.pivot) >= self.reach / 5. {
             self.from = Some(p)
         }
     }
-    fn state(&self, start: Point) -> Transforming {
+    pub(super) fn state(&self, start: Point) -> Transforming {
         let mut delta = self.pointer - start;
         match self.axis {
             Some(0) => delta.y = 0.,
@@ -88,6 +157,13 @@ impl Modal {
             let step = 15_f64.to_radians();
             angle = (angle / step).round() * step
         }
+        if let Some((new, _)) = self.parallel(angle) {
+            angle = new
+        }
+        let slant = self.slant.as_ref();
+        if let Some(s) = slant.filter(|_| self.sliding) {
+            angle = s.limit(angle)
+        }
         Transforming {
             kind: self.kind,
             axis: self.axis,
@@ -95,6 +171,7 @@ impl Modal {
             delta,
             factor,
             angle,
+            sliding: slant.map(|_| self.sliding),
         }
     }
 }
@@ -253,20 +330,23 @@ impl Editor {
             let el = path.elements();
             origins.extend(self.points.iter().filter_map(|&k| el[k].end_point()))
         }
-        let sum: Vec2 = origins.iter().map(|o| o.to_vec2()).sum();
-        let pivot = (sum / origins.len() as f64).to_point();
-        let mut modal = Modal {
-            pointer: p,
-            kind,
-            axis: None,
-            path,
-            pivot,
-            targets,
-            reach: 40. / z,
-            from: None,
-            snap: false,
-        };
-        modal.follow(p, false);
+        let slant = (kind == Transform::Rotate && targets.is_empty())
+            .then(|| Slant::new(&path, &self.points))
+            .flatten();
+        let mut modal = Modal::new(kind, p, z, path, &origins);
+        modal.targets = targets;
+        let stroke = slant.as_ref().is_some_and(|s| s.stroke);
+        if let Some(s) = slant.as_ref().filter(|_| self.smart) {
+            // The other side of a linked shape would run away.
+            let others = if self.mirroring().is_some() {
+                vec![]
+            } else {
+                self.other_ends(id, &self.points)
+            };
+            modal.attract(s.chord(), others)
+        }
+        modal.slide(slant, stroke);
+        modal.follow(p, false, false);
         self.other_end = None;
         self.begin(p, Gesture::Modal(modal), self.state.clone());
         Ok(())
@@ -277,6 +357,16 @@ impl Editor {
             Gesture::Modal(m) => Some(m.state(d.start)),
             _ => None,
         }
+    }
+    /// The side that the turning one is parallel to right now.
+    pub fn parallel_to(&self) -> Option<&BezPath> {
+        let d = self.drag.as_ref()?;
+        let Gesture::Modal(m) = &d.mode else {
+            return None;
+        };
+        // The turn may have stopped before it got there.
+        let (angle, line) = m.parallel(m.state(d.start).angle)?;
+        ((angle - m.state(d.start).angle).abs() < 1e-9).then_some(line)
     }
     /// Keep the movement on one axis. The same axis again releases it.
     pub fn toggle_axis(&mut self, axis: usize) {
@@ -291,8 +381,25 @@ impl Editor {
         }
         self.drag = Some(d)
     }
+    /// While the end of a stroke turns, change between sliding its corners
+    /// along the sides and turning them around their middle.
+    pub fn toggle_sliding(&mut self) {
+        let Some(mut d) = self.drag.take() else {
+            return;
+        };
+        if let Gesture::Modal(m) = &mut d.mode
+            && m.slant.is_some()
+        {
+            m.sliding = !m.sliding;
+            self.drag_modal(&mut d)
+        }
+        self.drag = Some(d)
+    }
     pub(super) fn drag_modal(&mut self, d: &mut Drag) {
         let Gesture::Modal(m) = &d.mode else { return };
+        if let Some(work) = &m.serif {
+            return self.transform_serifs(work, m.state(d.start), &d.before);
+        }
         let Some(id) = self.curve_id() else { return };
         let original = d.before.doc.items[self.index.slots[&id]].clone();
         let state = m.state(d.start);
@@ -306,7 +413,9 @@ impl Editor {
                 self.store_curve(id, &new, locks)
             }
             Transform::Rotate if state.angle != 0. => {
-                let new = if m.targets.is_empty() {
+                let new = if let Some(s) = m.slant.as_ref().filter(|_| m.sliding) {
+                    s.apply(&m.path, state.angle)
+                } else if m.targets.is_empty() {
                     curve::turn_anchors(&m.path, &self.points, m.pivot, state.angle)
                 } else {
                     curve::turn_handles(&m.path, &m.targets, |_| state.angle)

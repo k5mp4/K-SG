@@ -111,7 +111,7 @@ const SQUARE: [Point; 4] = [
 ];
 /// Sharper turns than this are corners. Bent outlines are pieced together from
 /// curves that meet almost smoothly.
-const CORNER: f64 = 0.17;
+pub(crate) const CORNER: f64 = 0.17;
 
 impl Effect {
     pub const ANGLE: f64 = 1440.;
@@ -781,7 +781,7 @@ impl<A: Fn(f64) -> Point, T: Fn(f64) -> Vec2> Fit<'_, A, T> {
 }
 
 /// Direction at an end, even where a handle has no length.
-fn direction(seg: &PathSeg, end: bool) -> Vec2 {
+pub(crate) fn direction(seg: &PathSeg, end: bool) -> Vec2 {
     let c = seg.to_cubic();
     let p = if end {
         [c.p3, c.p2, c.p1, c.p0]

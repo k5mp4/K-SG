@@ -744,6 +744,22 @@ pub(crate) fn edge(path: &BezPath, from: usize, to: usize) -> Option<Edge> {
         (a != b).then(|| r.outlined(a, b))
     })
 }
+/// All anchors of a side.
+pub(crate) fn anchors(path: &BezPath, from: usize, to: usize) -> Vec<usize> {
+    rings(path)
+        .iter()
+        .find_map(|r| {
+            let (a, b) = (r.vertex(from)?, r.vertex(to)?);
+            let n = r.segs.len();
+            let last = (b + n - a) % n;
+            let on = |v: usize| (v + n - a) % n <= last;
+            // The end of a contour has a vertex, but no point of its own.
+            let point = |k: usize| path.elements()[k].end_point().is_some();
+            let known = r.known.iter().filter(|k| on(k.1) && point(k.0));
+            Some(known.map(|k| k.0).collect())
+        })
+        .unwrap_or_default()
+}
 /// An ending in a style that suits the size of a side and what is beside it.
 pub(crate) fn styled(
     path: &BezPath,

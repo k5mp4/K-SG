@@ -1768,7 +1768,7 @@ impl Render for Studio {
             }
         } else if self.tool == Tool::Serif {
             let (q, z) = (self.cursor, self.camera.zoom);
-            let near = self.editor.dragging()
+            let near = (self.editor.dragging() && self.editor.marquee().is_none())
                 || self.editor.serif_handle_at(q, z).is_some()
                 || self.editor.serif_edge_at(q, z).is_some();
             if near {
@@ -1899,16 +1899,24 @@ impl Render for Studio {
                 Transform::Grab => {
                     "X か Y で軸を固定   ·   クリックか Enter で確定   ·   Esc か右クリックで取り消し"
                 }
+                Transform::Rotate if t.sliding == Some(true) => {
+                    "両側の辺の向きを保って傾斜   ·   R でそのまま回転   ·   Shift で15°単位   ·   Esc で取り消し"
+                }
+                Transform::Rotate if t.sliding == Some(false) => {
+                    "そのまま回転   ·   R で両側の辺の向きを保つ   ·   Shift で15°単位   ·   Esc で取り消し"
+                }
                 Transform::Rotate => {
                     "Shift で15°単位   ·   クリックか Enter で確定   ·   Esc か右クリックで取り消し"
                 }
                 Transform::Stretch => {
-                    "点から離すと長くなります   ·   クリックか Enter で確定   ·   Esc か右クリックで取り消し"
+                    "基点から離すと長くなります   ·   クリックか Enter で確定   ·   Esc か右クリックで取り消し"
                 }
             }
         } else if self.editor.marquee().is_some() {
             if self.tool == Tool::Direct {
                 "離すと点やハンドルを選択   ·   Esc で取り消し"
+            } else if self.tool == Tool::Serif {
+                "離すと Serif の辺か点を選択   ·   Esc で取り消し"
             } else {
                 "離すと選択   ·   Esc で取り消し"
             }
@@ -1935,9 +1943,11 @@ impl Render for Studio {
             "離すと確定   ·   Esc で取り消し"
         } else if self.tool == Tool::Serif {
             if self.editor.serif_edges().is_empty() {
-                "辺をクリックして端の形を付ける   ·   Esc で終了"
+                "辺をクリックして端の形を付ける   ·   ドラッグで囲んで選択   ·   Esc で終了"
+            } else if self.editor.chosen_serif_handles().is_empty() {
+                "点をドラッグで変形   ·   S で両端を伸縮   ·   R で辺を傾斜   ·   G で辺を移動   ·   O で反転   ·   Shift＋クリックで追加   ·   Delete で外す"
             } else {
-                "点をドラッグで変形   ·   Alt で両端を対称に   ·   Shift＋クリックで辺を追加   ·   Delete で外す"
+                "S で伸縮   ·   G で移動   ·   R で回転   ·   Shift＋クリックで点を追加   ·   Alt＋ドラッグで両端を対称に"
             }
         } else if self.tool == Tool::Build {
             "クリックで切り離し   ·   ドラッグで合体   ·   Alt で消去   ·   Enter ですべて分割"

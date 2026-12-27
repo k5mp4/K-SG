@@ -17,6 +17,7 @@ mod path_tools;
 mod planar;
 pub use path_tools::curvature_comb;
 mod simplify;
+mod slant;
 mod smooth;
 mod snap;
 mod tips;

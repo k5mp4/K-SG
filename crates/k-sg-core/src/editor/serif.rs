@@ -1,6 +1,8 @@
 //! Endings of strokes: choose sides, give them a style, and pull their points.
+use super::modal::Modal;
 use super::*;
 use crate::deform::serif::{self, Grip};
+use crate::slant::Slant;
 
 /// Sides of paths with more elements are not offered under the pointer.
 const MANY: usize = 4000;
@@ -29,6 +31,25 @@ pub struct SerifHandle {
     pub origin: Point,
     slot: usize,
     grip: Grip,
+}
+/// A chosen point of an ending.
+pub(super) type Chosen = (Pick, usize, SerifPart);
+/// What S, G and R change.
+pub(super) enum Work {
+    Grips(Vec<SerifHandle>),
+    /// The anchors of each side, with the outline at the start.
+    Edges(Vec<(Id, BezPath, Vec<Vec<usize>>)>),
+}
+/// Choosing endings with a rectangle. Until it moves, the press is a click.
+pub(super) struct Marquee {
+    pub rect: Option<Rect>,
+    pub clear: f64,
+    /// What was chosen before.
+    pub picks: Vec<Pick>,
+    pub tips: Vec<Chosen>,
+    selection: Vec<Id>,
+    hit: Option<Id>,
+    extend: bool,
 }
 pub(super) struct Pull {
     handle: SerifHandle,
@@ -107,7 +128,27 @@ impl Editor {
         Some(&self.item(e.id).serifs[k])
     }
     pub fn clear_serif_edges(&mut self) -> bool {
+        self.tips.clear();
         !std::mem::take(&mut self.picks).is_empty()
+    }
+    /// The chosen points of the chosen endings.
+    pub fn chosen_serif_handles(&self) -> Vec<SerifHandle> {
+        if self.tips.is_empty() {
+            return vec![];
+        }
+        let mut all = self.serif_handles();
+        all.retain(|h| self.tips.contains(&self.name_of(h)));
+        all
+    }
+    /// Choose no points, but keep the sides.
+    pub fn clear_serif_handles(&mut self) -> bool {
+        let any = !self.chosen_serif_handles().is_empty();
+        self.tips.clear();
+        any
+    }
+    fn name_of(&self, h: &SerifHandle) -> Chosen {
+        let s = &self.item(h.id).serifs[h.slot];
+        ((h.id, s.from, s.to), h.end, h.part)
     }
     pub fn serif_style(&self) -> SerifStyle {
         self.style
@@ -198,7 +239,17 @@ impl Editor {
         both: bool,
     ) -> Result<bool, &'static str> {
         self.cancel();
-        if !extend && let Some(handle) = self.serif_handle_at(p, z) {
+        if let Some(handle) = self.serif_handle_at(p, z) {
+            let name = self.name_of(&handle);
+            if extend {
+                if self.tips.contains(&name) {
+                    self.tips.retain(|t| *t != name)
+                } else {
+                    self.tips.push(name)
+                }
+                return Ok(true);
+            }
+            self.tips = vec![name];
             self.begin(p, Gesture::Serif(Pull { handle, both }), self.state.clone());
             let magnets = snap::Magnets::collect(self, z, false);
             if let Some(d) = &mut self.drag {
@@ -214,6 +265,7 @@ impl Editor {
             self.select(Some(edge.id), extend)
         }
         self.clear_anchors();
+        self.tips.clear();
         if !extend {
             self.picks.clear()
         }
@@ -228,6 +280,94 @@ impl Editor {
         }
         self.picks.push(pick);
         Ok(true)
+    }
+    /// Press where there is no side: a drag chooses endings with a rectangle, and
+    /// a click chooses the shape here.
+    pub fn press_serif_marquee(&mut self, p: Point, z: f64, extend: bool, hit: Option<Id>) {
+        self.cancel();
+        let marquee = Marquee {
+            rect: None,
+            clear: 3. / z,
+            picks: self.picks.clone(),
+            tips: self.tips.clone(),
+            selection: self.state.selection.clone(),
+            hit,
+            extend,
+        };
+        self.begin(p, Gesture::SerifMarquee(marquee), self.state.clone())
+    }
+    pub(super) fn click_serifs(&mut self, m: Marquee) {
+        if !m.extend {
+            self.clear_serif_edges();
+        }
+        if m.hit.is_some() || !m.extend {
+            self.select(m.hit, m.extend)
+        }
+    }
+    /// Choose the endings in the rectangle: whole sides, or else single points.
+    pub(super) fn touch_serifs(&mut self, m: &Marquee) {
+        let Some(area) = m.rect else { return };
+        let (mut sides, mut points): (Vec<Pick>, Vec<Chosen>) = Default::default();
+        for id in self.visible(area) {
+            let item = self.item(id);
+            if item.serifs.is_empty() || self.hidden(id) {
+                continue;
+            }
+            let path = &self.eval(id).path;
+            let el = path.elements();
+            let inside = |k: usize| {
+                let at = el.get(k).and_then(|e| e.end_point());
+                at.is_some_and(|p| area.contains(p))
+            };
+            for (k, s) in item.serifs.iter().enumerate() {
+                let pick = (id, s.from, s.to);
+                if inside(s.from) && inside(s.to) {
+                    sides.push(pick)
+                }
+                // Other endings show only their tips.
+                let shown = m.picks.contains(&pick) && m.selection.contains(&id);
+                for g in serif::grips(path, &item.serifs, k, item.least_width()) {
+                    if area.contains(g.at) && (shown || g.part == SerifPart::Tip) {
+                        points.push((pick, g.end, g.part))
+                    }
+                }
+            }
+        }
+        // More points join points that are chosen already.
+        if !sides.is_empty() && !(m.extend && !m.tips.is_empty()) {
+            points.clear()
+        } else {
+            sides = points.iter().map(|p| p.0).collect()
+        }
+        let found = !sides.is_empty();
+        let base = if m.extend {
+            (m.picks.clone(), m.tips.clone())
+        } else {
+            Default::default()
+        };
+        (self.picks, self.tips) = base;
+        // Without anything new the shapes stay as they are.
+        self.state.selection = if m.extend || !found {
+            m.selection.clone()
+        } else {
+            vec![]
+        };
+        if found && m.selection.iter().any(|&id| self.item(id).kind.frame()) {
+            self.state.selection.clear()
+        }
+        for pick in sides {
+            if !self.picks.contains(&pick) {
+                self.picks.push(pick)
+            }
+            if !self.state.selection.contains(&pick.0) {
+                self.state.selection.push(pick.0)
+            }
+        }
+        for p in points {
+            if !self.tips.contains(&p) {
+                self.tips.push(p)
+            }
+        }
     }
     fn shape_edge(&mut self, pick: Pick, style: SerifStyle) -> Result<(), &'static str> {
         const FAILED: &str = "この辺には Serif を付けられません";
@@ -273,6 +413,45 @@ impl Editor {
     /// Exchange both ends of the chosen endings.
     pub fn swap_serifs(&mut self) -> Result<(), &'static str> {
         self.change_picked(|list, k| list[k].swap())
+    }
+    /// Mirror the chosen ends across the direction of their strokes: the looks of
+    /// both corners change places, and the side slants the other way. Ok(false) if
+    /// they are symmetric.
+    pub fn flip_serifs(&mut self) -> Result<bool, &'static str> {
+        self.cancel();
+        let edges = self.serif_edges();
+        if edges.is_empty() {
+            return Err("先に辺をクリックして選択してください");
+        }
+        let before = self.state.clone();
+        for e in edges {
+            if let Some(k) = self.serif_slot((e.id, e.from, e.to)) {
+                self.edit(e.id).serifs[k].swap()
+            }
+            let path = self.eval(e.id).path.clone();
+            let anchors = serif::anchors(&path, e.from, e.to);
+            if let Some(s) = Slant::new(&path, &anchors)
+                && s.mirrored().abs() > 1e-9
+            {
+                let new = s.apply(&path, s.mirrored());
+                let mut locks = self.item(e.id).g2_locks.clone();
+                super::modal::release_locks(&mut locks, &new, anchors.into_iter());
+                self.store_curve(e.id, &new, locks);
+            }
+        }
+        let changed = self.state.doc != before.doc;
+        self.finish_serifs(before);
+        Ok(changed)
+    }
+    /// The sides of other endings on an item, for turning one with these anchors.
+    pub(super) fn other_ends(&self, id: Id, anchors: &[usize]) -> Vec<BezPath> {
+        let path = &self.eval(id).path;
+        self.item(id)
+            .serifs
+            .iter()
+            .filter(|s| !(anchors.contains(&s.from) && anchors.contains(&s.to)))
+            .filter_map(|s| Some(serif::edge(path, s.from, s.to)?.line))
+            .collect()
     }
     /// Take the chosen endings away. The sides stay chosen.
     pub fn remove_serifs(&mut self) -> Result<(), &'static str> {
@@ -333,6 +512,159 @@ impl Editor {
         if ids.iter().any(|&id| self.derived(id)) {
             self.index.refresh_effects(&self.state.doc)
         }
+    }
+    /// Start S, G or R in the Serif tool. It changes the chosen points, or else
+    /// the one under the pointer. Without any, S stretches both tips of the
+    /// chosen sides, and G and R change the sides themselves.
+    pub fn begin_serif_transform(
+        &mut self,
+        kind: Transform,
+        p: Point,
+        z: f64,
+    ) -> Result<(), &'static str> {
+        self.cancel();
+        let mut grips = self.chosen_serif_handles();
+        if grips.is_empty()
+            && let Some(h) = self.serif_handle_at(p, z)
+        {
+            self.tips = vec![self.name_of(&h)];
+            grips.push(h)
+        }
+        let edges = self.serif_edges();
+        if edges.is_empty() {
+            return Err("先に辺をクリックして選択してください");
+        }
+        if grips.is_empty() && kind == Transform::Stretch {
+            grips = self.serif_handles();
+            grips.retain(|h| h.part == SerifPart::Tip);
+            if grips.is_empty() {
+                return Err("先に、Serif の付いた辺をクリックしてください");
+            }
+        }
+        if grips.is_empty() {
+            return self.begin_edges(kind, p, z, &edges);
+        }
+        if kind == Transform::Rotate {
+            grips.retain(|h| h.part != SerifPart::Root);
+            if grips.is_empty() {
+                return Err("曲線が始まる位置は回せません   ·   S か G で動かせます");
+            }
+        }
+        if kind != Transform::Grab {
+            grips.retain(|h| h.at.distance(h.origin) * z > 1e-3);
+            if grips.is_empty() {
+                return Err("点が角と重なっています   ·   G かドラッグで動かせます");
+            }
+        }
+        // The common tip of a sweep moves only once.
+        let all = grips.clone();
+        grips.retain(|h| {
+            let pointed = self.item(h.id).serifs[h.slot].pointed();
+            let same = |k: &SerifHandle| (k.id, k.slot, k.part, k.end) == (h.id, h.slot, h.part, 0);
+            !(pointed && h.part == SerifPart::Tip && h.end == 1 && all.iter().any(same))
+        });
+        let origins: Vec<_> = grips.iter().map(|h| h.origin).collect();
+        let mut modal = Modal::new(kind, p, z, BezPath::new(), &origins);
+        modal.serif = Some(Work::Grips(grips));
+        modal.follow(p, false, false);
+        self.begin(p, Gesture::Modal(modal), self.state.clone());
+        Ok(())
+    }
+    fn begin_edges(
+        &mut self,
+        kind: Transform,
+        p: Point,
+        z: f64,
+        edges: &[SerifEdge],
+    ) -> Result<(), &'static str> {
+        let mut work: Vec<(Id, BezPath, Vec<Vec<usize>>)> = Vec::new();
+        let mut origins = Vec::new();
+        for e in edges {
+            let path = &self.eval(e.id).path;
+            let anchors = serif::anchors(path, e.from, e.to);
+            origins.extend([e.from, e.to].map(|k| path.elements()[k].end_point().unwrap()));
+            match work.iter_mut().find(|w| w.0 == e.id) {
+                Some(w) => w.2.push(anchors),
+                None => work.push((e.id, path.clone(), vec![anchors])),
+            }
+        }
+        let mut modal = Modal::new(kind, p, z, BezPath::new(), &origins);
+        if kind == Transform::Rotate {
+            let slant = Slant::new(&work[0].1, &work[0].2[0]);
+            modal.slide(slant, true);
+            if self.smart {
+                let turning: Vec<_> = work[0].2.concat();
+                let [from, to] = [origins[0], origins[1]];
+                modal.attract(to - from, self.other_ends(work[0].0, &turning))
+            }
+        }
+        modal.serif = Some(Work::Edges(work));
+        modal.follow(p, false, false);
+        self.begin(p, Gesture::Modal(modal), self.state.clone());
+        Ok(())
+    }
+    pub(super) fn transform_serifs(&mut self, work: &Work, t: Transforming, before: &State) {
+        let mut ids: Vec<Id> = match work {
+            Work::Grips(grips) => grips.iter().map(|h| h.id).collect(),
+            Work::Edges(edges) => edges.iter().map(|e| e.0).collect(),
+        };
+        ids.sort_unstable();
+        ids.dedup();
+        for &id in &ids {
+            let old = before.doc.items[self.index.slots[&id]].clone();
+            *self.edit(id) = (*old).clone()
+        }
+        match work {
+            Work::Grips(grips) => {
+                for h in grips {
+                    let arm = h.at - h.origin;
+                    let delta = match t.kind {
+                        Transform::Grab => t.delta,
+                        Transform::Stretch => arm * (t.factor - 1.),
+                        Transform::Rotate => {
+                            (Affine::rotate(t.angle) * arm.to_point()).to_vec2() - arm
+                        }
+                    };
+                    if delta != Vec2::ZERO {
+                        let s = &mut self.edit(h.id).serifs[h.slot];
+                        *s = h.grip.moved(s, delta, false)
+                    }
+                }
+            }
+            Work::Edges(edges) => {
+                for (id, path, sides) in edges {
+                    let mut new = path.clone();
+                    for points in sides {
+                        new = match t.kind {
+                            Transform::Grab => path_tools::move_points(&new, points, t.delta),
+                            _ => match Slant::new(&new, points) {
+                                Some(s) if t.sliding != Some(false) => s.apply(&new, t.angle),
+                                _ => {
+                                    let at = |k: usize| new.elements()[k].end_point().unwrap();
+                                    // The middle of all anchors but the repeated one.
+                                    let mut all: Vec<Point> = Vec::new();
+                                    for p in points.iter().map(|&k| at(k)) {
+                                        if !all.contains(&p) {
+                                            all.push(p)
+                                        }
+                                    }
+                                    let sum: Vec2 = all.iter().map(|p| p.to_vec2()).sum();
+                                    let middle = (sum / all.len() as f64).to_point();
+                                    curve::turn_anchors(&new, points, middle, t.angle)
+                                }
+                            },
+                        }
+                    }
+                    if new != *path {
+                        let mut locks = self.item(*id).g2_locks.clone();
+                        let changed = sides.iter().flatten().copied();
+                        super::modal::release_locks(&mut locks, &new, changed);
+                        self.store_curve(*id, &new, locks);
+                    }
+                }
+            }
+        }
+        self.refresh_serifs(&ids)
     }
     pub(super) fn drag_serif(
         &mut self,

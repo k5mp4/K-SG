@@ -679,6 +679,56 @@ fn serif_events(view: &gpui::Entity<Studio>, w: &mut Window, cx: &mut App) {
     assert_ne!(doc(cx), shaped);
     key("ctrl-z", w, cx);
     assert_eq!(doc(cx), shaped);
+    // S stretches the point that the last drag has chosen, until a click.
+    let at = tip(cx);
+    send(at, "move", w, cx);
+    key("s", w, cx);
+    assert!(view.read(cx).editor.transforming().is_some());
+    send(at + Vec2::new(-40., 0.), "move", w, cx);
+    assert!(tip(cx).x < at.x - 5.);
+    send(at + Vec2::new(-40., 0.), "down", w, cx);
+    send(at + Vec2::new(-40., 0.), "up", w, cx);
+    assert!(view.read(cx).editor.transforming().is_none());
+    assert!(view.read(cx).tool == Tool::Serif);
+    key("ctrl-z", w, cx);
+    assert_eq!(doc(cx), shaped);
+    // The first Escape only forgets the point. Then R slants the side.
+    key("escape", w, cx);
+    assert!(view.read(cx).editor.chosen_serif_handles().is_empty());
+    let above = Point::new(120., -60.);
+    send(above, "move", w, cx);
+    key("r", w, cx);
+    send(above + Vec2::new(60., 60.), "move", w, cx);
+    let sliding = |cx: &App| view.read(cx).editor.transforming().unwrap().sliding;
+    assert_eq!(sliding(cx), Some(true));
+    let xs = |cx: &App| {
+        let b = view.read(cx).editor.eval(id).rect;
+        (b.x0, b.x1)
+    };
+    assert!((xs(cx).0).abs() < 1e-6 && (xs(cx).1 - 40.).abs() < 1e-6);
+    key("r", w, cx);
+    assert_eq!(sliding(cx), Some(false));
+    key("escape", w, cx);
+    assert_eq!(doc(cx), shaped);
+    // A drag from the blank area chooses endings, and keeps the tool.
+    send(Point::new(-60., -60.), "down", w, cx);
+    send(Point::new(100., 30.), "move", w, cx);
+    send(Point::new(100., 30.), "up", w, cx);
+    assert!(view.read(cx).tool == Tool::Serif);
+    assert_eq!(view.read(cx).editor.serif_edges().len(), 1);
+    // O turns the chosen ending over, or without one the shape.
+    let brush = |s: &mut Studio, _: &mut Context<Studio>| {
+        s.editor.set_serif_style(SerifStyle::Brush).unwrap()
+    };
+    view.update(cx, brush);
+    let brushed = doc(cx);
+    key("o", w, cx);
+    assert!(view.read(cx).tool == Tool::Serif);
+    assert_ne!(doc(cx), brushed);
+    key("ctrl-z", w, cx);
+    assert_eq!(doc(cx), brushed);
+    key("ctrl-z", w, cx);
+    assert_eq!(doc(cx), shaped);
     // Delete takes the ending away, never the shape.
     key("delete", w, cx);
     assert_eq!(count(cx), 0);

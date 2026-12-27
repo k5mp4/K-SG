@@ -248,6 +248,7 @@ enum Gesture {
     Build(shape::Stroke),
     Pivot(shape::Pivot),
     Serif(serif::Pull),
+    SerifMarquee(serif::Marquee),
 }
 /// Selecting objects with a rectangle. Until it moves, the press is a click.
 struct Marquee {
@@ -310,6 +311,8 @@ pub struct Editor {
     links: symmetry::Links,
     /// Sides chosen for their endings.
     picks: Vec<serif::Pick>,
+    /// Points chosen on these endings.
+    tips: Vec<serif::Chosen>,
     style: SerifStyle,
 }
 impl Editor {
@@ -698,6 +701,7 @@ impl Editor {
         match &self.drag.as_ref()?.mode {
             Gesture::BoxSelect(r, ..) => Some(*r),
             Gesture::Marquee(m) => m.rect,
+            Gesture::SerifMarquee(m) => m.rect,
             _ => None,
         }
     }
@@ -1185,7 +1189,11 @@ impl Editor {
     }
     pub fn original(&self) -> Option<Rect> {
         self.drag.as_ref().and_then(|d| {
-            (!matches!(d.mode, Gesture::Create(..) | Gesture::Marquee(_))).then_some(d.bounds)
+            (!matches!(
+                d.mode,
+                Gesture::Create(..) | Gesture::Marquee(_) | Gesture::SerifMarquee(_)
+            ))
+            .then_some(d.bounds)
         })
     }
     fn begin(&mut self, start: Point, mode: Gesture, before: State) {
@@ -1212,7 +1220,8 @@ impl Editor {
             .filter(|_| anchors)
             .and_then(|id| self.falloff(&self.eval(id).path, &self.points));
         // Only a marquee may start without a selection.
-        let empty = matches!(mode, Gesture::Marquee(_)).then(|| Rect::from_points(start, start));
+        let empty = matches!(mode, Gesture::Marquee(_) | Gesture::SerifMarquee(_))
+            .then(|| Rect::from_points(start, start));
         if let Some(bounds) = self.bounds(true).or(empty) {
             self.drag = Some(Drag {
                 start,
@@ -1455,7 +1464,7 @@ impl Editor {
             d.retract = None
         }
         if let Gesture::Modal(modal) = &mut d.mode {
-            modal.follow(p, shift);
+            modal.follow(p, shift, bypass);
             self.drag_modal(&mut d);
             self.drag = Some(d);
             return;
@@ -1483,6 +1492,14 @@ impl Editor {
                         }
                     }
                 }
+            }
+            self.drag = Some(d);
+            return;
+        }
+        if let Gesture::SerifMarquee(m) = &mut d.mode {
+            if m.rect.is_some() || delta.hypot() >= m.clear {
+                m.rect = Some(Rect::from_points(d.start, p));
+                self.touch_serifs(m)
             }
             self.drag = Some(d);
             return;
@@ -1624,6 +1641,7 @@ impl Editor {
                 Gesture::BoxSelect(..)
                 | Gesture::Modal(_)
                 | Gesture::Marquee(_)
+                | Gesture::SerifMarquee(_)
                 | Gesture::Build(_)
                 | Gesture::Pivot(_)
                 | Gesture::Serif(_) => unreachable!(),
@@ -1835,6 +1853,9 @@ impl Editor {
             self.state = d.origin.unwrap_or(d.before);
             self.points = d.previous_points;
             self.grips = d.previous_grips;
+            if let Gesture::SerifMarquee(m) = d.mode {
+                (self.picks, self.tips) = (m.picks, m.tips)
+            }
             self.rebuild()
         }
     }
@@ -1863,6 +1884,12 @@ impl Editor {
         if let Gesture::Marquee(m) = d.mode {
             if m.rect.is_none() && m.frame.is_some() {
                 self.select(m.frame, m.extend)
+            }
+            return;
+        }
+        if let Gesture::SerifMarquee(m) = d.mode {
+            if m.rect.is_none() {
+                self.click_serifs(m)
             }
             return;
         }
