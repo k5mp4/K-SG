@@ -24,6 +24,7 @@
       <svg viewBox="0 0 24 24"><path d="m15 5 6 6-6 6m5-6H10q-7 0-7 8" /></svg>
     </button>
     <div class="space"></div>
+    <button data-language></button>
     <button id="theme" title="テーマを切り替える">
       <svg viewBox="0 0 24 24"><path d="M10 3A9 9 0 1 0 21 14 9 9 0 0 1 10 3Z" /></svg>
     </button>
@@ -152,6 +153,55 @@
     <button id="smart" title="Smart guides (M)">Smart guides</button><i></i><output></output>
   </footer>
   <dialog id="variations"></dialog>
+  <dialog id="welcome">
+    <svg
+      viewBox="0 0 400 180"
+      role="img"
+      aria-label="赤い枠の中で、ポインターが曲線の点を動かす Demo の見本"
+    >
+      <path class="shape">
+        <animate
+          attributeName="d"
+          dur="4.8s"
+          repeatCount="indefinite"
+          calcMode="spline"
+          keyTimes="0;.18;.42;.62;.86;1"
+          keySplines="0 0 1 1;.4 0 .2 1;0 0 1 1;.4 0 .2 1;0 0 1 1"
+          values="M70 150C110 150 140 118 200 118S290 150 330 150Z;M70 150C110 150 140 118 200 118S290 150 330 150Z;M70 150C110 150 140 52 200 52S290 150 330 150Z;M70 150C110 150 140 52 200 52S290 150 330 150Z;M70 150C110 150 140 118 200 118S290 150 330 150Z;M70 150C110 150 140 118 200 118S290 150 330 150Z"
+        />
+      </path>
+      <g transform="translate(200 118)">
+        <animateTransform
+          attributeName="transform"
+          type="translate"
+          dur="4.8s"
+          repeatCount="indefinite"
+          calcMode="spline"
+          keyTimes="0;.18;.42;.62;.86;1"
+          keySplines="0 0 1 1;.4 0 .2 1;0 0 1 1;.4 0 .2 1;0 0 1 1"
+          values="200 118;200 118;200 52;200 52;200 118;200 118"
+        />
+        <path class="handle" d="M-60 0H60" />
+        <circle cx="-60" r="4.5" />
+        <circle cx="60" r="4.5" />
+        <rect x="-5" y="-5" width="10" height="10" />
+        <path class="arrow" d="M0 0V17L4.4 13 7.4 19.5 10.4 18 7.5 11.8 13 11Z" />
+      </g>
+      <rect class="frame" x="1.5" y="1.5" width="397" height="177" />
+      <path class="tab" d="M170 0H230V15Q230 21 224 21H176Q170 21 170 15Z" />
+      <text x="200" y="14.5">Demo</text>
+    </svg>
+    <h2>K-SG へようこそ</h2>
+    <p>
+      ブラウザで試せるベクターエディタです。Tutorial を開くと、操作の手本（Demo）が自動で流れます。
+    </p>
+    <p>クリックやキー操作で Demo が止まり、続きからそのまま自分で試せます。</p>
+    <form method="dialog">
+      <button type="button" data-language></button><span class="space"></span
+      ><button value="skip">Skip</button
+      ><button value="start" class="primary">Start tutorial</button>
+    </form>
+  </dialog>
   <dialog id="feedback">
     <h2>Feedback</h2>
     <p id="about"></p>

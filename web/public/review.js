@@ -1,7 +1,8 @@
 // 操作レビューの台本を読み、GPUI 版の --review と同じ場面と Demo を再生する。
+import { english, t } from "./lang.js";
 const escape = (s) => String(s).replaceAll("&", "&amp;").replaceAll("<", "&lt;");
 const button = (label, step, title = "") =>
-  `<button data-step="${step}" title="${title}">${label}</button>`;
+  `<button data-step="${step}" title="${t(title)}">${label}</button>`;
 const keys = { left: "arrowleft", right: "arrowright", up: "arrowup", down: "arrowdown", space: " " };
 // 右パネルの数値。台本の語から、項目のセクションと名前を引く。
 const fields = {
@@ -52,6 +53,7 @@ export function createReview(host) {
     pressed = false,
     caption = "",
     label = "",
+    current = 0,
     failures = [];
   /** 待つ間に再生が止まったら、続きを実行しない。 */
   const wait = (ms) => {
@@ -66,17 +68,18 @@ export function createReview(host) {
     card.hidden = !scenes.length;
     if (!scene) {
       card.innerHTML =
-        `<strong>Tutorial</strong><p>${scenes.length} の場面で操作を試せます。場面を開くと Demo が流れ、操作すると止まります。どの場面からでも感想を送れます。</p>` +
+        `<strong>Tutorial</strong><p>${t(`${scenes.length} の場面で操作を試せます。場面を開くと Demo が流れ、操作すると止まります。どの場面からでも感想を送れます。`)}</p>` +
         `<div class="steps">${button("Start tutorial", "start") + button("Feedback", "feedback", "感想を送る")}</div>`;
       return;
     }
     card.innerHTML =
       `<div class="title"><strong>Tutorial ${at + 1} / ${scenes.length}</strong>${button("Close", "leave", "チュートリアルを終える")}</div>` +
-      `<select aria-label="場面を選ぶ">${scenes.map((s, k) => `<option value="${k}" ${k === at ? "selected" : ""}>${k + 1}. ${escape(s.title)}</option>`).join("")}</select>` +
+      `<select aria-label="${t("場面を選ぶ")}">${scenes.map((s, k) => `<option value="${k}" ${k === at ? "selected" : ""}>${k + 1}. ${escape(t(s.title))}</option>`).join("")}</select>` +
       `<div class="steps">${button("Prev", "prev") + button("Next", "next")}` +
       `${button("Reset", "reset", "この場面を最初の状態に戻す") + button("Demo", "demo", "操作の手本を再生する")}</div>` +
       `<div class="steps">${button("Feedback", "feedback", "この場面の感想を送る")}</div>` +
-      `<ol>${scene.hints.map((h) => `<li>${escape(h).replace(/`(.+?)`/g, "<kbd>$1</kbd>")}</li>`).join("")}</ol>`;
+      `<ol>${scene.hints.map((h) => `<li>${escape(t(h)).replace(/`(.+?)`/g, "<kbd>$1</kbd>")}</li>`).join("")}</ol>`;
+    mark(current);
   }
   /** 台本のポインター、説明、押したキーを重ねて見せる。 */
   function ghost() {
@@ -85,8 +88,8 @@ export function createReview(host) {
     const [badge, text, key, arrow] = show.children;
     show.classList.toggle("demo", demoing);
     badge.hidden = !demoing;
-    text.textContent = caption;
-    key.textContent = label;
+    text.textContent = t(caption);
+    key.textContent = t(label);
     text.hidden = !caption;
     key.hidden = !label;
     arrow.style.display = pointer ? "" : "none";
@@ -98,6 +101,7 @@ export function createReview(host) {
   }
   /** 案内の k 番目（1から）を目立たせる。0 ですべて元に戻す。 */
   function mark(k) {
+    current = k;
     card.querySelectorAll("li").forEach((li, i) => {
       if (i !== k - 1) return li.removeAttribute("aria-current");
       li.setAttribute("aria-current", "step");
@@ -223,7 +227,7 @@ export function createReview(host) {
         caption = rest;
         label = "";
         ghost();
-        return fast ? undefined : wait(1200 + 40 * rest.length);
+        return fast ? undefined : wait(1200 + (english() ? 20 : 40) * t(rest).length);
       case "step":
         return mark(+a);
       case "shot":
@@ -316,6 +320,7 @@ export function createReview(host) {
   /** 場面を開き直して準備を終え、手動の操作に渡す。demo のときは続けて手本を再生する。 */
   async function begin(next, demo = false) {
     stop();
+    if (!fast) host.started();
     at = next;
     const scene = scenes[at];
     playing = true;
@@ -360,12 +365,13 @@ export function createReview(host) {
     history.replaceState(null, "", location.pathname + location.search);
     render();
   }
+  const start = () => host.discard(() => begin(0, true));
   card.onclick = (e) => {
     const op = e.target.closest("button")?.dataset.step;
     if (!op) return;
     e.stopPropagation();
     const turn = (d) => begin((at + d + scenes.length) % scenes.length, true);
-    if (op === "start") host.discard(() => begin(0, true));
+    if (op === "start") start();
     else if (op === "prev") turn(-1);
     else if (op === "next") turn(1);
     else if (op === "leave") host.leave();
@@ -397,6 +403,8 @@ export function createReview(host) {
     blocks: (e) => playing && !e.script,
     reset: () => begin(at),
     ghost,
+    render,
+    start,
     leave,
     stop,
     interrupt,

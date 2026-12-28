@@ -28,7 +28,7 @@ cargo run --locked -p k-sg -- --review-capture
 
 ## 場面を追加する
 
-`reviews/<番号>-<名前>.review` と、`reviews/` に置いた .svg または .ksg を用意する。座標はドキュメント座標。`demo` より前には `title`、`open`、`try` だけを書く。図形の選択やツールの切り替えを `demo` より前で済ませると、案内だけを読んだ人が同じ状態にできないため、`try` の手順に書き、`demo` の `step` の下で実行する。守っていない台本はテストで失敗する。画面に出る title と try は日本語で書く。
+`reviews/<番号>-<名前>.review` と、`reviews/` に置いた .svg または .ksg を用意する。座標はドキュメント座標。`demo` より前には `title`、`open`、`try` だけを書く。図形の選択やツールの切り替えを `demo` より前で済ませると、案内だけを読んだ人が同じ状態にできないため、`try` の手順に書き、`demo` の `step` の下で実行する。守っていない台本はテストで失敗する。画面に出る title と try は日本語で書く。title、try、say を足すか変えたら、同じ文の英語を `web/public/en.js` に書く。漏れは `web` フォルダーの `npm test` で見つかる。
 
 | 行 | 動作 |
 |---|---|

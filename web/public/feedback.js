@@ -1,4 +1,5 @@
 // 感想と画面の画像をサーバーに送る。画像は送る前に必ず見せ、外すこともできる。
+import { t } from "./lang.js";
 import { marker } from "./marks.js";
 
 const $ = (id) => document.getElementById(id);
@@ -24,7 +25,7 @@ const png = (canvas) =>
   new Promise((done, fail) =>
     canvas.toBlob((blob) => (blob ? done(blob) : fail(Error("画像にできませんでした"))), "image/png"),
   );
-/** 画面の写し。画面共有の許可を求めずに済むよう、ページの要素から組み立てる。 */
+/** 画面の写しと、写した範囲。画面共有の許可を求めずに済むよう、ページの要素から組み立てる。 */
 async function picture() {
   const css = (await (await fetch("./style.css")).text()).replaceAll(":root", "html");
   const body = document.body.cloneNode(true);
@@ -61,14 +62,52 @@ async function picture() {
     out.width,
     out.height,
   );
-  return out;
+  return [out, new DOMRect(0, 0, w, h)];
 }
 /** 画面を写せないブラウザでは、キャンバスだけを写す。 */
 function canvasOnly() {
   const canvas = document.querySelector("canvas");
   const [out, ctx] = sheet(canvas.width, canvas.height, Math.min(1, FAR / canvas.width));
   ctx.drawImage(canvas, 0, 0, out.width, out.height);
-  return out;
+  return [out, canvas.getBoundingClientRect()];
+}
+/** 撮った画像が、画面全体から入力欄の画像の位置まで縮むように見せる。 */
+async function arrive(dialog, shot, from) {
+  dialog.querySelectorAll(":scope > .taken").forEach((node) => node.remove());
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  dialog.scrollTop = 0;
+  const to = $("shot").getBoundingClientRect();
+  const picture = document.createElement("canvas");
+  [picture.width, picture.height] = [shot.width, shot.height];
+  picture.getContext("2d").drawImage(shot, 0, 0);
+  const flash = document.createElement("i");
+  const place = (node, { x, y, width, height }) => {
+    node.className = "taken";
+    node.style.cssText = `left:${x}px;top:${y}px;width:${width}px;height:${height}px`;
+  };
+  place(picture, to);
+  place(flash, new DOMRect(0, 0, innerWidth, innerHeight));
+  const rest = [...dialog.children];
+  dialog.append(picture, flash);
+  const full = `translate(${from.x - to.x}px,${from.y - to.y}px) scale(${from.width / to.width},${from.height / to.height})`;
+  const late = { duration: 260, delay: 460, fill: "backwards", easing: "ease-out" };
+  const moves = [
+    picture.animate(
+      [
+        { transform: full, offset: 0 },
+        { transform: full, offset: 0.24, easing: "cubic-bezier(.45,0,.1,1)" },
+        { transform: "none", offset: 1 },
+      ],
+      { duration: 760 },
+    ),
+    flash.animate([{ opacity: 0.85 }, { opacity: 0 }], { duration: 280, fill: "forwards" }),
+    dialog.animate([{ backgroundColor: "transparent", borderColor: "transparent" }, {}], late),
+    dialog.animate([{ opacity: 0 }, {}], { ...late, pseudoElement: "::backdrop" }),
+    ...rest.map((node) => node.animate([{ opacity: 0 }, {}], late)),
+  ];
+  await Promise.allSettled(moves.map((move) => move.finished));
+  picture.remove();
+  flash.remove();
 }
 
 const marks = marker($("shot"), $("marks"));
@@ -78,11 +117,11 @@ export async function openFeedback(context, sent) {
   const dialog = $("feedback");
   if (opening || dialog.open) return;
   opening = true;
-  const shot = await picture().catch(canvasOnly);
+  const [shot, from] = await picture().catch(canvasOnly);
   opening = false;
   const about = context();
   const [text, attach, status, send] = ["comment", "attach", "sendStatus", "send"].map($);
-  $("about").textContent = about.title ? `${about.scene}　${about.title}` : about.scene;
+  $("about").textContent = about.title ? `${about.scene}　${t(about.title)}` : about.scene;
   marks.open(shot);
   attach.checked = true;
   status.textContent = "";
@@ -108,7 +147,7 @@ export async function openFeedback(context, sent) {
     e.preventDefault();
     if (sending || !text.value.trim()) return;
     sending = send.disabled = true;
-    status.textContent = "送信しています…";
+    status.textContent = t("送信しています…");
     try {
       const body = new FormData();
       body.set(
@@ -142,13 +181,15 @@ export async function openFeedback(context, sent) {
       sent();
     } catch (error) {
       const known = error.constructor === Error && error.message;
-      status.textContent =
-        known || "送信できませんでした。入力した内容は残っています。もう一度 Send を押してください。";
+      status.textContent = t(
+        known || "送信できませんでした。入力した内容は残っています。もう一度 Send を押してください。",
+      );
     }
     sending = false;
     ready();
   };
   dialog.showModal();
+  arrive(dialog, shot, from);
   // 狭い画面では、キーボードが画像を隠さないように入力欄を選ばない。
   if (innerWidth > 750) text.focus();
 }

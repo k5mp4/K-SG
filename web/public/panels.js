@@ -1,3 +1,4 @@
+import { t } from "./lang.js";
 const $ = (id) => document.getElementById(id);
 const escape = (s) =>
   String(s).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll('"', "&quot;");
@@ -56,7 +57,7 @@ function tree(paths, groups) {
         <b style="color:${frame ? "inherit" : p.fill || p.stroke || "inherit"};font-size:17px">${icon}</b>
         <span>${escape(p.name)}</span>${p.mask ? "<em>Mask</em>" : ""}
       </button>
-      <button data-action="visible" data-arg="${p.id}" title="表示を切り替える" class="eye ${p.hidden ? "off" : ""}">${p.hidden ? "○" : "●"}</button>
+      <button data-action="visible" data-arg="${p.id}" title="${t("表示を切り替える")}" class="eye ${p.hidden ? "off" : ""}">${p.hidden ? "○" : "●"}</button>
     </div>${frame && expand ? branch(p.id, depth + 1) : ""}`
         );
       })
@@ -79,7 +80,7 @@ function contents(s, tool, p, count, options) {
     const entries = s.fields
       .map(([group, label, v, step, fx], k) =>
         group === section && fx === index
-          ? `<label class="field" title="横ドラッグで調整、ダブルクリックで入力">${escape(label)}
+          ? `<label class="field" title="${t("横ドラッグで調整、ダブルクリックで入力")}">${escape(label)}
       <input data-field="${k}" aria-label="${escape(section + " " + label)}" value="${fmt(v, step)}"></label>`
           : "",
       )
@@ -140,7 +141,7 @@ function contents(s, tool, p, count, options) {
       html += section(
         "Check",
         pair("Next", "nextProblem", "Close", "dismiss") +
-          (s.problems.length ? "" : "<p>問題は見つかりませんでした。</p>") +
+          (s.problems.length ? "" : `<p>${t("問題は見つかりませんでした。")}</p>`) +
           s.problems
             .map(
               ([name, , kept], k) =>
@@ -194,7 +195,7 @@ function contents(s, tool, p, count, options) {
                   button("Corner", "smoothTurn", 0, !s.smoothTurn),
                   button("Smooth", "smoothTurn", 1, s.smoothTurn),
                 ))
-        : "<p>接している図形を2つ選択してください。</p>",
+        : `<p>${t("接している図形を2つ選択してください。")}</p>`,
     );
   if (count > 1 || p.group) {
     html += section(
@@ -256,7 +257,7 @@ function contents(s, tool, p, count, options) {
   if (s.edits)
     html += section(
       "Edits",
-      `<p>点の編集 ${s.edits[0]}か所${s.edits[1] ? `、保留 ${s.edits[1]}か所。角の数を戻すと復活します。` : ""}</p>` +
+      `<p>${t(`点の編集 ${s.edits[0]}か所`)}${s.edits[1] ? t(`、保留 ${s.edits[1]}か所。角の数を戻すと復活します。`) : ""}</p>` +
         (s.edits[1] ? row(button("Discard waiting", "discardEdits")) : "") +
         pair("Reset edits", "resetEdits", "Make path", "makePath"),
     );
@@ -306,7 +307,7 @@ function contents(s, tool, p, count, options) {
     if (count === 1) html += section("Path", row(button("Make path", "makePath")));
     html += section(
       "Parts",
-      (s.copy?.[0] > 1 ? `<p>コピー ${s.copy[0]}個が連動</p>` : "") +
+      (s.copy?.[0] > 1 ? `<p>${t(`コピー ${s.copy[0]}個が連動`)}</p>` : "") +
         pair("Make part", "part", "Detach", "detach") +
         row(
           button("Make unique", "unique"),
@@ -330,7 +331,7 @@ export function renderPanels(state, tool, options) {
   const p = paths.find((p) => p.id === s.primary);
   const heading =
     count > 1
-      ? count + " 件を選択中"
+      ? t(`${count} 件を選択中`)
       : p
         ? `<span class="swatch" style="background:${p.fill || p.stroke || "transparent"}"></span><input id="rename" aria-label="Name" value="${escape(p.name)}">`
         : "Properties";

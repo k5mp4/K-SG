@@ -671,6 +671,7 @@ nav {
   box-shadow: -19px 0 0 var(--accent);
 }
 #review kbd {
+  margin: 0 2px;
   padding: 0 4px 1px;
   border-radius: 4px;
   font: inherit;
@@ -782,6 +783,88 @@ main > #review:not([hidden]) {
 }
 #panel .row.problem button {
   padding: 0 4px;
+}
+#welcome {
+  width: 440px;
+}
+#welcome svg {
+  display: block;
+  width: 100%;
+  border-radius: 7px;
+  background: var(--stage);
+}
+#welcome .shape,
+#welcome .handle {
+  fill: #4147eb;
+  stroke: #8a90ff;
+}
+#welcome :is(circle, g rect) {
+  fill: white;
+  stroke: #4147eb;
+  stroke-width: 1.6;
+}
+#welcome .arrow {
+  fill: #17191f;
+  stroke: white;
+  stroke-width: 1.6;
+}
+#welcome .frame {
+  fill: none;
+  stroke: #d92632;
+  stroke-width: 3;
+}
+#welcome .tab {
+  fill: #d92632;
+}
+#welcome text {
+  fill: white;
+  font-size: 11px;
+  font-weight: 700;
+  text-anchor: middle;
+}
+#welcome h2 {
+  margin-top: 14px;
+  padding: 0;
+  min-height: 0;
+  border: 0;
+  font-size: 18px;
+}
+#welcome p {
+  margin: 8px 0 0;
+  line-height: 1.7;
+}
+#welcome form {
+  margin-top: 16px;
+}
+#review.nudge {
+  animation: nudge 1.1s ease-in-out 3;
+}
+@keyframes nudge {
+  50% {
+    box-shadow: inset 0 0 0 3px var(--accent);
+  }
+}
+#review [data-step="start"] {
+  color: white;
+  background: var(--accent);
+}
+#review [data-step="start"]:hover {
+  color: white;
+  filter: brightness(1.14);
+}
+/* 撮った画像が縮んで入力欄に収まる動き。 */
+.taken {
+  position: fixed;
+  z-index: 1;
+  margin: 0;
+  transform-origin: 0 0;
+  pointer-events: none;
+  border-radius: 6px;
+  box-shadow: 0 10px 40px #0005;
+}
+i.taken {
+  border-radius: 0;
+  background: white;
 }
 #feedback {
   width: 480px;

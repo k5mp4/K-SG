@@ -102,7 +102,7 @@ try {
       await send("Runtime.addBinding", { name: "sendShot" });
       await send("Runtime.addBinding", { name: "sendDone" });
       await send("Page.addScriptToEvaluateOnNewDocument", { source: setup });
-      const url = `${home.origin}/?check=${encodeURIComponent(scene)}`;
+      const url = `${home.origin}/?lang=ja&check=${encodeURIComponent(scene)}`;
       await send("Page.navigate", { url });
     })().catch(fail);
   });
