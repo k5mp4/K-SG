@@ -74,6 +74,8 @@ cargo run --release -p k-sg-core --example measure
 
 ## K-SG Playground（ブラウザ試作版）
 
+[https://ksg.demo.ke-goworks.com](https://ksg.demo.ke-goworks.com) で公開しています。手元で動かす方法は次のとおりです。
+
 Rust と Node.js 22.19 以降がある環境で、リポジトリ直下から実行します。初回のみ rustup で WASM ターゲットを追加してください。
 
 ```powershell
@@ -98,5 +100,7 @@ npm run feedback delete <受付番号>      # 1件をデータベースと保存
 1件ごとに `<受付番号>/` へ `feedback.json` と `screenshot.png` を保存します。受付番号は送信した人の画面にも表示され、削除の依頼を受けたときに使います。公開中のデータベースには `feedback` の代わりに `feedback:public` を使い、保存先は `feedback/public/` になります。画像には画面に出ている図形や名前が写るので、`feedback/` と `.wrangler/` は Git に含めません。
 
 感想はデータベースから1年後に自動で削除します。ダウンロードした写しも、1年を過ぎたものは次に `npm run feedback` か `npm run feedback:public` を実行したときに、それぞれの保存先から削除します。残したい内容は別の場所に書き写してください。
+
+公開中の Playground を更新するときは、`npm run check` と `npm test` を通してから `npm run deploy` を実行します。WASM の再ビルドも同時に行います。`web/migrations/` にファイルを足したときは、先に `npm run db:setup:public` を実行します。問題があれば `npx wrangler rollback` で前の版に戻せますが、データベースは戻りません。
 
 [操作方法](docs/INTERACTION.md)と[対応範囲](docs/ROADMAP.md)を参照してください。

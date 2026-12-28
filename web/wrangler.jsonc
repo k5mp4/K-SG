@@ -4,6 +4,10 @@
   "main": "worker.js",
   "compatibility_date": "2026-12-01",
   "send_metrics": false,
+  // 公開先。DNS と証明書は Cloudflare が用意する。ほかの URL からは開けないようにする。
+  "routes": [{ "pattern": "ksg.demo.ke-goworks.com", "custom_domain": true }],
+  "workers_dev": false,
+  "preview_urls": false,
   // このフォルダーの中身だけが公開される。
   "assets": { "directory": "public" },
   "d1_databases": [
@@ -11,8 +15,8 @@
       // Worker のプログラムからは env.DB という名前で使う。
       "binding": "DB",
       "database_name": "k-sg-feedback",
-      // 公開用のデータベースを作ると発行される番号。手元で試す間は使わない。
-      "database_id": "00000000-0000-0000-0000-000000000000"
+      // 公開用のデータベースの番号。これだけでは接続できないので、公開しても問題ない。
+      "database_id": "75c347e5-d98f-423b-833f-189041e06ed1"
     }
   ],
   // 同じ IP アドレスから1分に3件まで。Cloudflare の拠点ごとに数える。

@@ -10,6 +10,9 @@
     "feedback": "node feedback.mjs",
     "feedback:public": "node feedback.mjs --remote",
     "db:setup": "wrangler d1 migrations apply k-sg-feedback --local",
+    "db:setup:public": "wrangler d1 migrations apply k-sg-feedback --remote",
+    "predeploy": "pwsh -NoProfile -File build.ps1",
+    "deploy": "wrangler deploy",
     "db": "wrangler d1 execute k-sg-feedback --local --command"
   },
   "devDependencies": {
