@@ -1,0 +1,34 @@
+title 対称を作る・軸を動かす
+open lopsided.svg
+try 青い形を選び、右の Symmetry で Mirror を押します。
+try 形の左右にポインターを重ねると、残る側と結果が紫で見えます。クリックで決まります。
+try 軸の両端のひし形をドラッグすると、残した側は動かず、幅が変わります。
+try 上下にポインターを重ねると、上下対称になります。
+click 300 350
+demo
+symmetry mirror
+move 170 350
+shot 1-left-stays
+move 440 350
+shot 2-right-stays
+move 300 160
+shot 3-top-stays
+move 170 350
+click 170 350
+shot 4-mirrored
+down 306 69
+drag 356 69
+shot 5-axis
+up
+axis 80
+shot 6-angle
+key ctrl-z
+key a
+down 120 270
+drag 90 230
+shot 7-points
+up
+key ctrl-z
+key ctrl-z
+key ctrl-z
+expect unchanged

@@ -8,12 +8,16 @@ pub(super) enum Wrap {
     Plain,
     Mask,
     Metaball(Metaball),
+    Morph(Morph),
+    /// The first copy of a part, which may hold a single shape.
+    Part,
 }
 #[derive(Clone, Default)]
 pub(super) struct Copied {
     pub items: Vec<Item>,
     pub effects: Vec<Combination>,
     pub groups: Groups,
+    pub relations: Vec<Tie>,
 }
 
 impl Editor {
@@ -35,7 +39,7 @@ impl Editor {
     }
     /// Shown items of a group, and its mask even while that is hidden, because
     /// it has to stay with them.
-    fn members(&self, group: Id) -> Vec<Id> {
+    pub(super) fn members(&self, group: Id) -> Vec<Id> {
         self.doc()
             .items()
             .filter(|i| {
@@ -47,6 +51,9 @@ impl Editor {
     }
     /// Everything that a click on this item selects.
     pub fn unit(&self, id: Id) -> Vec<Id> {
+        if !self.index.slots.contains_key(&id) {
+            return vec![];
+        }
         self.unit_group(id)
             .map_or_else(|| vec![id], |g| self.members(g))
     }
@@ -74,6 +81,7 @@ impl Editor {
         };
         self.select(None, false);
         self.scope = Some(g);
+        self.passing = false;
         self.select(Some(id), false);
         true
     }
@@ -99,7 +107,8 @@ impl Editor {
             self.select(None, false)
         }
         if self.index.slots.contains_key(&id) {
-            self.scope = self.item(id).group
+            self.scope = self.item(id).group;
+            self.passing = false
         }
         self.select(Some(id), extend)
     }
@@ -114,12 +123,13 @@ impl Editor {
             let Some(Some(g)) = units.next() else {
                 return container;
             };
-            if !units.all(|u| u == Some(g))
-                || self
+            // What is chosen inside of a copy never means the copy itself.
+            let whole = self.entered_copy() != Some(g)
+                && self
                     .members(g)
                     .iter()
-                    .all(|id| self.selected().contains(id))
-            {
+                    .all(|id| self.selected().contains(id));
+            if !units.all(|u| u == Some(g)) || whole {
                 return container;
             }
             container = Some(g)
@@ -158,10 +168,22 @@ impl Editor {
     }
 
     pub(super) fn wrap(&mut self, kind: Wrap) -> Result<(), &'static str> {
+        let (before, _) = self.bundle(kind)?;
+        self.commit(before);
+        self.rebuild();
+        Ok(())
+    }
+    /// Put a group around the selection, without the history entry. Returns the
+    /// state before and the group.
+    pub(super) fn bundle(&mut self, kind: Wrap) -> Result<(State, Id), &'static str> {
         self.cancel();
         let mask = kind == Wrap::Mask;
         let metaball = match kind {
             Wrap::Metaball(m) => Some(m),
+            _ => None,
+        };
+        let morph = match kind {
+            Wrap::Morph(m) => Some(m),
             _ => None,
         };
         let Some(&top) = self
@@ -188,7 +210,10 @@ impl Editor {
                 .map_or(Layer::Item(id), Layer::Group)
         };
         let units: HashSet<_> = self.selected().iter().map(|&id| unit(id)).collect();
-        if units.len() < 2 && metaball.is_none() {
+        if morph.is_some() && units.len() != 2 {
+            return Err("Blend には図形を2つ選択してください");
+        }
+        if units.len() < 2 && metaball.is_none() && kind != Wrap::Part {
             return Err(if mask {
                 "切り抜く図形と、その手前に置いたマスク用の図形を選択してください"
             } else {
@@ -224,10 +249,14 @@ impl Editor {
                     Wrap::Plain => format!("Group {g:02}"),
                     Wrap::Mask => format!("Mask {g:02}"),
                     Wrap::Metaball(_) => format!("Metaball {g:02}"),
+                    Wrap::Morph(_) => format!("Blend {g:02}"),
+                    Wrap::Part => String::new(),
                 },
                 parent: container,
                 mask: mask.then_some(top),
                 metaball,
+                morph,
+                part: None,
             },
         );
         for u in units {
@@ -247,9 +276,7 @@ impl Editor {
         rest.splice(at..at, moved);
         *items = rest.into_iter().map(|(_, i)| i).collect();
         self.scope = container;
-        self.commit(before);
-        self.rebuild();
-        Ok(())
+        Ok((before, g))
     }
     pub fn group(&mut self) -> Result<(), &'static str> {
         self.wrap(Wrap::Plain)
@@ -325,9 +352,7 @@ impl Editor {
             .collect();
         let before = self.state.clone();
         let hide = ids.iter().any(|&id| !self.item(id).hidden);
-        for &id in &ids {
-            self.edit(id).hidden = hide
-        }
+        self.hide(&ids, hide);
         if self.selected().iter().any(|&id| self.hidden(id)) {
             self.state.selection.clear()
         }
@@ -392,7 +417,8 @@ impl Editor {
     pub(super) fn copied(&self) -> Copied {
         let ids = self.expanded();
         // A group is copied if nothing shown stays behind.
-        let whole = |g: Id| self.members(g).iter().all(|id| ids.contains(id));
+        let entered = self.entered_copy();
+        let whole = |g: Id| entered != Some(g) && self.members(g).iter().all(|id| ids.contains(id));
         let mut groups = Groups::new();
         let mut partial = HashSet::new();
         for &id in &ids {
@@ -412,6 +438,10 @@ impl Editor {
             .filter(|fx| fx.sources.iter().all(|id| ids.contains(id)))
             .cloned()
             .collect();
+        let relations = self.doc().relations.iter();
+        let relations = relations.filter(|t| t.items().all(|id| ids.contains(&id)));
+        let relations = relations.cloned().collect();
+        let mut shifts = HashMap::new();
         let items = self
             .doc()
             .items()
@@ -419,16 +449,24 @@ impl Editor {
             .cloned()
             .map(|mut i| {
                 if i.parent.is_some_and(|p| !ids.contains(&p)) {
-                    i.rect = self.eval(i.id).rect;
+                    let r = self.eval(i.id).rect;
+                    shifts.insert(i.id, r.origin() - i.rect.origin());
+                    i.rect = r;
                     i.parent = None
                 }
                 i
             })
             .collect();
+        for copy in groups.values_mut().filter_map(|g| g.part.as_mut()) {
+            if let Some(&shift) = copy.ids.values().find_map(|id| shifts.get(id)) {
+                copy.at = Affine::translate(shift) * copy.at
+            }
+        }
         Copied {
             items,
             effects,
             groups,
+            relations,
         }
     }
     /// The point that decides which frame a group belongs to.
@@ -476,6 +514,7 @@ impl Editor {
             items,
             effects,
             mut groups,
+            relations,
         } = copied;
         if items.is_empty() || items.iter().any(|i| !i.valid()) {
             return false;
@@ -528,12 +567,20 @@ impl Editor {
                 p => p.filter(|p| stay && self.state.doc.groups.contains_key(p)),
             };
             new.mask = group.mask.and_then(|m| ids.get(&m).copied());
+            if let Some(copy) = &mut new.part {
+                let known = copy.ids.iter();
+                copy.ids = known
+                    .filter_map(|(&d, id)| Some((d, *ids.get(id)?)))
+                    .collect()
+            }
             self.state.doc.groups.insert(ids[g], new);
         }
         self.state.selection.clear();
         let mut joined: Vec<(Id, Id)> = Vec::new();
+        let mut shifts = HashMap::new();
         for mut i in items {
             let (top, host) = around(i.group);
+            let start = i.rect.origin();
             i.id = ids[&i.id];
             if i.kind.frame() && i.name.len() < 230 {
                 i.name = format!("{} · {}", i.name, i.id)
@@ -563,6 +610,7 @@ impl Editor {
             if let Some(h) = host {
                 joined.push((h, i.id))
             }
+            shifts.insert(i.id, i.rect.origin() - start);
             self.state.doc.items.push(Arc::new(i));
         }
         // Keep each group in one piece in the stacking order.
@@ -598,6 +646,15 @@ impl Editor {
                 self.state.doc.combinations.push(fx)
             }
         }
+        for mut tie in relations {
+            tie.id = self.state.doc.alloc();
+            for t in &mut tie.targets {
+                t.item = ids[&t.item]
+            }
+            self.state.doc.relations.push(tie)
+        }
+        let new: Vec<_> = groups.keys().map(|g| ids[g]).collect();
+        self.settle_new(&new, &shifts);
         self.rebuild();
         true
     }

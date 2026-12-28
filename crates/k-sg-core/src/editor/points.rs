@@ -9,7 +9,7 @@ pub(super) struct Origin {
     /// Bounds are in the coordinates of the basis, wherever the shape is now.
     versions: Vec<(Kind, Rect)>,
 }
-fn between(a: Rect, b: Rect) -> kurbo::Affine {
+pub(super) fn between(a: Rect, b: Rect) -> kurbo::Affine {
     // Straight paths may have no width to compare.
     let ratio = |a: f64, b: f64| if a > 1e-9 { b / a } else { 1. };
     let scale = (ratio(a.width(), b.width()), ratio(a.height(), b.height()));

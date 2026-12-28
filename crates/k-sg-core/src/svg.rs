@@ -128,7 +128,13 @@ impl Editor {
                 Some([fill, stroke]) => (fill, stroke),
                 None => (&e.fill_area, &e.stroke_area),
             };
-            let outline = e.merged_area().map(metaball::trace);
+            let outline = if let Some(g) = merged
+                && self.doc().groups.get(&g).is_some_and(|g| g.morph.is_some())
+            {
+                self.morph_path(g).cloned()
+            } else {
+                e.merged_area().map(metaball::trace)
+            };
             let a = i.appearance;
             let (cap, join) = (
                 format!("{:?}", a.cap).to_lowercase(),

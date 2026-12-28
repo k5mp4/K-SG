@@ -1,0 +1,45 @@
+title アンカーの種類
+open curves.svg
+try 点をクリックして、右の Corner、Smooth、Symmetric、Auto を押します。点の形が変わります。
+try それぞれの点のハンドルをドラッグし、反対側の動き方を見比べます。
+try Auto の点の隣の点を動かすと、ハンドルが自動で追従します。
+try 種類を選んでいない点の Alt＋ドラッグは、片側だけを曲げて Corner にします。
+click 350 300
+key a
+demo
+click 400 120
+kind corner
+down 560 120
+drag 540 40
+shot 1-corner
+key escape
+up
+kind symmetric
+down 585 120
+drag 500 60
+shot 2-symmetric
+up
+click 720 240
+kind smooth
+click 640 520
+kind auto
+down 400 430
+drag 420 340
+shot 3-auto
+up
+key ctrl-z
+key ctrl-z
+key ctrl-z
+key ctrl-z
+key ctrl-z
+key ctrl-z
+expect unchanged
+# Alt bends one side, and the anchor stays a corner.
+hold alt
+down 560 120
+drag 540 40
+up
+hold none
+shot 4-alt-corner
+key ctrl-z
+expect unchanged

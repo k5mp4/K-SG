@@ -48,7 +48,16 @@ impl Render for Tip {
             .px(px(9.))
             .text_color(rgb(0xffffff))
             .text_size(px(12.))
-            .child(self.0.clone())
+            .max_w(px(300.))
+            .children(self.0.lines().map(str::to_owned))
+    }
+}
+/// Explain a control while the pointer rests on it.
+pub(crate) fn tip(text: impl Into<String>) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView {
+    let text = text.into();
+    move |_, cx| {
+        let text = text.clone();
+        cx.new(|_| Tip(text)).into()
     }
 }
 fn row() -> Div {
@@ -70,6 +79,23 @@ impl Studio {
             .w(px(21.))
             .child(icon(glyph, color, 14.))
     }
+    /// Stays out of the way until the pointer is on the line, unless hidden.
+    fn eye(&self, id: Id, hidden: bool, a: Action, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme();
+        let (glyph, color) = if hidden {
+            (CLOSED, t.accent)
+        } else {
+            (EYE, t.muted)
+        };
+        self.button(cx, format!("eye{id}"), a)
+            .w(px(26.))
+            .px_0()
+            .when(!hidden, |b| {
+                b.opacity(0.)
+                    .group_hover(format!("line{id}"), |s| s.opacity(1.))
+            })
+            .child(icon(glyph, color, 15.))
+    }
     fn group_row(&self, id: Id, depth: usize, chosen: bool, cx: &mut Context<Self>) -> Div {
         let t = self.theme();
         let group = &self.editor.doc().groups()[&id];
@@ -81,9 +107,12 @@ impl Studio {
         } else {
             t.ink
         };
-        let glyph = if group.mask.is_some() {
+        let linked = group.part.is_some();
+        let glyph = if linked {
+            PART
+        } else if group.mask.is_some() {
             MASK
-        } else if group.metaball.is_some() {
+        } else if group.metaball.is_some() || group.morph.is_some() {
             METABALL
         } else {
             STACK
@@ -99,7 +128,15 @@ impl Studio {
             .text_size(px(12.5))
             .rounded(px(4.))
             .when(!chosen, |b| b.hover(move |s| s.bg(rgb(t.field))))
-            .child(icon(glyph, color, 15.))
+            .child(icon(
+                glyph,
+                if linked && !hidden {
+                    self.part_color()
+                } else {
+                    color
+                },
+                15.,
+            ))
             .child(div().truncate().flex_1().child(group.name.clone()))
             .on_mouse_down(
                 MouseButton::Left,
@@ -107,7 +144,10 @@ impl Studio {
                     if s.editor.group_hidden(id) {
                         return;
                     }
-                    let keep = matches!(s.tool, Tool::Build | Tool::Pivot | Tool::Serif);
+                    let keep = matches!(
+                        s.tool,
+                        Tool::Build | Tool::Pivot | Tool::Serif | Tool::Width
+                    );
                     let tool = if keep { s.tool } else { Tool::Select };
                     s.act(Action::Tool(tool), w, cx);
                     s.editor.select_group(id, e.modifiers.shift);
@@ -122,19 +162,11 @@ impl Studio {
             .h(px(31.))
             .rounded(px(5.))
             .pl(Self::indent(depth))
+            .group(format!("line{id}"))
             .when(chosen, |b| b.bg(rgb(t.selected)))
             .child(self.fold_button(id, color, cx))
             .child(title)
-            .child(
-                self.button(cx, format!("eye{id}"), Action::GroupVisibility(id))
-                    .w(px(26.))
-                    .px_0()
-                    .child(icon(
-                        if hidden { CLOSED } else { EYE },
-                        if hidden { t.accent } else { t.muted },
-                        15.,
-                    )),
-            )
+            .child(self.eye(id, hidden, Action::GroupVisibility(id), cx))
     }
     fn layer_row(&self, id: Id, depth: usize, cx: &mut Context<Self>) -> Div {
         let t = self.theme();
@@ -149,7 +181,7 @@ impl Studio {
             t.ink
         };
         let frame = i.kind.frame();
-        let symbol = match i.kind {
+        let symbol = match *i.made_from().0 {
             Kind::Frame { .. } => FRAME,
             Kind::Ellipse => ELLIPSE,
             Kind::Rectangle { .. } => RECT,
@@ -162,6 +194,7 @@ impl Studio {
             .h(px(31.))
             .rounded(px(5.))
             .pl(Self::indent(depth))
+            .group(format!("line{id}"))
             .when(active, |b| b.bg(rgb(t.selected)))
             .when(!active && self.hover == Some(id), |b| b.bg(rgb(t.field)));
         if frame && !self.editor.children(id).is_empty() {
@@ -224,7 +257,7 @@ impl Studio {
                     // These tools work on the selection, so keep them while choosing it.
                     let keep = matches!(
                         s.tool,
-                        Tool::Direct | Tool::Build | Tool::Pivot | Tool::Serif
+                        Tool::Direct | Tool::Build | Tool::Pivot | Tool::Serif | Tool::Width
                     );
                     s.act(
                         Action::Tool(if keep { s.tool } else { Tool::Select }),
@@ -238,16 +271,8 @@ impl Studio {
                     cx.notify()
                 }),
             );
-        line.child(title).child(
-            self.button(cx, format!("eye{id}"), Action::Visibility(id))
-                .w(px(26.))
-                .px_0()
-                .child(icon(
-                    if i.hidden { CLOSED } else { EYE },
-                    if i.hidden { t.accent } else { t.muted },
-                    15.,
-                )),
-        )
+        line.child(title)
+            .child(self.eye(id, i.hidden, Action::Visibility(id), cx))
     }
     pub fn layer_panel(&mut self, cx: &mut Context<Self>) -> Div {
         let t = self.theme();
@@ -279,17 +304,17 @@ impl Studio {
             .flex_none()
             .border_t_1()
             .border_color(rgb(t.edge));
-        for (name, glyph, cmd) in [
-            ("Raise", RAISE, Command::Raise),
-            ("Lower", LOWER, Command::Lower),
-            ("Duplicate", DUPLICATE, Command::Duplicate),
+        for (name, key, glyph, cmd) in [
+            ("Raise", "Ctrl ]", RAISE, Command::Raise),
+            ("Lower", "Ctrl [", LOWER, Command::Lower),
+            ("Duplicate", "Ctrl D", DUPLICATE, Command::Duplicate),
         ] {
             footer = footer.child(
                 self.button(cx, name, Action::Edit(cmd))
                     .px_0()
                     .size(px(28.))
                     .child(icon(glyph, t.muted, 16.))
-                    .tooltip(move |_, cx| cx.new(|_| Tip(name.into())).into()),
+                    .tooltip(tip(format!("{name}   {key}"))),
             )
         }
         footer = footer.child(div().flex_1()).child(
@@ -313,14 +338,7 @@ impl Studio {
                     .border_b_1()
                     .border_color(rgb(t.edge))
                     .child(icon(STACK, t.muted, 16.))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Layers"))
-                    .child(div().flex_1())
-                    .child(
-                        div()
-                            .text_color(rgb(t.muted))
-                            .text_size(px(12.))
-                            .child(n.to_string()),
-                    ),
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Layers")),
             )
             .child(
                 div()
@@ -338,6 +356,7 @@ impl Studio {
                     })
                     .when(n > 0, |b| b.child(list)),
             )
+            .children(self.parts_panel(cx))
             .child(footer)
     }
 
@@ -402,9 +421,10 @@ impl Studio {
         for (tool, d, key) in [
             (Tool::Select, POINTER, "V"),
             (Tool::Direct, DIRECT, "A"),
-            (Tool::Build, BUILD, "⇧M"),
-            (Tool::Pivot, PIVOT, "⇧R"),
-            (Tool::Serif, SERIF, "⇧S"),
+            (Tool::Build, BUILD, "Shift M"),
+            (Tool::Pivot, PIVOT, "Shift R"),
+            (Tool::Serif, SERIF, "Shift S"),
+            (Tool::Width, WIDTH, "W"),
             (Tool::Pan, HAND, "H"),
             (Tool::Pen, PEN, "P"),
             (Tool::Frame, FRAME, "F"),
@@ -419,28 +439,9 @@ impl Studio {
                     .px_0()
                     .size(px(32.))
                     .rounded(px(7.))
-                    .relative()
                     .when(active, |b| b.bg(rgb(t.accent)))
-                    // Make room for the longer key names.
-                    .when(key.len() > 1, |b| b.pr(px(5.)).pb(px(6.)))
-                    .child(icon(
-                        d,
-                        if active { 0xffffff } else { t.ink },
-                        if key.len() > 1 { 17. } else { 20. },
-                    ))
-                    .child(
-                        div()
-                            .absolute()
-                            .right(px(3.))
-                            .bottom(px(1.))
-                            .text_size(px(8.))
-                            .text_color(rgb(if active { 0xffffff } else { t.muted }))
-                            .child(key),
-                    )
-                    .tooltip(move |_, cx| {
-                        cx.new(|_| Tip(format!("{}   {}", tool.name(), key.replace('⇧', "Shift "))))
-                            .into()
-                    }),
+                    .child(icon(d, if active { 0xffffff } else { t.ink }, 20.))
+                    .tooltip(tip(format!("{}   {key}", tool.name()))),
             )
         }
         bar = bar.child(self.separator());
@@ -460,7 +461,7 @@ impl Studio {
                     .size(px(28.))
                     .when(active, |b| b.bg(rgb(t.selected)))
                     .child(icon(d, if active { t.accent } else { t.muted }, 17.))
-                    .tooltip(move |_, cx| cx.new(|_| Tip(label.into())).into()),
+                    .tooltip(tip(label)),
             )
         }
         dock.child(bar)
@@ -477,7 +478,7 @@ mod tests {
         for key in [
             DIRECT, PEN, CURVE, EYE, CLOSED, RAISE, LOWER, DUPLICATE, DOWN, UP, NEXT, STACK,
             POINTER, FRAME, RECT, ELLIPSE, RADIAL, SUPER, HAND, UNDO, REDO, EXPORT, THEME, GRID,
-            SNAP, LOGO, BUILD, PIVOT, SERIF, MASK, METABALL,
+            SNAP, LOGO, BUILD, PIVOT, SERIF, MASK, METABALL, PART,
         ]
         .into_iter()
         .chain(PRESETS.map(Tool::name))

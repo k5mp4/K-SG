@@ -16,11 +16,17 @@ pub struct Group {
     /// Shows all members as one outline that flows around them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metaball: Option<Metaball>,
+    /// Interpolates between two member shapes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub morph: Option<Morph>,
+    /// Shows a part, and follows every edit of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part: Option<Placed>,
 }
 impl Group {
     /// Whether members look different from what they are on their own.
     pub(crate) fn changes(&self) -> bool {
-        self.mask.is_some() || self.metaball.is_some()
+        self.mask.is_some() || self.metaball.is_some() || self.morph.is_some()
     }
 }
 pub type Groups = BTreeMap<Id, Group>;
@@ -84,7 +90,10 @@ impl Document {
                 && outer.is_none()
                 && !homes.contains_key(&id)
                 && g.name.len() <= 256
-                && g.metaball.is_none_or(|m| m.valid() && g.mask.is_none())
+                && g.metaball
+                    .is_none_or(|m| m.valid() && g.mask.is_none() && g.morph.is_none())
+                && g.morph
+                    .is_none_or(|m| m.valid() && g.mask.is_none() && g.metaball.is_none())
                 && g.mask.is_none_or(|m| homes.get(&m) == Some(&Some(id)))
         };
         if self.groups.iter().all(fits)

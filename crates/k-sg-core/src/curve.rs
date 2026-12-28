@@ -508,6 +508,8 @@ pub(crate) struct TangentDrag {
     sides: [Option<usize>; 2], // outgoing, incoming
     active: usize,
     threshold: f64,
+    /// Linked handles also get the same length.
+    pub equal: bool,
 }
 
 impl TangentDrag {
@@ -551,6 +553,7 @@ impl TangentDrag {
             sides: [outgoing, incoming],
             active: usize::from(second || outgoing.is_none()),
             threshold: 2. / zoom,
+            equal: false,
         })
     }
 
@@ -559,6 +562,10 @@ impl TangentDrag {
         delta.hypot() < self.threshold
     }
 
+    /// Elements of the outgoing and the incoming span.
+    pub fn spans(&self) -> [Option<usize>; 2] {
+        self.sides
+    }
     pub fn handle(&self) -> CurveTarget {
         CurveTarget::Control(self.sides[self.active].unwrap(), self.active == 1)
     }
@@ -622,7 +629,7 @@ impl TangentDrag {
             && let Some(old) = self.control(&mut el, opposite)
         {
             let length = old.distance(self.center);
-            let opposing = if self.mode == TangentMode::Pull || length < 1e-8 {
+            let opposing = if self.mode == TangentMode::Pull || self.equal || length < 1e-8 {
                 v
             } else {
                 v.normalize() * length

@@ -1,15 +1,20 @@
-//! Mirror and half-turn symmetry of outlines, compared by their control points.
+//! Symmetry of outlines, compared by their control points.
 use super::*;
+mod build;
 use PathEl::*;
+pub(crate) use build::cut;
+pub use build::{Axis, SymmetryKind};
 use std::f64::consts::{FRAC_PI_2, PI};
 
-/// Both kinds undo themselves when applied twice.
+/// Mirrors and half turns undo themselves when applied twice.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Symmetry {
     /// Mirrored across a line. The angle is its direction in radians.
     Line { at: Point, angle: f64 },
     /// Turned by 180 degrees around a point.
     Point(Point),
+    /// Turned in equal steps around a point. Only found where it was made.
+    Turn { at: Point, count: u32 },
 }
 impl Symmetry {
     /// Directions within 0.05 degrees of an axis count as exact.
@@ -23,6 +28,7 @@ impl Symmetry {
     }
     pub fn affine(self) -> Affine {
         match self {
+            Self::Turn { at, count } => build::turn(at, 1, count),
             Self::Point(c) => Affine::new([-1., 0., 0., -1., 2. * c.x, 2. * c.y]),
             Self::Line { at, angle } => {
                 let (s, c) = if self.vertical() {
@@ -35,6 +41,13 @@ impl Symmetry {
                 let (x, y) = (at.x - c * at.x - s * at.y, at.y - s * at.x + c * at.y);
                 Affine::new([c, s, s, -c, x, y])
             }
+        }
+    }
+    /// Everything that the outline looks the same after.
+    pub fn maps(self) -> Vec<Affine> {
+        match self {
+            Self::Turn { at, count } => (1..count).map(|k| build::turn(at, k, count)).collect(),
+            _ => vec![self.affine()],
         }
     }
     pub fn vertical(self) -> bool {
@@ -50,6 +63,7 @@ impl Symmetry {
             _ if self.horizontal() => (1, 0.),
             Self::Point(_) => (2, 0.),
             Self::Line { angle, .. } => (3, angle),
+            Self::Turn { .. } => (4, 0.),
         }
     }
     /// Whether both can hold for the same artwork without demanding a third
@@ -324,6 +338,27 @@ pub(crate) fn own(net: &Net) -> Vec<(Symmetry, Matching)> {
     result
 }
 
+/// One way in which an outline lands on itself.
+pub(crate) type Image = (Affine, Matching);
+/// All of them for a symmetry, if it holds.
+pub(crate) fn images(net: &Net, symmetry: Symmetry) -> Option<Vec<Image>> {
+    let land = |map: Affine| Some((map, net.onto(net, map, net.tolerance())?));
+    let all: Option<Vec<_>> = symmetry.maps().into_iter().map(land).collect();
+    all.filter(|all| {
+        let twice = |m: &Matching| net.slots().all(|s| m.image(m.image(s)) == s);
+        all.len() != 1 || twice(&all[0].1)
+    })
+}
+/// The movement, if an edit only moved everything alike.
+pub(crate) fn moved(old: &Net, new: &Net) -> Option<Vec2> {
+    if !old.same_shape(new) {
+        return None;
+    }
+    let by = new.middle() - old.middle();
+    let same = |s: Slot| (new.at(s) - old.at(s) - by).hypot() <= old.tolerance() * 0.01;
+    old.slots().all(same).then_some(by)
+}
+
 /// Ways in which b is the mirror image of a, and whether it is also just a
 /// moved copy. Such a copy only counts beside or above the original, because
 /// duplicating a plain shape should not link the two.
@@ -378,20 +413,20 @@ pub(crate) enum Lead<'a> {
 }
 
 /// Repeat an edit on the other side of a symmetric outline. None leaves the
-/// edit alone: when it changed the structure, or chose both sides itself.
+/// edit alone: when it changed the structure, or chose both sides itself. An
+/// outline that has to stay symmetric evens out such a choice.
 pub(crate) fn repeat(
     old: &Net,
     edited: &BezPath,
     lead: &Lead,
-    symmetry: Symmetry,
-    matching: &Matching,
+    images: &[Image],
+    always: bool,
 ) -> Option<BezPath> {
     let plain = Net::new(edited)?;
     let mut new = plain.clone();
     if !new.same_shape(old) {
         return None;
     }
-    let map = symmetry.affine();
     let heads: Vec<Slot> = match lead {
         Lead::Anchors(k) => k.iter().filter_map(|&k| old.anchor(k)).collect(),
         Lead::Controls(targets) => targets
@@ -403,10 +438,11 @@ pub(crate) fn repeat(
             .collect(),
         Lead::Segment(_) => vec![],
     };
-    if heads.iter().any(|&h| {
-        let image = matching.image(h);
-        image != h && heads.contains(&image)
-    }) {
+    let both = |&h: &Slot| {
+        let mut twins = images.iter().map(|i| i.1.image(h));
+        twins.any(|image| image != h && heads.contains(&image))
+    };
+    if !always && heads.iter().any(both) {
         return None;
     }
     let mut chosen: std::collections::HashSet<Slot> = heads.iter().copied().collect();
@@ -416,6 +452,10 @@ pub(crate) fn repeat(
         }
         Lead::Segment(i) => chosen.extend([false, true].iter().filter_map(|&b| old.control(*i, b))),
         Lead::Controls(_) => {
+            let [(map, matching)] = images else {
+                return finish(old, &new, &chosen, images, &plain, edited);
+            };
+            let map = *map;
             for &h in &heads {
                 // On the axis, both handles are images of each other. A smooth
                 // point stays smooth only while they lie square to the axis.
@@ -435,7 +475,17 @@ pub(crate) fn repeat(
             }
         }
     }
-    let result = balance(old, &new, &chosen, map, matching).write(&plain, edited);
+    finish(old, &new, &chosen, images, &plain, edited)
+}
+fn finish(
+    old: &Net,
+    new: &Net,
+    chosen: &std::collections::HashSet<Slot>,
+    images: &[Image],
+    plain: &Net,
+    edited: &BezPath,
+) -> Option<BezPath> {
+    let result = balance(old, new, chosen, images).write(plain, edited);
     // A closing line that became a curve shifts the elements of later contours.
     // The edit refers to its elements by index, so they must stay in place.
     let ends = Net::new(&result)?;
@@ -443,41 +493,42 @@ pub(crate) fn repeat(
     chosen.iter().all(stays).then_some(result)
 }
 /// Even out what small corrections on one side have left different.
-pub(crate) fn settle(
-    old: &Net,
-    path: &BezPath,
-    symmetry: Symmetry,
-    matching: &Matching,
-) -> Option<BezPath> {
+pub(crate) fn settle(old: &Net, path: &BezPath, images: &[Image]) -> Option<BezPath> {
     let new = Net::new(path).filter(|n| n.same_shape(old))?;
     let none = Default::default();
-    Some(balance(old, &new, &none, symmetry.affine(), matching).write(&new, path))
+    Some(balance(old, &new, &none, images).write(&new, path))
 }
 fn balance(
     old: &Net,
     new: &Net,
     chosen: &std::collections::HashSet<Slot>,
-    map: Affine,
-    matching: &Matching,
+    images: &[Image],
 ) -> Net {
     // Storing a path in its box costs a few of the last digits.
     let noise = old.tolerance() * 1e-5;
     let moved = |s: Slot| old.at(s).distance(new.at(s)) > noise;
+    let back: Vec<_> = images.iter().map(|i| i.0.inverse()).collect();
     let mut result = new.clone();
     for slot in new.slots() {
-        let image = matching.image(slot);
-        let (here, there) = (new.at(slot), map * new.at(image));
-        let (ours, theirs) = (chosen.contains(&slot), chosen.contains(&image));
-        let (from_here, from_there) = if ours == theirs {
-            (moved(slot), moved(image))
-        } else {
-            (ours, theirs)
-        };
-        result.contours[slot.0].points[slot.1] = match (from_here, from_there) {
-            (_, false) => here,
-            (false, true) => there,
-            (true, true) => here.midpoint(there),
+        // The slot itself and its images, each with where it wants the slot.
+        let here = [(slot, new.at(slot))].into_iter();
+        let there = images.iter().zip(&back).map(|((_, m), back)| {
+            let image = m.image(slot);
+            (image, *back * new.at(image))
+        });
+        let mut all: Vec<_> = here.chain(there).collect();
+        let picked = all.iter().filter(|s| chosen.contains(&s.0)).count();
+        let some = picked > 0 && picked < all.len();
+        if some {
+            all.retain(|s| chosen.contains(&s.0))
         }
+        if all.iter().any(|s| moved(s.0)) {
+            all.retain(|s| moved(s.0))
+        } else if !some {
+            continue;
+        }
+        let sum: Vec2 = all.iter().map(|s| s.1.to_vec2()).sum();
+        result.contours[slot.0].points[slot.1] = (sum / all.len() as f64).to_point()
     }
     result
 }

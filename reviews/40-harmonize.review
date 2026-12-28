@@ -1,0 +1,19 @@
+title 点を動かして G2 にする
+open curves.svg
+try A を押してパスをクリックし、Y を押します。黄色い輪の点が少し動き、緑の G2 になります。
+try 点を選んで Y を押すと、その点だけが動きます。角は動きません。
+try 動かしたあとに固定したいときは、点を選んで L を押します。
+click 350 300
+key a
+key k
+demo
+shot 1-before
+key y
+shot 2-after
+key ctrl-z
+expect unchanged
+click 400 120
+key y
+shot 3-one
+key ctrl-z
+expect unchanged

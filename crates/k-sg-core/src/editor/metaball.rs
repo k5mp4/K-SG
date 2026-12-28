@@ -104,6 +104,7 @@ impl Editor {
             .filter(|i| self.doc().chain(i).any(|k| k == g))
             .map(|i| i.id)
             .collect();
+        self.unsealed(&inside)?;
         let owner = inside
             .iter()
             .copied()
@@ -117,10 +118,10 @@ impl Editor {
         let offset = self.index.offset(self.doc(), item.parent);
         item.kind = kind;
         item.rect = rect - offset;
-        item.corner_overrides.clear();
-        item.g2_locks.clear();
+        item.plain();
         item.deformers.clear();
         item.serifs.clear();
+        item.widths.clear();
         item.min_width = 0.;
         item.group = self.doc().groups[&g].parent;
         item.name = self.doc().groups[&g].name.clone();

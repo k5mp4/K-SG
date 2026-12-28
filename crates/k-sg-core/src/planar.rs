@@ -306,7 +306,7 @@ fn crossings(a: &PathSeg, b: &PathSeg, eps: f64, extent: f64) -> Vec<(f64, f64)>
     found
 }
 /// A cubic crosses itself at most once. Solve B(s) = B(t) for s + t and st.
-fn own_crossing(c: &PathSeg) -> Option<(f64, f64)> {
+pub(crate) fn own_crossing(c: &PathSeg) -> Option<(f64, f64)> {
     let PathSeg::Cubic(c) = c else { return None };
     let (u, v, w) = (c.p1 - c.p0, c.p2 - c.p1, c.p3 - c.p2);
     let (k1, k2, k3) = (u * 3., (v - u) * 3., w - v * 2. + u);
@@ -862,6 +862,170 @@ impl Planar {
         self.editable(contour).count() as f64
     }
 
+    /// Where the outlines cross or touch, and the element of the curve if a
+    /// single one makes a loop.
+    pub fn crossings(&self) -> Vec<(usize, Point, Option<usize>)> {
+        let mut result = Vec::new();
+        for (&v, passes) in &self.passes {
+            let mut own = None;
+            if let [(k, positions)] = &passes[..] {
+                let n = self.length(*k);
+                // The ends of a contour that was opened there.
+                if !self.contours[*k].closed && positions[..] == [0., n] {
+                    continue;
+                }
+                if let [a, b] = positions[..]
+                    && a.floor() == b.floor()
+                    && let Some(s) = self.editable(*k).nth(a as usize)
+                {
+                    own = Some(self.segs[s].elem)
+                }
+            }
+            result.push((v, self.points[v], own));
+        }
+        result
+    }
+    /// Pieces of the outline of one item between its crossings.
+    pub fn strands(&self, item: usize) -> Vec<Strand> {
+        let mut result = Vec::new();
+        for (k, c) in self.contours.iter().enumerate() {
+            if c.item != item {
+                continue;
+            }
+            for (from, to) in self.divide(k) {
+                let outline = self.arc(k, from, to);
+                if !outline.elements().is_empty() {
+                    result.push(Strand {
+                        item,
+                        contour: k,
+                        from,
+                        to,
+                        outline,
+                    })
+                }
+            }
+        }
+        result
+    }
+    /// Stretches of a contour between its crossings, in order.
+    fn divide(&self, contour: usize) -> Vec<(f64, f64)> {
+        let n = self.length(contour);
+        let own = self.passes.values().flatten().filter(|p| p.0 == contour);
+        let mut stops: Vec<f64> = own.flat_map(|p| p.1.iter().copied()).collect();
+        let closed = self.contours[contour].closed;
+        if !closed || stops.is_empty() {
+            stops.extend([0., n])
+        }
+        stops.sort_by(f64::total_cmp);
+        stops.dedup();
+        let mut arcs: Vec<_> = stops.windows(2).map(|w| (w[0], w[1])).collect();
+        if closed
+            && let [first, .., last] = stops[..]
+            && last < n
+        {
+            arcs.push((last, first))
+        } else if let [only] = stops[..] {
+            arcs.push((only, only))
+        }
+        arcs
+    }
+    /// The outline of an item without some of its strands. Neighbors that stay
+    /// are not divided at the crossing between them.
+    pub fn without(&self, source: &BezPath, item: usize, gone: &[&Strand]) -> BezPath {
+        let mut path = BezPath::new();
+        for (k, c) in self.contours.iter().enumerate() {
+            if c.item != item {
+                continue;
+            }
+            let removed = |arc: &(f64, f64)| {
+                gone.iter()
+                    .any(|s| s.contour == k && (s.from, s.to) == *arc)
+            };
+            let mut arcs = self.divide(k);
+            let Some(cut) = arcs.iter().position(removed) else {
+                path.extend(source.elements()[c.elements.clone()].iter().copied());
+                continue;
+            };
+            if c.closed {
+                arcs.rotate_left(cut)
+            }
+            let mut kept: Option<(f64, f64)> = None;
+            for arc in arcs {
+                if !removed(&arc) {
+                    kept = Some((kept.map_or(arc.0, |k| k.0), arc.1))
+                } else if let Some((from, to)) = kept.take() {
+                    path.extend(self.arc(k, from, to))
+                }
+            }
+            if let Some((from, to)) = kept {
+                path.extend(self.arc(k, from, to))
+            }
+        }
+        path
+    }
+    /// Leave out the loop that starts and ends at a crossing. None if several
+    /// contours meet there, or if the loop is a larger part of the shape.
+    pub fn cut_loop(&self, source: &BezPath, vertex: usize, part: f64) -> Option<BezPath> {
+        use kurbo::Shape;
+        let [(k, positions)] = &self.passes.get(&vertex)?[..] else {
+            return None;
+        };
+        let [a, b] = positions[..] else { return None };
+        let size = |path: &BezPath| {
+            let r = path.bounding_box();
+            r.width().max(r.height())
+        };
+        let c = &self.contours[*k];
+        let n = self.length(*k);
+        let whole = size(&self.arc(*k, 0., n));
+        let inner = self.arc(*k, a, b);
+        let mut rest;
+        if c.closed {
+            let outer = self.arc(*k, b, a);
+            rest = if size(&inner) <= size(&outer) {
+                outer
+            } else {
+                inner.clone()
+            };
+            let small = size(&inner).min(size(&self.arc(*k, b, a)));
+            if small > whole * part {
+                return None;
+            }
+            let start = rest.elements().first()?.end_point()?;
+            let last = rest.elements_mut().last_mut()?;
+            *last = match *last {
+                LineTo(_) => LineTo(start),
+                QuadTo(q, _) => QuadTo(q, start),
+                CurveTo(u, v, _) => CurveTo(u, v, start),
+                e => e,
+            };
+            rest.close_path();
+        } else {
+            if size(&inner) > whole * part {
+                return None;
+            }
+            rest = if a > 0. {
+                self.arc(*k, 0., a)
+            } else {
+                BezPath::new()
+            };
+            if b < n {
+                let end = self.arc(*k, b, n);
+                let skip = usize::from(!rest.elements().is_empty());
+                rest.extend(end.iter().skip(skip));
+            }
+        }
+        let mut path = BezPath::new();
+        for (j, other) in self.contours.iter().enumerate() {
+            if j == *k {
+                path.extend(rest.iter())
+            } else {
+                path.extend(source.elements()[other.elements.clone()].iter().copied())
+            }
+        }
+        Some(path)
+    }
+
     pub fn pivots(&self) -> impl Iterator<Item = (usize, Point)> {
         self.passes.keys().map(|&v| (v, self.points[v]))
     }
@@ -1096,6 +1260,15 @@ fn inside(region: &Region, border: &[PathSeg], extent: f64) -> Option<Point> {
     None
 }
 
+/// A piece of an outline between two neighboring crossings.
+#[derive(Clone, Debug)]
+pub struct Strand {
+    pub(crate) item: usize,
+    contour: usize,
+    from: f64,
+    to: f64,
+    pub outline: BezPath,
+}
 #[derive(Clone, Debug)]
 enum Scope {
     Contour(usize),
@@ -1116,6 +1289,10 @@ pub struct PivotPart {
     area: BezPath,
 }
 impl PivotPart {
+    /// Whether the turned part is connected to a part that stays.
+    pub(crate) fn joined(&self) -> bool {
+        matches!(self.scope, Scope::Arc { .. })
+    }
     pub(crate) fn contains(&self, p: Point) -> bool {
         covered(&self.area, p)
     }

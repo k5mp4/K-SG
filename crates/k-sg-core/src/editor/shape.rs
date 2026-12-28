@@ -7,15 +7,20 @@ use crate::planar::{Planar, Source};
 pub(super) struct Cache {
     key: Option<(u64, Vec<Id>)>,
     ids: Vec<Id>,
-    planar: Option<Planar>,
+    planar: Option<Arc<Planar>>,
+    /// Lines without a fill, divided at the crossings.
+    strands: Vec<Strand>,
 }
 /// Areas collected by one pointer stroke of the shape builder.
 pub(super) struct Stroke {
     chosen: Vec<usize>,
     erase: bool,
+    /// Collects strands of lines instead of areas.
+    lines: bool,
     last: Point,
     step: f64,
 }
+#[derive(Clone)]
 pub(super) struct Pivot {
     at: Point,
     /// One side of a single shape. None turns the whole items below.
@@ -26,6 +31,14 @@ pub(super) struct Pivot {
     clear: f64,
     moved: bool,
     angle: f64,
+}
+/// A rotation with everything needed to repeat it with another angle.
+#[derive(Clone)]
+pub(super) struct Turned {
+    rev: u64,
+    pivot: Pivot,
+    planar: Option<Arc<Planar>>,
+    originals: Vec<Arc<Item>>,
 }
 /// Areas that become one object, styled like a source.
 struct Piece {
@@ -51,14 +64,22 @@ fn turn_item(item: &Item, turn: kurbo::Affine, angle: f64) -> Option<Item> {
     Some(item)
 }
 
+impl Pivot {
+    /// How whole items turn, and which ones.
+    pub fn motion(&self) -> Option<(Affine, &[Id])> {
+        let whole = self.part.is_none() && self.angle != 0.;
+        whole.then(|| (Affine::rotate_about(self.angle, self.at), &self.ids[..]))
+    }
+}
+
 impl Editor {
     /// Insert anchors at the sharpest points without changing the outline.
     pub fn add_tips(&mut self, hover: Option<usize>) -> Result<usize, &'static str> {
         self.cancel();
         let id = self.curve_id().ok_or("先にパスを1つ選択してください")?;
         self.refresh_symmetry();
-        let twin = |i| self.twin_span(i).map(|t| t.0);
-        let (path, added) = tips::add_tips(&self.eval(id).path, &self.points, hover, twin).ok_or(
+        let twins = |i| self.twin_spans(i).iter().map(|t| t.0).collect();
+        let (path, added) = tips::add_tips(&self.eval(id).path, &self.points, hover, twins).ok_or(
             "先端が見つかりません   ·   隣り合う2点を選ぶか、曲線にポインターを重ねてください",
         )?;
         let before = self.state.clone();
@@ -98,15 +119,21 @@ impl Editor {
                 filled: self.item(id).fill.is_some(),
             })
             .collect();
-        let planar = Planar::new(&sources);
+        let planar = Planar::new(&sources).map(Arc::new);
+        let lines = (0..ids.len()).filter(|&k| !sources[k].filled);
+        let strands = planar
+            .iter()
+            .flat_map(|p| lines.clone().flat_map(|k| p.strands(k)))
+            .collect();
         self.regions = Cache {
             key: Some(key),
             ids,
             planar,
+            strands,
         };
     }
     fn planar(&self) -> Option<&Planar> {
-        self.regions.planar.as_ref()
+        self.regions.planar.as_deref()
     }
     pub fn regions(&self) -> &[Region] {
         self.planar().map_or(&[], |p| p.regions.as_slice())
@@ -114,9 +141,43 @@ impl Editor {
     pub fn region_at(&self, p: Point) -> Option<usize> {
         self.planar()?.region_at(p)
     }
+    /// Pieces of lines without a fill, between their crossings.
+    pub fn strands(&self) -> &[Strand] {
+        &self.regions.strands
+    }
+    pub fn strand_at(&self, p: Point, z: f64) -> Option<usize> {
+        use kurbo::ParamCurveNearest;
+        let distance = |s: &Strand| {
+            let all = s.outline.segments().map(|c| c.nearest(p, 0.01).distance_sq);
+            all.fold(f64::INFINITY, f64::min).sqrt()
+        };
+        let strands = self.strands().iter().enumerate();
+        strands
+            .map(|(k, s)| {
+                // A wide line can be taken anywhere on its paint.
+                let wide = self.item(self.regions.ids[s.item]).width * 0.5;
+                (k, distance(s), wide.max(6. / z))
+            })
+            .filter(|(_, d, reach)| d <= reach)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(k, ..)| k)
+    }
+    /// Width of the line that this piece belongs to.
+    pub fn strand_width(&self, k: usize) -> f64 {
+        self.item(self.regions.ids[self.regions.strands[k].item])
+            .width
+    }
+    /// Pieces of lines that the current stroke will remove.
+    pub fn erasing_strands(&self) -> &[usize] {
+        match self.drag.as_ref().map(|d| &d.mode) {
+            Some(Gesture::Build(s)) if s.lines => &s.chosen,
+            _ => &[],
+        }
+    }
     /// Areas collected so far, and whether they will be removed.
     pub fn building(&self) -> Option<(&[usize], bool)> {
         match &self.drag.as_ref()?.mode {
+            Gesture::Build(s) if s.lines => Some((&[], true)),
             Gesture::Build(s) => Some((&s.chosen, s.erase)),
             _ => None,
         }
@@ -129,6 +190,7 @@ impl Editor {
         if self.planar().is_none() {
             return Err("点が多すぎて、シェイプ形成を使えません");
         }
+        self.unsealed(ids)?;
         if ids.iter().any(|&id| self.in_combination(id)) {
             return Err("先に Pathfinder を Release してください");
         }
@@ -147,7 +209,9 @@ impl Editor {
     pub fn press_region(&mut self, p: Point, z: f64, erase: bool) -> Result<bool, &'static str> {
         self.cancel();
         self.refresh_regions();
-        let Some(r) = self.region_at(p) else {
+        // Along a line, its own piece is meant rather than the area beside it.
+        let strand = self.strand_at(p, z).filter(|_| erase);
+        let Some(r) = strand.or_else(|| self.region_at(p)) else {
             return Ok(false);
         };
         self.buildable()?;
@@ -155,6 +219,7 @@ impl Editor {
         let stroke = Stroke {
             chosen: vec![r],
             erase,
+            lines: strand.is_some(),
             last: p,
             step: 3. / z,
         };
@@ -162,6 +227,9 @@ impl Editor {
         Ok(true)
     }
     pub(super) fn apply_stroke(&mut self, stroke: Stroke) {
+        if stroke.lines {
+            return self.erase_strands(&stroke.chosen);
+        }
         let regions = self.regions();
         let first = stroke.chosen[0];
         // An empty area between shapes takes the style of the front shape.
@@ -195,6 +263,36 @@ impl Editor {
             };
             self.apply_regions(vec![piece], &stroke.chosen);
         }
+    }
+    /// Remove pieces of lines. What stays of one shape remains one object.
+    fn erase_strands(&mut self, chosen: &[usize]) {
+        let before = self.state.clone();
+        let Cache {
+            ids,
+            planar: Some(planar),
+            strands,
+            ..
+        } = std::mem::take(&mut self.regions)
+        else {
+            return;
+        };
+        for (k, &id) in ids.iter().enumerate() {
+            let own = chosen.iter().map(|&c| &strands[c]).filter(|s| s.item == k);
+            let gone: Vec<_> = own.collect();
+            if gone.is_empty() {
+                continue;
+            }
+            let path = planar.without(&self.eval(id).path, k, &gone);
+            if path.elements().is_empty() {
+                self.state.doc.items.retain(|i| i.id != id);
+                self.state.selection.retain(|&i| i != id);
+                self.rebuild()
+            } else {
+                self.reorder(id, &path);
+            }
+        }
+        self.commit(before);
+        self.rebuild();
     }
     /// Separate every visible area into its own object.
     pub fn divide(&mut self) -> Result<usize, &'static str> {
@@ -286,7 +384,7 @@ impl Editor {
             item.name = format!("Shape {:02}", item.id);
             item.rect = rect - self.index.offset(self.doc(), item.parent);
             item.kind = kind;
-            item.corner_overrides.clear();
+            item.plain();
             item.g2_locks = locks(&path);
             if n >= split {
                 built = Some(item.id)
@@ -476,7 +574,13 @@ impl Editor {
                 let n = (stroke.last.distance(p) / stroke.step).ceil().min(400.) as usize;
                 for i in 1..=n {
                     let q = stroke.last.lerp(p, i as f64 / n as f64);
-                    if let Some(r) = self.region_at(q)
+                    let reach = 3. / stroke.step;
+                    let hit = if stroke.lines {
+                        self.strand_at(q, reach)
+                    } else {
+                        self.region_at(q)
+                    };
+                    if let Some(r) = hit
                         && !stroke.chosen.contains(&r)
                     {
                         stroke.chosen.push(r)
@@ -502,61 +606,212 @@ impl Editor {
                     angle = (angle / step).round() * step;
                 }
                 pivot.angle = angle;
-                let mut combined = false;
-                for &id in &pivot.ids {
-                    let original = &d.before.doc.items[self.index.slots[&id]];
-                    let mut stored = false;
-                    if angle != 0.
-                        && pivot.part.is_none()
-                        && let Some(turned) = turn_item(
-                            original,
-                            {
-                                let offset = self.index.offset(self.doc(), original.parent);
-                                kurbo::Affine::rotate_about(angle, pivot.at - offset)
-                            },
-                            angle,
-                        )
-                    {
-                        *self.edit(id) = turned;
-                        self.index.update(&self.state.doc, id);
-                        stored = true
-                    } else if angle != 0. {
-                        let offset = self.index.offset(self.doc(), original.parent);
-                        let source = original
-                            .kind
-                            .path_with_corners(original.rect + offset, &original.corner_overrides);
-                        let turned = match (&pivot.part, &self.regions.planar) {
-                            (Some(part), Some(planar)) => {
-                                let (path, anchors) = planar.rotate(&source, part, angle);
-                                let kept = original.g2_locks.iter().filter_map(|k| anchors.get(k));
-                                let locks = smooth::transfer(kept.copied(), &path);
-                                (path, locks)
-                            }
-                            _ => (
-                                kurbo::Affine::rotate_about(angle, pivot.at) * source,
-                                original.g2_locks.clone(),
-                            ),
-                        };
-                        stored = self.store_curve(id, &turned.0, turned.1);
-                        if stored && !original.deformers.is_empty() {
-                            let turn = kurbo::Affine::rotate_about(angle, pivot.at - offset);
-                            let item = self.edit(id);
-                            item.deformers = original.deformers.clone();
-                            item.carry(original.rect, turn);
-                            self.index.update(&self.state.doc, id);
-                        }
-                    }
-                    if !stored {
-                        *self.edit(id) = (**original).clone();
-                        self.index.update(&self.state.doc, id);
-                    }
-                    combined |= self.derived(id);
-                }
-                if combined {
-                    self.index.refresh_effects(&self.state.doc);
-                }
+                let originals: Vec<_> = pivot
+                    .ids
+                    .iter()
+                    .map(|id| d.before.doc.items[self.index.slots[id]].clone())
+                    .collect();
+                let turned = Turned {
+                    rev: 0,
+                    pivot: pivot.clone(),
+                    planar: self.regions.planar.clone(),
+                    originals,
+                };
+                self.apply_turn(&turned);
+                self.turned = (angle != 0.).then_some(turned);
             }
             _ => (),
+        }
+    }
+
+    /// Turn the original items by the angle of a rotation.
+    fn apply_turn(&mut self, turned: &Turned) {
+        let Turned {
+            pivot,
+            planar,
+            originals,
+            ..
+        } = turned;
+        let angle = pivot.angle;
+        let mut combined = false;
+        for original in originals {
+            let id = original.id;
+            let offset = self.index.offset(self.doc(), original.parent);
+            // In the coordinates of the item, and in those of the document.
+            let turn = kurbo::Affine::rotate_about(angle, pivot.at - offset);
+            let source = original
+                .kind
+                .path_with_corners(original.rect + offset, &original.corner_overrides);
+            let result = match (&pivot.part, planar) {
+                _ if angle == 0. => None,
+                (Some(part), Some(planar)) => {
+                    let (mut path, anchors) = planar.rotate(&source, part, angle);
+                    let kept = original.g2_locks.iter().filter_map(|k| anchors.get(k));
+                    let points: Vec<_> = kept.copied().collect();
+                    let kinds = original.anchor_kinds.iter();
+                    let kinds: Vec<_> = kinds
+                        .filter_map(|(k, kind)| Some((*anchors.get(k)?, *kind)))
+                        .collect();
+                    if self.smooth_turn {
+                        path = anchors::soften(&path, part.at, angle)
+                    }
+                    let locks = smooth::transfer(points.into_iter(), &path);
+                    let kinds = anchors::place(&kinds, &path);
+                    Some((path, locks, kinds))
+                }
+                _ => match turn_item(original, turn, angle) {
+                    Some(item) => {
+                        *self.edit(id) = item;
+                        self.index.update(&self.state.doc, id);
+                        combined |= self.derived(id);
+                        continue;
+                    }
+                    None => Some((
+                        kurbo::Affine::rotate_about(angle, pivot.at) * source,
+                        original.g2_locks.clone(),
+                        original.anchor_kinds.clone(),
+                    )),
+                },
+            };
+            *self.edit(id) = (**original).clone();
+            self.index.update(&self.state.doc, id);
+            if let Some((path, locks, kinds)) = result
+                && self.restructure(id, &path, locks, kinds)
+                && pivot.part.is_none()
+            {
+                // Everything on the outline turns along, and so do its numbers.
+                let recipe = original.recipe.clone();
+                let recipe = recipe.or_else(|| crate::recipe::Recipe::of(original));
+                let item = self.edit(id);
+                item.deformers = original.deformers.clone();
+                item.widths = original.widths.clone();
+                item.kept = original.kept.clone();
+                item.symmetry = original.symmetry;
+                item.recipe = recipe;
+                item.carry(original.rect, turn);
+                self.index.update(&self.state.doc, id);
+            }
+            combined |= self.derived(id);
+        }
+        if combined {
+            self.index.refresh_effects(&self.state.doc);
+        }
+    }
+    pub(super) fn remember_turn(&mut self, mut turned: Turned) {
+        turned.rev = self.state.rev;
+        self.turns.retain(|t| t.rev != turned.rev);
+        if self.turns.len() >= 16 {
+            self.turns.remove(0);
+        }
+        self.turns.push(turned)
+    }
+    fn last_turn(&self, rev: u64) -> Option<&Turned> {
+        self.turns.iter().find(|t| t.rev == rev)
+    }
+    /// Angle of the rotation that led to the current state, in degrees.
+    pub fn turn_value(&self) -> Option<f64> {
+        let turned = self.turned.as_ref();
+        let turned = turned.or_else(|| self.last_turn(self.state.rev))?;
+        Some((turned.pivot.angle.to_degrees() * 1e6).round() / 1e6)
+    }
+    /// The center of that rotation. Both sides may only touch there now.
+    pub fn turn_center(&self) -> Option<Point> {
+        let turned = self.turned.as_ref();
+        let turned = turned.or_else(|| self.last_turn(self.state.rev))?;
+        Some(turned.pivot.at)
+    }
+    fn turned_around(&self, center: Point) -> bool {
+        self.last_turn(self.state.rev).is_some_and(|t| {
+            let same = t.pivot.part.is_some() || t.pivot.ids == self.turning();
+            same && t.pivot.at.distance(center) < 1e-3
+        })
+    }
+    /// The angle to show for a center. None before one side has been chosen.
+    pub fn angle_at(&self, center: Point) -> Option<f64> {
+        if self.turned.is_some() || self.turned_around(center) {
+            return self.turn_value();
+        }
+        (!self.turning().is_empty()).then_some(0.)
+    }
+    /// Get ready to enter an angle for the chosen artwork around a contact.
+    pub fn prepare_turn(&mut self, center: Point) -> bool {
+        self.cancel();
+        self.refresh_regions();
+        if self.turned_around(center) {
+            return true;
+        }
+        let ids = self.turning();
+        let Some(at) = self
+            .pivots()
+            .into_iter()
+            .find(|q| q.distance(center) < 1e-3)
+            .filter(|_| !ids.is_empty())
+        else {
+            return false;
+        };
+        let originals = ids
+            .iter()
+            .map(|id| self.doc().items[self.index.slots[id]].clone())
+            .collect();
+        let pivot = Pivot {
+            at,
+            part: None,
+            ids,
+            arm: None,
+            clear: 0.,
+            moved: true,
+            angle: 0.,
+        };
+        self.remember_turn(Turned {
+            rev: 0,
+            pivot,
+            planar: None,
+            originals,
+        });
+        true
+    }
+    /// Repeat the last rotation with another angle, from its original shapes.
+    pub(super) fn change_turn(&mut self, before: &State, new: impl Fn(f64) -> f64) {
+        let Some(mut turned) = self.last_turn(before.rev).cloned() else {
+            return;
+        };
+        let old = turned.pivot.angle.to_degrees();
+        let value = new(old).clamp(-360., 360.);
+        if (value - old).abs() < 1e-6 {
+            self.state = before.clone();
+            self.rebuild();
+            self.turned = None;
+            return;
+        }
+        turned.pivot.angle = value.to_radians();
+        self.apply_turn(&turned);
+        self.turned = Some(turned)
+    }
+    pub fn turns_smoothly(&self) -> bool {
+        self.smooth_turn
+    }
+    /// Whether the last rotation left a crossing that can be smooth.
+    pub fn can_smooth_turn(&self) -> bool {
+        let part = |t: &Turned| t.pivot.part.as_ref().is_some_and(PivotPart::joined);
+        self.last_turn(self.state.rev).is_some_and(part)
+    }
+    /// Keep turned crossings smooth, or let them bend. The last rotation is
+    /// repeated with this choice.
+    pub fn set_smooth_turn(&mut self, on: bool) {
+        self.cancel();
+        if self.smooth_turn == on {
+            return;
+        }
+        self.smooth_turn = on;
+        if self.can_smooth_turn()
+            && let Some(turned) = self.last_turn(self.state.rev).cloned()
+        {
+            let before = self.state.clone();
+            self.clear_anchors();
+            self.apply_turn(&turned);
+            self.turned = Some(turned);
+            self.commit(before);
+            self.index.refresh_effects(&self.state.doc)
         }
     }
 }

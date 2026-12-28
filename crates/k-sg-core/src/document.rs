@@ -22,12 +22,31 @@ pub struct Item {
     pub corner_overrides: BTreeMap<u32, f64>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub g2_locks: BTreeSet<usize>,
+    /// What single anchors keep while they are edited, by their element.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub anchor_kinds: BTreeMap<usize, AnchorKind>,
+    /// The generated shape under a path whose points were edited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) recipe: Option<Box<recipe::Recipe>>,
+    /// Lasting numbers of the anchors by element, once they differ from the
+    /// numbers of the elements.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) point_ids: Vec<u32>,
+    /// The outline stays symmetric to this axis or center, in its unit box.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) symmetry: Option<Axis>,
+    /// Places that an inspection must not report again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) kept: Vec<diagnose::Kept>,
     pub fill: Option<u32>,
     pub stroke: Option<u32>,
     pub width: f64,
     /// Endings of sides. They come before the effects.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) serifs: Vec<Serif>,
+    /// Smooth width profiles along selected regions of the shape.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) widths: Vec<WidthRegion>,
     /// Strokes of the filled area never get thinner than this. 0 leaves them.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub min_width: f64,
@@ -58,6 +77,11 @@ impl Item {
             hidden: false,
             corner_overrides: BTreeMap::new(),
             g2_locks: BTreeSet::new(),
+            anchor_kinds: BTreeMap::new(),
+            recipe: None,
+            point_ids: vec![],
+            symmetry: None,
+            kept: vec![],
             name: kind.name().into(),
             parent: None,
             group: None,
@@ -67,6 +91,7 @@ impl Item {
             stroke: None,
             width: 2.,
             serifs: vec![],
+            widths: vec![],
             min_width: 0.,
             deformers: vec![],
             appearance: Default::default(),
@@ -83,9 +108,27 @@ impl Item {
             && (self.serifs.is_empty()
                 || self.serifs.len() <= Serif::MANY
                     && matches!(&self.kind, Kind::Path(p) if self.serifs.iter().all(|s| s.valid(p))))
+            && (self.widths.is_empty()
+                || !self.kind.frame()
+                    && self.widths.len() <= WidthRegion::MANY
+                    && self.widths.iter().all(WidthRegion::valid))
             && (self.g2_locks.is_empty()
                 || matches!(&self.kind,Kind::Path(p)
                 if junctions(p).iter().filter(|j|j.lockable && self.g2_locks.contains(&j.index)).count()==self.g2_locks.len()))
+            && (self.anchor_kinds.is_empty()
+                || matches!(&self.kind, Kind::Path(p) if self.anchor_kinds.keys().all(|&k| {
+                    p.elements().get(k).is_some_and(|e| e.end_point().is_some())
+                })))
+            && self
+                .recipe
+                .as_ref()
+                .is_none_or(|r| matches!(self.kind, Kind::Path(_)) && r.valid())
+            && self.valid_point_ids()
+            && self
+                .symmetry
+                .is_none_or(|a| matches!(self.kind, Kind::Path(_)) && a.valid())
+            && self.kept.len() <= diagnose::Kept::MANY
+            && self.kept.iter().all(|k| k.at.is_finite())
             && [self.appearance.stroke_alpha, self.appearance.fill_alpha]
                 .iter()
                 .all(|x| (0.0..=1.).contains(x))
@@ -115,6 +158,11 @@ pub struct Document {
     pub(crate) combinations: Vec<Combination>,
     #[serde(default, skip_serializing_if = "Groups::is_empty")]
     pub(crate) groups: Groups,
+    #[serde(default, skip_serializing_if = "Parts::is_empty")]
+    pub(crate) parts: Parts,
+    /// Conditions between shapes, which edits keep.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) relations: Vec<Tie>,
 }
 impl Default for Document {
     fn default() -> Self {
@@ -124,6 +172,8 @@ impl Default for Document {
             items: vec![],
             combinations: vec![],
             groups: Groups::new(),
+            parts: Parts::new(),
+            relations: vec![],
         }
     }
 }
@@ -177,6 +227,8 @@ impl Document {
             }
         }
         self.validate_groups()?;
+        self.validate_parts()?;
+        self.validate_relations()?;
         self.validate_combinations()
     }
     pub fn scene(n: usize) -> Self {
@@ -279,7 +331,7 @@ impl Evaluated {
         let b = self.entry.0.upper();
         Rect::new(a[0], a[1], b[0], b[1])
     }
-    fn new(i: &Item, offset: Vec2) -> Self {
+    pub(crate) fn new(i: &Item, offset: Vec2) -> Self {
         let rect = i.rect + offset;
         let path = i.kind.path_with_corners(rect, &i.corner_overrides);
         let (deformed, relief) = match i.deformed(&path, rect) {
@@ -370,6 +422,8 @@ pub(crate) struct Index {
     pub roots: Vec<Id>,
     /// Results by group, kept while their sources stay the same.
     pub blobs: HashMap<Id, metaball::Blob>,
+    /// Blend results by group, including compatibility and kink diagnostics.
+    pub morphs: HashMap<Id, morph::MorphResult>,
     /// Metaballs may be less accurate during a drag.
     pub draft: bool,
 }
@@ -499,13 +553,57 @@ impl Index {
         order.sort_unstable_by(|a, b| b.cmp(a));
         self.blobs
             .retain(|g, _| d.groups.get(g).is_some_and(|g| g.metaball.is_some()));
+        self.morphs
+            .retain(|g, _| d.groups.get(g).is_some_and(|g| g.morph.is_some()));
         for (_, g) in order {
             let inside: Vec<_> = d.items().filter(|i| d.chain(i).any(|k| k == g)).collect();
             if let Some(settings) = d.groups[&g].metaball {
                 self.apply_metaball(d, g, settings, &inside)
+            } else if let Some(settings) = d.groups[&g].morph {
+                self.apply_morph(d, g, settings, &inside)
             } else {
                 self.apply_mask(d, g, &inside)
             }
+        }
+    }
+    /// One item, the back one, carries the interpolated outline between the two masters.
+    fn apply_morph(&mut self, d: &Document, g: Id, settings: Morph, inside: &[&Item]) {
+        let shown =
+            |i: &Item| !i.hidden && i.parent.is_none_or(|p| !d.items[self.slots[&p]].hidden);
+        let visible: Vec<&Item> = inside.iter().copied().filter(|i| shown(i)).collect();
+        let Some(&first) = visible.first() else {
+            self.morphs.remove(&g);
+            return;
+        };
+        let path_a = self.cache[&first.id].outline().clone();
+        let result = if let Some(&second) = visible.get(1) {
+            let path_b = self.cache[&second.id].outline().clone();
+            morph::interpolate(&path_a, &path_b, settings.weight)
+        } else {
+            morph::MorphResult {
+                path: path_a,
+                status: MorphStatus::Ready { kinks: vec![] },
+            }
+        };
+        let area = result.path.clone();
+        self.morphs.insert(g, result);
+        let owner = Some(first.id);
+        for i in inside {
+            let e = self.cache.get_mut(&i.id).unwrap();
+            e.unmasked = None;
+            e.clipped = Some(vec![]);
+            e.merged = Some(g);
+            e.owner = owner == Some(i.id);
+            (e.fill_area, e.stroke_area) = if !e.owner {
+                (Some(BezPath::new()), Some(BezPath::new()))
+            } else if i.fill.is_some() {
+                let line = i.stroke.is_some().then(|| stroke_outline(i, &area));
+                (Some(area.clone()), Some(line.unwrap_or_default()))
+            } else if i.stroke.is_some() {
+                (Some(BezPath::new()), Some(stroke_outline(i, &area)))
+            } else {
+                (Some(area.clone()), Some(BezPath::new()))
+            };
         }
     }
     /// One item, the back one, is painted with the common outline.

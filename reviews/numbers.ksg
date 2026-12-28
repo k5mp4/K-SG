@@ -1,0 +1,53 @@
+{
+  "version": 1,
+  "next": 3,
+  "items": [
+    {
+      "id": 1,
+      "name": "Star",
+      "parent": null,
+      "group": null,
+      "rect": {
+        "x0": 60.0,
+        "y0": 60.0,
+        "x1": 460.0,
+        "y1": 460.0
+      },
+      "kind": {
+        "Radial": {
+          "count": 8,
+          "outer": 1.0,
+          "inner": 0.5,
+          "outer_tension": 0.8,
+          "inner_tension": 0.4,
+          "roundness": 0.0,
+          "twist": 0.0,
+          "rotation": 0.0
+        }
+      },
+      "fill": 4278251,
+      "stroke": null,
+      "width": 2.0
+    },
+    {
+      "id": 2,
+      "name": "Card",
+      "parent": null,
+      "group": null,
+      "rect": {
+        "x0": 540.0,
+        "y0": 130.0,
+        "x1": 860.0,
+        "y1": 390.0
+      },
+      "kind": {
+        "Rectangle": {
+          "radius": 0.0
+        }
+      },
+      "fill": 16733998,
+      "stroke": null,
+      "width": 2.0
+    }
+  ]
+}

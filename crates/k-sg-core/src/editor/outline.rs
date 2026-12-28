@@ -18,6 +18,7 @@ impl Editor {
         if ids.is_empty() {
             return Err("先に、線のある図形を選択してください");
         }
+        self.unsealed(&ids)?;
         if ids.iter().any(|&id| self.in_combination(id)) {
             return Err("先に Pathfinder を Release してください");
         }

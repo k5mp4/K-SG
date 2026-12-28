@@ -2,3 +2,6 @@
 *.ksg.tmp
 
 /K-SG-*-timings.txt
+/web/playground.wasm
+/web/scenes.json
+/feedback/

@@ -71,6 +71,7 @@ fn every_style_can_be_chosen_later() {
         assert!(outline.area().abs() > 1000. && !seen.contains(&outline));
         seen.push(outline)
     }
+    e.set_serif_style(SerifStyle::Harai).unwrap();
     // A sweep ends in one point above the shape.
     assert!(near(tip(&e, 0), tip(&e, 1)));
     assert!(tip(&e, 0).y < -20.);
@@ -591,4 +592,231 @@ fn a_turning_end_snaps_to_the_other_one() {
     e.drag_to(p(400., 125.) + v, false, 0.);
     assert!((e.transforming().unwrap().angle.to_degrees() - 40.).abs() < 1e-6);
     assert!(e.parallel_to().is_some());
+}
+
+#[test]
+fn moving_a_plain_edge_keeps_the_slanted_ending() {
+    for direct in [false, true] {
+        let (mut e, id) = crossbar();
+        e.begin_serif_transform(Transform::Rotate, p(100., 25.), 1.)
+            .unwrap();
+        e.drag_to(p(200., 25.), false, 0.);
+        e.finish();
+        let before = e.doc().clone();
+        let drag = |e: &mut Editor| {
+            let start = p(250., 100.);
+            if direct {
+                assert!(matches!(
+                    e.press_points(start, 1., false, false, false),
+                    Some(CurveTarget::Segment(..))
+                ));
+            } else {
+                assert!(e.press_serif(start, 1., false, false).unwrap());
+            }
+            e.drag_to(p(290., 120.), false, 0.);
+            e.drag_to(p(260., 80.), false, 0.);
+            let pts = corners(e, id);
+            let upper = pts
+                .iter()
+                .find(|v| v.x < 200. && (v.y - 80.).abs() < 1e-6)
+                .unwrap();
+            let lower = pts
+                .iter()
+                .find(|v| v.x < 200. && (v.y - 150.).abs() < 1e-6)
+                .unwrap();
+            assert!((upper.x - lower.x - 70.).abs() < 1e-6);
+            assert_eq!(e.item(id).serifs().len(), 1);
+        };
+        drag(&mut e);
+        e.cancel();
+        assert_eq!(e.doc(), &before);
+        drag(&mut e);
+        e.finish();
+        assert_eq!(e.item(id).serifs().len(), 1);
+        e.undo();
+        assert_eq!(e.doc(), &before);
+    }
+}
+
+#[test]
+fn face_drag_moves_the_shape_as_one_edit() {
+    for direct in [false, true] {
+        let (mut e, id) = crossbar();
+        e.smart = false;
+        let before = e.doc().clone();
+        let old = corners(&e, id);
+        let drag = |e: &mut Editor| {
+            let at = p(250., 125.);
+            if direct {
+                e.press_points(at, 1., false, false, false);
+            } else {
+                e.press_serif_marquee(at, 1., false, Some(id));
+            }
+            e.drag_to(p(300., 135.), false, 0.);
+            e.drag_to(p(260., 145.), false, 0.);
+            for (a, b) in old.iter().zip(corners(e, id)) {
+                assert!(b.distance(*a + Vec2::new(10., 20.)) < 1e-6);
+            }
+        };
+        drag(&mut e);
+        e.cancel();
+        assert_eq!(e.doc(), &before);
+        drag(&mut e);
+        e.finish();
+        e.undo();
+        assert_eq!(e.doc(), &before);
+    }
+}
+
+#[test]
+fn curl_fields_round_trip_cancel_and_undo() {
+    let (mut e, id) = stroke();
+    click(&mut e, p(20., 0.), false);
+    e.set_serif_style(SerifStyle::Curl).unwrap();
+    let before = e.doc().clone();
+    let full = bounds(&e, id);
+    assert!(full.x1 > 150. && full.y0 < -90.);
+    let field = Field::Serif(1, SerifParam::Wrap);
+    for cancel in [true, false] {
+        e.begin_scrub(field, 0.);
+        e.drag_to(p(-0.1, 0.), false, 0.);
+        e.drag_to(p(-0.5, 0.), false, 0.);
+        assert_eq!(e.item(id).serifs()[0].get(1, SerifParam::Wrap), 0.25);
+        assert!(bounds(&e, id).y0 > -50.);
+        if cancel {
+            e.cancel()
+        } else {
+            e.finish();
+            e.undo();
+        }
+        assert_eq!(e.doc(), &before);
+    }
+    let area = e.eval(id).outline().area().abs();
+    e.command(Command::Set(Field::Serif(1, SerifParam::Taper), 1.));
+    assert!(e.eval(id).outline().area().abs() < area);
+    assert_eq!(
+        Document::decode(&e.doc().encode().unwrap()).unwrap(),
+        *e.doc()
+    );
+    e.swap_serifs().unwrap();
+    assert!(bounds(&e, id).x0 < -110.);
+    assert!(e.eval(id).outline().is_finite());
+}
+
+#[test]
+fn curl_handles_move_from_the_start_and_undo_on_either_end() {
+    for end in [0, 1] {
+        let (mut e, id) = stroke();
+        click(&mut e, p(20., 0.), false);
+        e.set_serif_style(SerifStyle::Curl).unwrap();
+        if end == 0 {
+            e.swap_serifs().unwrap();
+        }
+        let radius = grip(&e, end, SerifPart::Radius);
+        let before = e.doc().clone();
+        for cancel in [true, false] {
+            assert!(e.press_serif(radius.at, 1., false, false).unwrap());
+            e.drag_to(radius.at + Vec2::new(20., -30.), false, 0.);
+            e.drag_to(radius.at + Vec2::new(0., -10.), false, 0.);
+            assert!((e.item(id).serifs()[0].ends[end].radius - 1.41).abs() < 1e-8);
+            if cancel {
+                e.cancel()
+            } else {
+                e.finish();
+                e.undo();
+            }
+            assert_eq!(e.doc(), &before);
+        }
+        e.set_curl_mode(CurlMode::Archimedean).unwrap();
+        let arch = e.eval(id).outline().clone();
+        e.set_curl_mode(CurlMode::Circle).unwrap();
+        assert_eq!(e.doc(), &before);
+        e.set_curl_mode(CurlMode::Logarithmic).unwrap();
+        assert_ne!(&arch, e.eval(id).outline());
+        let before = e.doc().clone();
+        assert_eq!(Document::decode(&before.encode().unwrap()).unwrap(), before);
+        let h = grip(&e, end, SerifPart::Wrap);
+        let arm = h.at - h.origin;
+        let dir = if end == 1 { -1. } else { 1. };
+        for cancel in [true, false] {
+            assert!(e.press_serif(h.at, 1., false, false).unwrap());
+            for i in 1..=8 {
+                let angle = dir * std::f64::consts::TAU * f64::from(i) / 8.;
+                let v = Vec2::from_angle(arm.atan2() + angle) * arm.hypot();
+                e.drag_to(h.origin + v, false, 0.);
+                let wrap = e.item(id).serifs()[0].ends[end].wrap;
+                assert!((wrap - 1.75 - f64::from(i) / 8.).abs() < 1e-8);
+            }
+            if cancel {
+                e.cancel()
+            } else {
+                e.finish();
+                e.undo();
+            }
+            assert_eq!(e.doc(), &before);
+        }
+    }
+}
+
+#[test]
+fn pitch_drag_tracks_the_pointer_without_changing_radius_or_wrap() {
+    for mode in [CurlMode::Archimedean, CurlMode::Logarithmic] {
+        let (mut e, id) = stroke();
+        click(&mut e, p(20., 0.), false);
+        e.set_serif_style(SerifStyle::Curl).unwrap();
+        e.set_curl_mode(mode).unwrap();
+        let h = grip(&e, 1, SerifPart::Spacing);
+        let before = e.doc().clone();
+        let old = e.item(id).serifs()[0].ends[1];
+        for cancel in [true, false] {
+            assert!(e.press_serif(h.at, 2., false, false).unwrap());
+            e.drag_to(h.at + Vec2::new(0., -4.), false, 0.);
+            let dst = h.at + Vec2::new(0., 2.);
+            e.drag_to(dst, false, 0.);
+            assert!(grip(&e, 1, SerifPart::Spacing).at.distance(dst) < 1e-7);
+            let new = e.item(id).serifs()[0].ends[1];
+            assert_eq!((new.wrap, new.radius), (old.wrap, old.radius));
+            assert!(new.pitch_offset > 0.);
+            if cancel {
+                e.cancel()
+            } else {
+                e.finish();
+                e.undo();
+            }
+            assert_eq!(e.doc(), &before);
+        }
+    }
+}
+
+#[test]
+fn arc_width_and_smooth_are_independent_of_the_arm() {
+    let (mut e, id) = stroke();
+    click(&mut e, p(20., 0.), false);
+    e.set_serif_style(SerifStyle::Curl).unwrap();
+    let old = e.item(id).serifs()[0].ends[1];
+    let right = bounds(&e, id).x1;
+    let set = |e: &mut Editor, param, value| e.command(Command::Set(Field::Serif(1, param), value));
+    set(&mut e, SerifParam::ArcWidth, 0.2);
+    assert!((bounds(&e, id).x1 - right - 4.2).abs() < 0.02);
+    assert_eq!(e.item(id).serifs()[0].ends[1].thickness, old.thickness);
+    let smooth = e.eval(id).outline().clone();
+    let entrance = |path: &kurbo::BezPath| {
+        use kurbo::{ParamCurve, ParamCurveCurvature};
+        path.segments()
+            .find(|s| s.start().distance(p(106., 0.)) < 1e-6)
+            .unwrap()
+            .to_cubic()
+            .curvature(0.)
+            .abs()
+    };
+    set(&mut e, SerifParam::Smooth, 0.);
+    assert!(entrance(&smooth) < 0.1 * entrance(e.eval(id).outline()));
+    set(&mut e, SerifParam::Smooth, 1.);
+    set(&mut e, SerifParam::Taper, 1.);
+    set(&mut e, SerifParam::Wrap, 0.04);
+    assert!(e.eval(id).outline().is_finite());
+    assert_eq!(
+        Document::decode(&e.doc().encode().unwrap()).unwrap(),
+        *e.doc()
+    );
 }

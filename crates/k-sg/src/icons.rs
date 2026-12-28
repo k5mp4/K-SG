@@ -13,6 +13,8 @@ pub const REMOVE: &str = "M6 6L18 18M18 6L6 18";
 pub const NEXT: &str = "M9 5L16 12L9 19";
 pub const STACK: &str = "M2 8L12 3L22 8L12 13ZM2 12L12 17L22 12M2 16L12 21L22 16";
 pub const MASK: &str = "M3 3H16V16H3ZM21 15A6 6 0 1 1 9 15A6 6 0 1 1 21 15";
+pub const PART: &str =
+    "M12 2L16 6L12 10L8 6ZM18 8L22 12L18 16L14 12ZM12 14L16 18L12 22L8 18ZM6 8L10 12L6 16L2 12Z";
 pub const METABALL: &str =
     "M7 4C12 4 11 9 14.5 9C18 9 22 11 22 15.5C22 24 11 23 11 17C11 13 2 15 2 9C2 6 4 4 7 4Z";
 pub const POINTER: &str = "M4 3L20 13L13 14L10 21Z";
@@ -32,6 +34,8 @@ pub const BUILD: &str = "M9 3A6 6 0 1 0 9.1 3M15 9A6 6 0 1 0 15.1 9M19 2V7M16.5 
 pub const PIVOT: &str =
     "M12 15C3 8 2 24 12 15C22 8 22 24 12 15M5 8A8 8 0 0 1 18 6M18.5 1.5V6.5H13.5";
 pub const SERIF: &str = "M2 6C6 6 8 7 8 12V21H16V12C16 7 18 6 22 6L20 3H4Z";
+pub const WIDTH: &str =
+    "M3 12C6 4 10 4 12 10C14 16 18 16 21 12M3 12C6 20 10 20 12 14C14 8 18 8 21 12M9 4V20M15 8V16";
 pub const LOGO: &str = "M2 2H8V22H2ZM9 12L16 2H23L16 12L23 22H16Z";
 /// GPUI rasterizes these static glyphs once per size and DPI into its sprite atlas.
 pub struct Icons;

@@ -1,6 +1,8 @@
 use k_sg_core::*;
 use std::{hint::black_box, time::Instant};
 fn main() {
+    measure_parts();
+    measure_relations();
     for n in [100, 1000, 10000] {
         let d = Document::scene(n);
         let now = Instant::now();
@@ -192,5 +194,110 @@ fn main() {
         e.press(Point::ZERO, 1., false);
         println!("  with squircle joins, move one {:?}", run(&mut e));
         e.cancel();
+    }
+}
+
+/// Linked copies of a curved shape with eight points and a dot.
+fn measure_parts() {
+    for count in [10, 100, 1000] {
+        let mut e = Editor::default();
+        let mut path = String::from("M1 0.5");
+        for k in 1..=8 {
+            let at = |t: f64, r: f64| {
+                let a = t * std::f64::consts::TAU / 8.;
+                format!("{} {}", 0.5 + r * a.cos(), 0.5 + r * a.sin())
+            };
+            let k = f64::from(k);
+            path += &format!("C{} {} {}", at(k - 0.7, 0.6), at(k - 0.3, 0.4), at(k, 0.5));
+        }
+        let path = BezPath::from_svg(&(path + "Z")).unwrap();
+        let items = [
+            Item::new(Kind::Path(path), Rect::new(0., 0., 80., 80.), INK),
+            Item::new(Kind::Ellipse, Rect::new(30., 30., 50., 50.), INK),
+        ];
+        for item in items {
+            e.insert(vec![item], Vec2::ZERO)
+        }
+        let ids: Vec<_> = e.doc().items().map(|i| i.id).collect();
+        e.select(None, false);
+        ids.iter().for_each(|&id| e.select(Some(id), true));
+        e.make_part().unwrap();
+        let part = e.selected_copy().unwrap().part;
+        for k in 1..count {
+            e.insert_part(
+                part,
+                Point::new(
+                    40. + 100. * f64::from(k % 40),
+                    40. + 100. * f64::from(k / 40),
+                ),
+            );
+        }
+        let first = e.doc().items().next().unwrap().rect;
+        let mean = |e: &mut Editor, from: Point, frames: u32| {
+            let start = Instant::now();
+            for k in 1..=frames {
+                let d = Vec2::new(f64::from(k) * 0.1, f64::from(k % 7));
+                e.drag_to(from + d, false, 0.);
+            }
+            let each = start.elapsed().as_secs_f64() * 1000. / f64::from(frames);
+            let start = Instant::now();
+            e.finish();
+            (each, start.elapsed().as_secs_f64() * 1000.)
+        };
+        // The point on the right side of the first copy.
+        let corner = Point::new(first.x1, first.center().y);
+        e.clear_selection();
+        e.press_points(corner, 1., false, false, false);
+        e.press_points(corner, 1., false, false, false);
+        let point = mean(&mut e, corner, 50);
+        assert!(e.selected_copy().is_some());
+        e.undo();
+        e.clear_selection();
+        e.select(None, false);
+        let grip = first.origin() + Vec2::new(20., 40.);
+        e.press(grip, 1., false);
+        let place = mean(&mut e, grip, 50);
+        println!(
+            "parts copies={count} point_ms={:.2} finish_ms={:.2} place_ms={:.2} finish_ms={:.2}",
+            point.0, point.1, place.0, place.1
+        );
+    }
+}
+
+/// Pull the width of one bar while others keep to it.
+fn measure_relations() {
+    for (many, bars) in [(1000, 3), (1000, 12), (1000, 30), (10000, 3)] {
+        let mut e = Editor::new(Document::scene(many));
+        (e.snap, e.smart, e.mirror) = (false, false, false);
+        let ids: Vec<_> = (0..bars)
+            .map(|k| {
+                let x = k as f64 * 100.;
+                let r = Rect::new(x, -900., x + 40., -600.);
+                let bar = Item::new(Kind::Rectangle { radius: 0. }, r, 0x4a55e0);
+                e.insert(vec![bar], Vec2::ZERO);
+                e.primary().unwrap()
+            })
+            .collect();
+        for (k, id) in ids.iter().enumerate() {
+            e.select(Some(*id), k > 0)
+        }
+        e.relate(RelationKind::EqualWidth).unwrap();
+        e.relate(RelationKind::EqualSpacing).unwrap();
+        e.select(Some(ids[1]), false);
+        let r = e.eval(ids[1]).rect;
+        let corner = Point::new(r.x1, r.y1);
+        e.press(corner, 1., false);
+        let now = Instant::now();
+        for i in 0..200 {
+            e.drag_to(corner + Vec2::new(1. + (i % 25) as f64, 0.), false, 0.);
+        }
+        let drag = now.elapsed() / 200;
+        assert!(e.eval(ids[0]).rect.width() > 40.1);
+        let now = Instant::now();
+        e.finish();
+        println!(
+            "{many} shapes, {bars} related: drag {drag:?}, end {:?}",
+            now.elapsed()
+        );
     }
 }

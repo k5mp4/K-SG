@@ -1,0 +1,27 @@
+title 形のバリエーションを比較
+open numbers.ksg
+try Shift+G で元の形が左上に移り、下半分に候補が現れます。
+try X と Y の項目名で軸を変更し、− と + で間隔を調整します。
+try 残す候補をクリックして Enter で追加します。Esc で戻ります。
+click 260 260
+demo
+shot 0-canvas
+key shift-g
+shot 1-grid
+key x
+key right
+key 2
+key 6
+key 8
+shot 2-selection
+key escape
+shot 2-return
+expect unchanged
+key shift-g
+key 1
+key 9
+key enter
+expect selected 2
+shot 3-expand
+key ctrl-z
+expect unchanged

@@ -1,0 +1,54 @@
+title 点を動かしても残る数値
+open numbers.ksg
+try 星をクリックして A を押し、先端を1つドラッグします。
+try 右の Inner や Count を変えます。動かした先端はそのまま残ります。
+try Count を 3 まで減らすと、角がなくなった編集は保留になります。8 に戻すと復活します。
+try Reset edits で元の形に、Make path で通常のパスになります。
+click 260 260
+key a
+demo
+down 260 60
+drag 300 -20
+up
+expect edits 1
+shot 1-moved
+key v
+inner 0.3
+expect edits 1
+shot 2-inner
+# Symmetry moves the tip on the other side too.
+key a
+down 60 260
+drag 20 300
+up
+expect edits 3
+key v
+count 4
+shot 3-count-four
+count 8
+expect edits 3
+shot 4-count-eight
+edits reset
+shot 5-reset
+key ctrl-z
+edits path
+expect anchors 16
+key ctrl-z
+key ctrl-z
+key ctrl-z
+key ctrl-z
+key ctrl-z
+key ctrl-z
+expect unchanged
+key v
+click 700 260
+key a
+down 860 130
+drag 900 100
+up
+key v
+radius 60
+shot 6-card
+key ctrl-z
+key ctrl-z
+expect unchanged

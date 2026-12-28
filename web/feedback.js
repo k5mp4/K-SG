@@ -1,0 +1,130 @@
+// 感想と画面の画像をサーバーに送る。画像は送る前に必ず見せ、外すこともできる。
+const $ = (id) => document.getElementById(id);
+const FAR = 1600;
+
+const loaded = (src) =>
+  new Promise((done, fail) => {
+    const image = new Image();
+    image.onload = () => done(image);
+    image.onerror = () => fail(Error("画像にできませんでした"));
+    image.src = src;
+  });
+function sheet(width, height, scale) {
+  const out = document.createElement("canvas");
+  out.width = Math.round(width * scale);
+  out.height = Math.round(height * scale);
+  const ctx = out.getContext("2d");
+  ctx.fillStyle = getComputedStyle(document.body).backgroundColor;
+  ctx.fillRect(0, 0, out.width, out.height);
+  return [out, ctx];
+}
+/** 画面の写し。画面共有の許可を求めずに済むよう、ページの要素から組み立てる。 */
+async function picture() {
+  const css = (await (await fetch("./style.css")).text()).replaceAll(":root", "html");
+  const body = document.body.cloneNode(true);
+  // 入力値とスクロール位置は要素の複製に含まれない。
+  const pairs = (selector) => {
+    const copies = body.querySelectorAll(selector);
+    return [...document.body.querySelectorAll(selector)].map((node, k) => [node, copies[k]]);
+  };
+  for (const [node, copy] of pairs("input")) copy.setAttribute("value", node.value);
+  for (const [node, copy] of pairs("select"))
+    [...copy.options].forEach((o, k) => o.toggleAttribute("selected", k === node.selectedIndex));
+  for (const [node, copy] of pairs("aside, aside *"))
+    if (node.scrollTop)
+      for (const child of copy.children) child.style.translate = `0 ${-node.scrollTop}px`;
+  const image = document.createElement("img");
+  image.src = document.querySelector("canvas").toDataURL();
+  image.style.cssText = "position:absolute;inset:0;width:100%;height:100%";
+  body.querySelector("canvas").replaceWith(image);
+  body.querySelectorAll("script, dialog:not([open])").forEach((node) => node.remove());
+  const style = document.createElement("style");
+  style.textContent = css + "dialog[open]{position:fixed;inset:0;margin:auto;height:max-content}";
+  body.prepend(style);
+  const [w, h] = [innerWidth, innerHeight];
+  const page =
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><foreignObject width="100%" height="100%">` +
+    `<html xmlns="http://www.w3.org/1999/xhtml" class="${document.documentElement.className}">` +
+    new XMLSerializer().serializeToString(body) +
+    "</html></foreignObject></svg>";
+  const [out, ctx] = sheet(w, h, Math.min(devicePixelRatio, FAR / w));
+  ctx.drawImage(
+    await loaded("data:image/svg+xml;charset=utf-8," + encodeURIComponent(page)),
+    0,
+    0,
+    out.width,
+    out.height,
+  );
+  return out.toDataURL("image/png");
+}
+/** 画面を写せないブラウザでは、キャンバスだけを写す。 */
+function canvasOnly() {
+  const canvas = document.querySelector("canvas");
+  const [out, ctx] = sheet(canvas.width, canvas.height, Math.min(1, FAR / canvas.width));
+  ctx.drawImage(canvas, 0, 0, out.width, out.height);
+  return out.toDataURL("image/png");
+}
+
+let opening = false;
+/** context() は送る時点の場面とツールを返す。sent() は送信後に呼ぶ。 */
+export async function openFeedback(context, sent) {
+  const dialog = $("feedback");
+  if (opening || dialog.open) return;
+  opening = true;
+  const shot = await picture().catch(canvasOnly);
+  opening = false;
+  const about = context();
+  const [text, attach, preview, status, send] = ["comment", "attach", "shot", "sendStatus", "send"].map(
+    $,
+  );
+  $("about").textContent = about.title ? `${about.scene}　${about.title}` : about.scene;
+  preview.src = shot;
+  attach.checked = true;
+  preview.hidden = false;
+  status.textContent = "";
+  attach.onchange = () => (preview.hidden = !attach.checked);
+  const ready = () => (send.disabled = !text.value.trim());
+  text.oninput = ready;
+  ready();
+  let sending = false;
+  dialog.oncancel = (e) => {
+    if (sending) e.preventDefault();
+  };
+  $("cancelSend").onclick = () => sending || dialog.close();
+  dialog.querySelector("form").onsubmit = async (e) => {
+    e.preventDefault();
+    if (sending || !text.value.trim()) return;
+    sending = send.disabled = true;
+    status.textContent = "送信しています…";
+    try {
+      const response = await fetch("./feedback", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          comment: text.value.trim(),
+          ...about,
+          viewport: [innerWidth, innerHeight, devicePixelRatio],
+          browser: navigator.userAgent,
+          screenshot: attach.checked ? shot : null,
+        }),
+        signal: AbortSignal.timeout(30000),
+      });
+      if (response.status === 429)
+        throw Error("続けて送れる回数を超えました。10分ほど待ってから Send を押してください。");
+      if (response.status === 413)
+        throw Error("画像が大きすぎます。Screenshot を外して Send を押してください。");
+      if (!response.ok) throw Error();
+      text.value = "";
+      dialog.close();
+      sent();
+    } catch (error) {
+      const known = error.constructor === Error && error.message;
+      status.textContent =
+        known || "送信できませんでした。入力した内容は残っています。もう一度 Send を押してください。";
+    }
+    sending = false;
+    ready();
+  };
+  dialog.showModal();
+  text.focus();
+}

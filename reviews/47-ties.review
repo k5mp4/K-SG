@@ -1,0 +1,36 @@
+title 図形をつなぐ関係
+open links.svg
+try 線と円を選び、Relations で Tangent を押します。付けられない関係は薄く表示されます。
+try 2本の線を選んで Parallel と Distance を押します。
+try 上の線の端を A で動かすと、円は線に接したまま、下の線は平行のまま付いてきます。
+try 一覧の Remove か、キャンバスの記号で外せます。
+click 200 416
+hold shift
+click 330 240
+hold none
+demo
+shot 1-chosen
+relate tangent
+shot 2-tangent
+hold none
+click 640 660
+click 200 416
+hold shift
+click 250 570
+hold none
+relate parallel
+relate distance
+expect relations 3
+shot 3-parallel
+click 640 660
+click 200 416
+key a
+down 640 400
+drag 600 240
+shot 4-turning
+up
+key ctrl-z
+key ctrl-z
+key ctrl-z
+key ctrl-z
+expect unchanged
