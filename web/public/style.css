@@ -117,6 +117,12 @@ i {
   background: var(--line);
   margin: 0 6px;
 }
+header > * {
+  flex-shrink: 0;
+}
+header > .space {
+  flex-shrink: 1;
+}
 header,
 footer {
   padding: 0 16px;
@@ -852,6 +858,61 @@ main > #review:not([hidden]) {
   color: white;
   filter: brightness(1.14);
 }
+/* 感想を送れることに気づけるように、上の中央で目立たせる。 */
+[data-action="feedback"] {
+  gap: 7px;
+  height: 38px;
+  padding: 0 20px;
+  border-radius: 19px;
+  font-size: 15px;
+  font-weight: 700;
+  color: #1b1c25;
+  background: #ffc53d;
+  box-shadow: 0 1px 5px #0003;
+}
+[data-action="feedback"]:hover {
+  background: #ffd469;
+}
+main > [data-action="feedback"] {
+  position: absolute;
+  z-index: 1;
+  top: 5px;
+  left: 50%;
+  translate: -50%;
+}
+@media (min-width: 1240px) {
+  header > [data-action="feedback"] {
+    position: absolute;
+    left: 50%;
+    translate: -50%;
+  }
+}
+@media (max-width: 1080px) {
+  /* 倍率はホイールと数字のボタンで変えられる。 */
+  #minus,
+  #plus {
+    display: none;
+  }
+}
+@media (max-width: 860px) {
+  /* 空のキャンバスは Blank から選べる。 */
+  #new,
+  #preview {
+    display: none;
+  }
+}
+@media (max-width: 750px) {
+  header > [data-action="feedback"] {
+    display: none;
+  }
+  main > [data-action="feedback"] {
+    display: flex !important;
+  }
+  /* Demo の間は上の中央に Demo の表示が出る。感想は案内のカードから送れる。 */
+  main:has(#script.demo:not([hidden])) > [data-action="feedback"] {
+    display: none !important;
+  }
+}
 /* 撮った画像が縮んで入力欄に収まる動き。 */
 .taken {
   position: fixed;
@@ -863,6 +924,9 @@ main > #review:not([hidden]) {
   box-shadow: 0 10px 40px #0005;
 }
 i.taken {
+  inset: 0;
+  width: auto;
+  height: auto;
   border-radius: 0;
   background: white;
 }
@@ -939,14 +1003,37 @@ i.taken {
 #attach {
   accent-color: var(--accent);
 }
-#shot {
+#frame {
+  --tall: 60vh;
   align-self: center;
-  max-width: 100%;
-  max-height: 64vh;
+  width: min(100%, calc(var(--tall) * var(--ratio, 1.6)));
+  aspect-ratio: var(--ratio, 1.6);
+  overflow: hidden;
   border-radius: 6px;
   outline: 1px solid var(--line);
+}
+#shot {
+  display: block;
+  width: 100%;
+  height: 100%;
+  transform-origin: 0 0;
   cursor: crosshair;
   touch-action: none;
+}
+#marks .zoom {
+  display: flex;
+}
+#marks .zoom button {
+  border-radius: 0;
+}
+#marks .zoom button:first-child {
+  border-radius: 5px 0 0 5px;
+}
+#marks .zoom button:last-child {
+  border-radius: 0 5px 5px 0;
+}
+#marks [data-mark="fit"] {
+  width: 48px;
 }
 /* Screenshot を外したら、画像と印を薄くして操作も止める。 */
 #marks:has(#attach:not(:checked)) button,
@@ -977,19 +1064,17 @@ i.taken {
   #feedback #feedbackForm {
     grid-template-columns: minmax(0, 1fr);
   }
-  #shot {
-    max-height: 50vh;
+  #frame {
+    --tall: 50vh;
   }
   #marks label {
     width: 100%;
   }
-}
-@media (max-width: 480px) {
-  /* 空のキャンバスは Blank から選べる。Feedback は案内のカードにもある。 */
-  #new,
-  header [data-action="feedback"] {
+  #marks > .space {
     display: none;
   }
+}
+@media (max-width: 480px) {
   #sample {
     max-width: 96px;
   }

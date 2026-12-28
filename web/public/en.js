@@ -41,8 +41,12 @@ export default {
   "印をすべて消す": "Remove every mark",
   "送信する画面の画像。ドラッグで印を付けられます":
     "The picture of the screen that will be sent. Drag to mark it",
-  "画像の上をドラッグして、気になる場所に印を付けられます。":
-    "Drag on the picture to mark the spot you mean.",
+  "拡大した画像を動かす (Space＋ドラッグ)": "Move the enlarged picture (Space+drag)",
+  "縮小 (-)": "Zoom out (-)",
+  "全体を表示 (0)": "Show the whole picture (0)",
+  "拡大 (+)": "Zoom in (+)",
+  "画像の上をドラッグして、気になる場所に印を付けられます。細かい所は、ホイールか2本の指で拡大し、Hand で動かします。":
+    "Drag on the picture to mark the spot you mean. For small details, scroll or pinch to zoom in, and use Hand to move around.",
   "感想": "Your feedback",
   "使ってみて気づいたことや、迷ったところを書いてください。":
     "Tell us what you noticed, or where you got stuck.",
