@@ -1,0 +1,18 @@
+{
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22.19" },
+  "scripts": {
+    "predev": "npm run db:setup",
+    "dev": "wrangler dev",
+    "test": "node --test",
+    "check": "node check.mjs",
+    "feedback": "node feedback.mjs",
+    "feedback:public": "node feedback.mjs --remote",
+    "db:setup": "wrangler d1 migrations apply k-sg-feedback --local",
+    "db": "wrangler d1 execute k-sg-feedback --local --command"
+  },
+  "devDependencies": {
+    "wrangler": "4.177.0"
+  }
+}

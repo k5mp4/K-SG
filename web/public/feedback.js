@@ -18,6 +18,10 @@ function sheet(width, height, scale) {
   ctx.fillRect(0, 0, out.width, out.height);
   return [out, ctx];
 }
+const png = (canvas) =>
+  new Promise((done, fail) =>
+    canvas.toBlob((blob) => (blob ? done(blob) : fail(Error("画像にできませんでした"))), "image/png"),
+  );
 /** 画面の写し。画面共有の許可を求めずに済むよう、ページの要素から組み立てる。 */
 async function picture() {
   const css = (await (await fetch("./style.css")).text()).replaceAll(":root", "html");
@@ -55,14 +59,14 @@ async function picture() {
     out.width,
     out.height,
   );
-  return out.toDataURL("image/png");
+  return png(out);
 }
 /** 画面を写せないブラウザでは、キャンバスだけを写す。 */
 function canvasOnly() {
   const canvas = document.querySelector("canvas");
   const [out, ctx] = sheet(canvas.width, canvas.height, Math.min(1, FAR / canvas.width));
   ctx.drawImage(canvas, 0, 0, out.width, out.height);
-  return out.toDataURL("image/png");
+  return png(out);
 }
 
 let opening = false;
@@ -78,10 +82,13 @@ export async function openFeedback(context, sent) {
     $,
   );
   $("about").textContent = about.title ? `${about.scene}　${about.title}` : about.scene;
-  preview.src = shot;
+  URL.revokeObjectURL(preview.src);
+  preview.src = URL.createObjectURL(shot);
   attach.checked = true;
   preview.hidden = false;
   status.textContent = "";
+  $("feedbackForm").hidden = false;
+  $("receipt").hidden = true;
   attach.onchange = () => (preview.hidden = !attach.checked);
   const ready = () => (send.disabled = !text.value.trim());
   text.oninput = ready;
@@ -91,31 +98,41 @@ export async function openFeedback(context, sent) {
     if (sending) e.preventDefault();
   };
   $("cancelSend").onclick = () => sending || dialog.close();
-  dialog.querySelector("form").onsubmit = async (e) => {
+  $("feedbackForm").onsubmit = async (e) => {
     e.preventDefault();
     if (sending || !text.value.trim()) return;
     sending = send.disabled = true;
     status.textContent = "送信しています…";
     try {
-      const response = await fetch("./feedback", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
+      const body = new FormData();
+      body.set(
+        "about",
+        JSON.stringify({
           comment: text.value.trim(),
           ...about,
           viewport: [innerWidth, innerHeight, devicePixelRatio],
           browser: navigator.userAgent,
-          screenshot: attach.checked ? shot : null,
         }),
+      );
+      if (attach.checked) body.set("screenshot", shot);
+      const response = await fetch("./feedback", {
+        method: "POST",
+        body,
         signal: AbortSignal.timeout(30000),
       });
       if (response.status === 429)
-        throw Error("続けて送れる回数を超えました。10分ほど待ってから Send を押してください。");
+        throw Error("続けて送れる回数を超えました。1分ほど待ってから Send を押してください。");
       if (response.status === 413)
         throw Error("画像が大きすぎます。Screenshot を外して Send を押してください。");
+      if (response.status === 507)
+        throw Error("保存できる件数の上限に達したため、今は感想を受け取れません。");
       if (!response.ok) throw Error();
+      const { id } = await response.json();
       text.value = "";
-      dialog.close();
+      $("receiptId").textContent = id;
+      $("feedbackForm").hidden = true;
+      $("receipt").hidden = false;
+      $("receipt").querySelector("button").focus();
       sent();
     } catch (error) {
       const known = error.constructor === Error && error.message;

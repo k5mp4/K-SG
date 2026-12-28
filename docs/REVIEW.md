@@ -79,12 +79,13 @@ cargo run --locked -p k-sg -- --review-capture
 
 ## ブラウザ版で確認する
 
-`web/build.ps1` のあと `node web/server.mjs` を起動し、`http://127.0.0.1:7812/#4-pivot` のように場面の名前を付けて開く。同じ台本の案内と Demo を使える。
+`web/build.ps1` のあと `web` フォルダーで `npm ci` と `npm run dev` を実行し、`http://127.0.0.1:7812/#4-pivot` のように場面の名前を付けて開く。同じ台本の案内と Demo を使える。
 
 ```powershell
-node web/check.mjs            # 全場面
-node web/check.mjs 4-pivot    # 1場面
-node --test web/server.test.mjs
+cd web
+npm run check               # 全場面
+npm run check -- 4-pivot    # 1場面
+npm test                    # 感想の受信、配信、ダウンロード
 ```
 
 check.mjs は画面を出さずに Chrome か Edge を起動し、demo を待ち時間なしで再生して `expect` を確かめる。`shot` の画像は `target/web-review/` に保存する。ほかのブラウザを使うときは環境変数 `BROWSER` に実行ファイルを指定する。合成した入力なので、実機でのマウスやタッチの確認の代わりにはならない。

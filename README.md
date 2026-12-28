@@ -74,18 +74,29 @@ cargo run --release -p k-sg-core --example measure
 
 ## K-SG Playground（ブラウザ試作版）
 
-Rust と Node.js 20.11 以降がある環境で、リポジトリ直下から実行します。初回のみ rustup で WASM ターゲットを追加してください。
+Rust と Node.js 22.19 以降がある環境で、リポジトリ直下から実行します。初回のみ rustup で WASM ターゲットを追加してください。
 
 ```powershell
 rustup target add wasm32-unknown-unknown
 ./web/build.ps1
-node web/server.mjs
+cd web
+npm ci
+npm run dev
 ```
 
-[ブラウザで開く](http://127.0.0.1:7812/)。Rust、`reviews/` の台本や図形を変更したら `web/build.ps1` で再ビルドします。配信に必要なのは web 内の index.html、style.css、app.js、canvas.js、panels.js、review.js、feedback.js と、生成した playground.wasm、scenes.json です。プロジェクトの読み書きはありません。再読み込みで初期状態に戻ります。
+[ブラウザで開く](http://127.0.0.1:7812/)。Rust、`reviews/` の台本や図形を変更したら `web/build.ps1` で再ビルドします。配信するのは `web/public/` の中身だけです。プロジェクトの読み書きはありません。再読み込みで初期状態に戻ります。
 
 起動時は GPUI 版と同じ Symbol studies が開きます。左上のメニューで Bézier に切り替えると波形を編集できます。New で空のキャンバスから始めます。右上の Start tutorial から、操作レビューと同じ場面を順に試せます。http://127.0.0.1:7812/#51-variations のように場面の名前を付けると、その場面から始まります。
 
-Feedback を押すと、感想と画面の画像を server.mjs に送ります。1件ごとに `feedback/<受信日時と番号>/` へ `feedback.json` と `screenshot.png` を保存します。保存先は環境変数 `FEEDBACK_DIR`、待ち受けは `HOST` と `PORT` で変えられます。画像には画面に出ている図形や名前が写るので、`feedback/` は Git に含めません。
+Feedback を押すと、感想と画面の画像を `web/worker.js` が受け取り、データベース（Cloudflare D1）に1件1行で保存します。`npm run dev` で動かしている間の保存先は手元の `web/.wrangler/` で、Cloudflare には送りません。届いた感想は `web` フォルダーで次のように扱います。
+
+```powershell
+npm run feedback                        # まだない感想を feedback/local/ にダウンロードする
+npm run feedback delete <受付番号>      # 1件をデータベースと保存先の両方から削除する
+```
+
+1件ごとに `<受付番号>/` へ `feedback.json` と `screenshot.png` を保存します。受付番号は送信した人の画面にも表示され、削除の依頼を受けたときに使います。公開中のデータベースには `feedback` の代わりに `feedback:public` を使い、保存先は `feedback/public/` になります。画像には画面に出ている図形や名前が写るので、`feedback/` と `.wrangler/` は Git に含めません。
+
+感想はデータベースから1年後に自動で削除します。ダウンロードした写しも、1年を過ぎたものは次に `npm run feedback` か `npm run feedback:public` を実行したときに、それぞれの保存先から削除します。残したい内容は別の場所に書き写してください。
 
 [操作方法](docs/INTERACTION.md)と[対応範囲](docs/ROADMAP.md)を参照してください。

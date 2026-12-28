@@ -801,6 +801,17 @@ main > #review:not([hidden]) {
 #feedback #sendStatus:not(:empty) {
   color: var(--ink);
 }
+#feedback form[hidden] {
+  display: none;
+}
+#receiptId {
+  color: var(--ink);
+  font-size: 14px;
+  user-select: all;
+}
+#feedback a {
+  color: var(--link);
+}
 #feedback form > div {
   display: flex;
   justify-content: end;
