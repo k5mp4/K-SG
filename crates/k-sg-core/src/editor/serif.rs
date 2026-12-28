@@ -728,6 +728,33 @@ impl Editor {
         self.begin(p, Gesture::Modal(modal), self.state.clone());
         Ok(())
     }
+    /// Slant the chosen sides and keep the directions of the sides next to them,
+    /// even while points are chosen or lie under the pointer. During R, change
+    /// over to it.
+    pub fn begin_serif_tilt(&mut self, p: Point, z: f64) -> Result<(), &'static str> {
+        match self.transforming().and_then(|t| t.sliding) {
+            Some(true) => return Ok(()),
+            Some(false) => {
+                self.toggle_sliding();
+                return Ok(());
+            }
+            None => self.cancel(),
+        }
+        let mut edges = self.serif_edges();
+        if edges.is_empty() {
+            return Err("先に辺をクリックして選択してください");
+        }
+        edges.retain(|e| {
+            let path = &self.eval(e.id).path;
+            Slant::new(path, &serif::anchors(path, e.from, e.to)).is_some()
+        });
+        if edges.is_empty() {
+            return Err(
+                "この辺は、両隣の辺の向きを保ったまま傾けられません   ·   R ならそのまま回せます",
+            );
+        }
+        self.begin_edges(Transform::Rotate, p, z, &edges)
+    }
     fn begin_edges(
         &mut self,
         kind: Transform,

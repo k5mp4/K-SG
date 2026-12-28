@@ -771,6 +771,19 @@ fn serif_events(view: &gpui::Entity<Studio>, w: &mut Window, cx: &mut App) {
     assert!(view.read(cx).tool == Tool::Serif);
     key("ctrl-z", w, cx);
     assert_eq!(doc(cx), shaped);
+    // T slants the side although a point is chosen, and Escape takes it back.
+    assert_eq!(view.read(cx).editor.chosen_serif_handles().len(), 1);
+    send(Point::new(120., -60.), "move", w, cx);
+    key("r", w, cx);
+    let slides = |cx: &App| view.read(cx).editor.transforming().unwrap().sliding;
+    assert_eq!(slides(cx), None);
+    key("t", w, cx);
+    assert_eq!(slides(cx), Some(true));
+    send(Point::new(180., 0.), "move", w, cx);
+    assert_ne!(doc(cx), shaped);
+    key("escape", w, cx);
+    assert_eq!(doc(cx), shaped);
+    assert!(view.read(cx).tool == Tool::Serif);
     // The first Escape only forgets the point. Then R slants the side.
     key("escape", w, cx);
     assert!(view.read(cx).editor.chosen_serif_handles().is_empty());

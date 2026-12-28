@@ -547,6 +547,59 @@ fn an_end_can_be_mirrored() {
     assert!(e.flip_serifs().is_err());
 }
 #[test]
+fn tilting_ignores_chosen_points() {
+    let (mut e, id) = crossbar();
+    e.set_serif_style(SerifStyle::Serif).unwrap();
+    let shaped = e.doc().clone();
+    let tip = e
+        .serif_handles()
+        .into_iter()
+        .find(|h| h.part == SerifPart::Tip);
+    let tip = tip.unwrap().at;
+    let start = p(100., 25.);
+    let heights = |e: &Editor| {
+        let mut all: Vec<_> = corners(e, id).iter().map(|q| q.y.round() as i64).collect();
+        all.sort_unstable();
+        all
+    };
+    let level = heights(&e);
+    // R turns the chosen point and leaves the side alone.
+    e.press_serif(tip, 1., false, false).unwrap();
+    e.finish();
+    assert_eq!(e.chosen_serif_handles().len(), 1);
+    let sides = corners(&e, id);
+    e.begin_serif_transform(Transform::Rotate, start, 1.)
+        .unwrap();
+    e.drag_to(p(160., 45.), false, 0.);
+    assert_eq!(e.transforming().unwrap().sliding, None);
+    assert_eq!(corners(&e, id), sides);
+    // T changes over to the side, from the shape before R.
+    e.begin_serif_tilt(start, 1.).unwrap();
+    assert_eq!(e.doc(), &shaped);
+    e.drag_to(p(160., 45.), false, 0.);
+    assert_eq!(e.transforming().unwrap().sliding, Some(true));
+    assert_ne!(corners(&e, id), sides);
+    assert_eq!(heights(&e), level);
+    let tilted = e.doc().clone();
+    // R turns the side as it is, and T goes back.
+    e.toggle_sliding();
+    assert_ne!(heights(&e), level);
+    e.begin_serif_tilt(p(160., 45.), 1.).unwrap();
+    assert_eq!(e.doc(), &tilted);
+    e.cancel();
+    assert_eq!(e.doc(), &shaped);
+    // Even with the pointer on a point. One undo takes it back.
+    e.begin_serif_tilt(tip, 1.).unwrap();
+    e.drag_to(p(160., 45.), false, 0.);
+    e.finish();
+    assert_ne!(e.doc(), &shaped);
+    assert_eq!(e.chosen_serif_handles().len(), 1);
+    e.undo();
+    assert_eq!(e.doc(), &shaped);
+    e.clear_serif_edges();
+    assert!(e.begin_serif_tilt(start, 1.).is_err());
+}
+#[test]
 fn a_turning_end_snaps_to_the_other_one() {
     let (mut e, _) = crossbar();
     e.smart = true;

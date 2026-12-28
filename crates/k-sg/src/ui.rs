@@ -1998,7 +1998,10 @@ impl Render for Studio {
                     "両側の辺の向きを保って傾斜   ·   R でそのまま回転   ·   Shift で15°単位   ·   Esc で取り消し"
                 }
                 Transform::Rotate if t.sliding == Some(false) => {
-                    "そのまま回転   ·   R で両側の辺の向きを保つ   ·   Shift で15°単位   ·   Esc で取り消し"
+                    "そのまま回転   ·   R で両側の辺の向きを保って傾斜   ·   Shift で15°単位   ·   Esc で取り消し"
+                }
+                Transform::Rotate if self.tool == Tool::Serif => {
+                    "T で辺を傾斜   ·   Shift で15°単位   ·   クリックか Enter で確定   ·   Esc で取り消し"
                 }
                 Transform::Rotate => {
                     "Shift で15°単位   ·   クリックか Enter で確定   ·   Esc か右クリックで取り消し"
@@ -2059,9 +2062,9 @@ impl Render for Studio {
             if self.editor.serif_edges().is_empty() {
                 "辺をクリックして端の形を付ける   ·   辺や面をドラッグで移動   ·   余白から囲んで選択   ·   Esc で終了"
             } else if self.editor.chosen_serif_handles().is_empty() {
-                "点をドラッグで変形   ·   S で両端を伸縮   ·   R で辺を傾斜   ·   G で辺を移動   ·   O で反転   ·   Shift＋クリックで追加   ·   Delete で外す"
+                "点をドラッグで変形   ·   S で両端を伸縮   ·   R か T で辺を傾斜   ·   G で辺を移動   ·   O で反転   ·   Shift＋クリックで追加   ·   Delete で外す"
             } else {
-                "S で伸縮   ·   G で移動   ·   R で回転   ·   Shift＋クリックで点を追加   ·   Alt＋ドラッグで両端を対称に"
+                "S で伸縮   ·   G で移動   ·   R で回転   ·   T で辺を傾斜   ·   Shift＋クリックで点を追加   ·   Alt＋ドラッグで両端を対称に"
             }
         } else if self.tool == Tool::Width {
             if self.editor.selected_width_region().is_none() {

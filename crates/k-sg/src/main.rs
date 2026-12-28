@@ -456,6 +456,14 @@ impl Studio {
             self.note = msg.into()
         }
     }
+    /// Slant the chosen sides in the Serif tool, whatever R would turn.
+    fn begin_tilt(&mut self) {
+        self.note.clear();
+        let (at, z) = (self.cursor, self.camera.zoom);
+        if let Err(msg) = self.editor.begin_serif_tilt(at, z) {
+            self.note = msg.into()
+        }
+    }
     fn cancel_transform(&mut self, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         if self.shaping.is_some() && !self.scripted() {
             self.shaping = None;
@@ -1416,6 +1424,7 @@ impl Studio {
                 "x" => self.editor.toggle_axis(0),
                 "y" => self.editor.toggle_axis(1),
                 "enter" => self.editor.finish(),
+                "t" if self.tool == Tool::Serif => self.begin_tilt(),
                 _ => {
                     if let Some(kind) = transform_key(key) {
                         if kind != now.kind {
@@ -1439,6 +1448,13 @@ impl Studio {
             // The key may still be down after a drag has ended.
             if !e.is_held {
                 self.begin_transform(kind);
+                cx.notify()
+            }
+            return;
+        }
+        if key == "t" && self.tool == Tool::Serif && !(ctrl || m.alt || m.shift) {
+            if !e.is_held {
+                self.begin_tilt();
                 cx.notify()
             }
             return;

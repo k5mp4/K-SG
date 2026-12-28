@@ -73,7 +73,7 @@ const hints = {
   pivot: "輪の付いた点を中心に、図形をドラッグして回転　·　点をクリックして中心を変更",
   build: "領域をドラッグして結合　·　Alt で削除　·　Enter ですべて分割",
   width: "閉じた図形を横切るようにドラッグして幅を調整する範囲を選びます。",
-  serif: "辺をクリックして先端を作成　·　ハンドルをドラッグして調整",
+  serif: "辺をクリックして先端を作成　·　ハンドルをドラッグして調整　·　T で辺を傾斜",
 };
 function presetIcon(name, k) {
   if (k < 3) return '<rect x="2" y="2" width="20" height="20" rx="' + [0, 10, 6][k] + '"/>';
@@ -528,6 +528,13 @@ async function exportSVG(mode) {
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 }
+/** Serif の辺を、両隣の辺の向きを保って傾ける。R の途中なら傾斜に切り替える。 */
+function tilt() {
+  const done = call("tilt", 0, ...pointer, scale) !== undefined;
+  if (done) modal = "Rotate";
+  else if (modal) modal = null;
+  sync();
+}
 function transform(kind) {
   if (modal) wasm.cancel();
   modal = call(tool === "serif" ? "serifTransform" : "transform", kind, ...pointer, scale)
@@ -885,6 +892,7 @@ window.onkeydown = (e) => {
     const kind = { g: "Grab", s: "Stretch", r: "Rotate" }[key];
     if (e.repeat || e.ctrlKey) return;
     if (key === "enter") return endModal(true);
+    if (key === "t" && tool === "serif") return tilt();
     if (key === "x" || key === "y") call("axis", +(key === "y"));
     else if (kind && kind !== modal) return transform(kind);
     else if (kind === "Rotate") call("slide");
@@ -958,6 +966,7 @@ window.onkeydown = (e) => {
   if (shift && key === "m") return action("build");
   if (shift && key === "s") return action("serif");
   if (shift && key === "g") return action("variants");
+  if (key === "t" && tool === "serif" && !preview && !shift) return tilt();
   if (["edit", "serif"].includes(tool) && !preview && "gsr".includes(key))
     return action("transform", { g: "Grab", s: "Stretch", r: "Rotate" }[key]);
   if (tool === "edit" && !preview) {

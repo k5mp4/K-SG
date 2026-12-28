@@ -826,6 +826,7 @@ fn run(e: &mut Editor, args: &Value) -> Result<Value, String> {
                 CurlMode::Logarithmic,
             ][n % 3],
         )?,
+        "tilt" => e.begin_serif_tilt(at, z)?,
         "serifTransform" => e.begin_serif_transform(
             match label {
                 "Grab" => Transform::Grab,

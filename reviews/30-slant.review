@@ -2,6 +2,7 @@ title Serif の傾斜と S・G・R
 open serif.svg
 try Shift S で青い横線の左端の辺をクリックします。Serif が付きます。
 try R を押してポインターを回します。上下の辺は水平のまま、端だけが傾きます。もう一度 R を押すと、辺をそのまま回す動きに切り替わります。
+try A か B の丸い点をクリックし、T を押します。点を選んだままでも、R と違って辺が傾きます。
 try A か B の丸い点をクリックし、S を押してポインターを離すと、その先端だけが伸びます。
 try Shift＋クリックで点を追加すると、まとめて伸縮、移動、回転できます。点を選ばずに S を押すと、両端が伸びます。
 try A に切り替えて端の2点を選び、R を押したときも、端だけが傾きます。
@@ -25,19 +26,31 @@ key r
 click 624 226
 shot 4-done
 key ctrl-z
+say 点を選んでいるとき、R は点を回します。T なら辺が傾きます
+click 540 250
+expect serifs 1
+move 540 196
+key r
+move 600 206
+shot 5-point
+key t
+move 624 226
+shot 6-tilted
+key escape
+key escape
 say 先端の点を選んで S を押すと、片方だけ伸びます
 click 540 250
-shot 5-chosen
+shot 7-chosen
 key s
 move 540 200
-shot 6-one
+shot 8-one
 click 540 200
 say 点を選ばずに S を押すと、両方が伸びます
 key escape
 move 640 296
 key s
 move 700 296
-shot 7-both
+shot 9-both
 click 700 296
 say 曲線の点も G で動かせます
 key escape
@@ -48,7 +61,7 @@ serif serif
 move 250 600
 key r
 move 262 540
-shot 8-curved
+shot 10-curved
 key escape
 key escape
 say A で端の2点を選んだときも同じです
@@ -62,5 +75,5 @@ expect points 2
 move 780 196
 key r
 move 850 220
-shot 9-direct
+shot 11-direct
 key escape
