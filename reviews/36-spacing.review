@@ -1,10 +1,11 @@
 title 渦巻きの間隔と円弧の太さ
 open curl.svg
-try 上辺をクリックし、Curl と Arch を選びます。緑の点を中心に近づけると間隔が広がります。
-try Log に切り替えて、緑の点を動かします。Esc で取り消せます。
+try `Shift+S` で Serif ツールにして、青い縦線の上辺をクリックし、右の Curl と Arch を選びます。緑の点を中心に近づけると間隔が広がります。
+try Log に切り替えて、緑の点を動かします。`Esc` で取り消せます。
 try Arc width で円弧の太さを、Smooth で巻き始めの滑らかさを調整します。
-key shift-s
 demo
+step 1
+key shift-s
 click 400 300
 serif curl
 curl arch
@@ -14,10 +15,12 @@ drag 615 99
 shot 2-spacing
 up
 key ctrl-z
+step 3
 flare b arcwidth 0.18
 flare b smooth 1
 flare b taper 0.7
 shot 3-thick
+step 2
 curl log
 down 615 134
 drag 615 140

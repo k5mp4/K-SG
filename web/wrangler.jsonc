@@ -1,0 +1,29 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "k-sg-playground",
+  "main": "worker.js",
+  "compatibility_date": "2026-12-01",
+  "send_metrics": false,
+  // 公開先。DNS と証明書は Cloudflare が用意する。ほかの URL からは開けないようにする。
+  "routes": [{ "pattern": "ksg.demo.ke-goworks.com", "custom_domain": true }],
+  "workers_dev": false,
+  "preview_urls": false,
+  // このフォルダーの中身だけが公開される。
+  "assets": { "directory": "public" },
+  "d1_databases": [
+    {
+      // Worker のプログラムからは env.DB という名前で使う。
+      "binding": "DB",
+      "database_name": "k-sg-feedback",
+      // 公開用のデータベースの番号。これだけでは接続できないので、公開しても問題ない。
+      "database_id": "75c347e5-d98f-423b-833f-189041e06ed1"
+    }
+  ],
+  // 同じ IP アドレスから1分に3件まで。Cloudflare の拠点ごとに数える。
+  "ratelimits": [
+    { "name": "LIMITER", "namespace_id": "1001", "simple": { "limit": 3, "period": 60 } }
+  ],
+  // 毎日 3:00（日本時間）に、1年を過ぎた感想を消す。時刻は UTC で書く。
+  "triggers": { "crons": ["0 18 * * *"] },
+  "dev": { "ip": "127.0.0.1", "port": 7812 }
+}

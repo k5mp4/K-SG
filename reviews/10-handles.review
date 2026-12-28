@@ -1,22 +1,28 @@
 title ハンドルの角度をそろえる
 open arch.svg
+try 図形をクリックで選び、`A` で Direct selection に切り替えます。
 try 丸いハンドルをクリックして基準にします。琥珀色に変わります。
-try 別のハンドルにポインターを重ね、I で平行、T で直角にします。
-try Shift＋クリックでハンドルを加え、右のボタンを使う方法もあります。
-try Ctrl+Z で元に戻します。
+try 別のハンドルにポインターを重ね、`I` で平行、`T` で直角にします。
+try `Shift`＋クリックでハンドルを加え、右のボタンを使う方法もあります。
+try `Ctrl+Z` で元に戻します。
+demo
+step 1
 click 300 120
 key a
-demo
+step 2
 click 100 200
+step 3
 move 500 200
 shot 1-base
 key i
 shot 2-parallel
 key t
 shot 3-right-angle
+step 5
 key ctrl-z
 key ctrl-z
 expect unchanged
+step 4
 click 100 200
 hold shift
 click 200 120
@@ -25,5 +31,6 @@ move 60 60
 shot 4-paired
 key i
 shot 5-smooth-point
+step 5
 key ctrl-z
 expect unchanged

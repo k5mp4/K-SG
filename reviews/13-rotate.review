@@ -1,24 +1,30 @@
 title ハンドルと点の回転
 open arch.svg
-try 丸いハンドルをクリックし、R を押して、点の周りでポインターを回します。
-try Shift を押すと15°単位で回ります。
-try 別の点のハンドルを Shift＋クリックします。それぞれの点を中心に回ります。
-try Ctrl A のあとに R を押すと、すべての点とハンドルがまとめて回ります。
-try クリックか Enter で確定し、Esc か右クリックで取り消します。
+try 図形をクリックで選び、`A` で Direct selection に切り替えます。
+try 丸いハンドルをクリックし、`R` を押して、点の周りでポインターを回します。
+try `Shift` を押すと15°単位で回ります。
+try 別の点のハンドルを `Shift`＋クリックで加え、`R` を押します。それぞれの点を中心に回ります。
+try `Ctrl+A` のあとに `R` を押すと、すべての点とハンドルがまとめて回ります。
+try クリックか `Enter` で確定し、`Esc` か右クリックで取り消します。
+demo
+step 1
 click 300 120
 key a
-demo
+step 2
 click 200 120
 expect handles 1
 key r
 move 215 60
 shot 1-rotate
+step 3
 hold shift
 move 240 40
 shot 2-steps
 hold none
+step 6
 key escape
 expect unchanged
+step 2
 move 200 120
 key r
 # Pressing the button and dragging also works, and applies on release.
@@ -28,6 +34,7 @@ up
 expect handles 1
 key ctrl-z
 expect unchanged
+step 4
 hold shift
 click 500 200
 hold none
@@ -36,8 +43,10 @@ move 480 120
 key r
 move 500 230
 shot 3-two
+step 6
 key escape
 expect unchanged
+step 2
 # Starting right on a point waits until the pointer has left it.
 click 300 120
 move 300 120
@@ -47,6 +56,7 @@ move 330 150
 shot 4-point
 key escape
 expect unchanged
+step 5
 click 200 120
 expect handles 1
 key ctrl-a
@@ -56,6 +66,7 @@ move 560 120
 key r
 move 540 260
 shot 5-all
+step 6
 click 540 260
 key ctrl-z
 expect unchanged

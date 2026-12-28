@@ -1,12 +1,15 @@
 title 対称な図形の連動
 open pairs.svg
-try 左上の葉の点やハンドルをドラッグすると、右の葉も左右対称に変わります。
-try 左下の葉では、もう一方が点対称に変わります。
-try 右の花瓶では、同じ図形の反対側が連動します。Shift+B で対称の種類を切り替えます。
-try B で連動を切り、片側だけを編集します。もう一度 B で戻ります。
+try 左上の葉をクリックで選び、`A` で Direct selection に切り替えます。
+try 点やハンドルをドラッグすると、右の葉も左右対称に変わります。
+try `V` で左下の葉を選び、`A` で編集します。もう一方が点対称に変わります。
+try `V` で右の花瓶を選び、`A` で編集します。同じ図形の反対側が連動します。`Shift+B` で対称の種類を切り替えます。
+try `B` で連動を切り、片側だけを編集します。もう一度 `B` で戻ります。
+demo
+step 1
 click 120 180
 key a
-demo
+step 2
 move 60 240
 shot 1-ready
 down 60 240
@@ -21,6 +24,7 @@ shot 3-handle
 key escape
 up
 expect unchanged
+step 3
 key v
 click 130 460
 key a
@@ -30,6 +34,7 @@ shot 4-half-turn
 up
 key ctrl-z
 expect unchanged
+step 4
 key v
 click 680 300
 key a
@@ -46,6 +51,7 @@ up
 key ctrl-z
 key shift-b
 key shift-b
+step 5
 # Alone, without the other side.
 key b
 down 760 120

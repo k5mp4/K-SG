@@ -1,19 +1,25 @@
 title パスを開いて、つなぐ
 open curves.svg
-try 点を1つ選んで C を押します。同じ場所で2つの端に分かれます。
+try 図形をクリックで選び、`A` で Direct selection に切り替えます。
+try 点を1つ選んで `C` を押します。同じ場所で2つの端に分かれます。
 try 端をドラッグして離します。塗りは残り、閉じていない部分が点線になります。
-try Ctrl+J で両端を直線でつなぎます。
+try `Ctrl+J` で両端を直線でつなぎます。
+demo
+step 1
 click 350 300
 key a
-demo
+step 2
 click 400 430
 key c
+step 3
 down 400 430
 drag 330 560
 up
 shot 1-opened
+step 4
 key ctrl-j
 shot 2-joined
+step 0
 key ctrl-z
 key ctrl-z
 key ctrl-z

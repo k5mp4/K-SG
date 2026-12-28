@@ -266,8 +266,13 @@ Pen はワールド座標の点と接線を持つ下書き。入力途中の見�
 k-sg-core の example playground を cdylib として WASM にビルドする。初期表示は Document::sample() の Bloom を選択した状態。Bézier は wave.svg のパスをフレームなしで配置し、Blank は空の Editor で始める。GPUI 版のビルドには含めない。
 
 - playground.rs と playground/studio.rs は Editor と Pen を保持する。ポインター操作は座標を直接渡し、パネルやキーの操作は input が確保した領域に UTF-8 の JSON 配列を書き、dispatch で Editor のコマンドに変換する。数値のドラッグは begin_scrub と開始位置からの総移動量を使う。下書きは確定時に add_path で1件の履歴にする。
-- web/app.js は入力と表示倍率、web/panels.js は Layers とプロパティ、web/canvas.js は Canvas 2D の描画を担当する。snapshot が返す描画順・評価済み輪郭・クリップ・塗りと線の領域・操作点を使う。snapshot と dispatch の出力バッファは共有するので、次の呼び出し前に読み取る。SVG は core の書き出しを使う。
+- web/public/app.js は入力と表示倍率、web/public/panels.js は Layers とプロパティ、web/public/canvas.js は Canvas 2D の描画を担当する。snapshot が返す描画順・評価済み輪郭・クリップ・塗りと線の領域・操作点を使う。snapshot と dispatch の出力バッファは共有するので、次の呼び出し前に読み取る。SVG は core の書き出しを使う。
 - overlay は、ポインターの位置とドラッグの状態に応じて重ねる表示（Shape builder の領域、回転の矢印、G / S / R の値、連動の範囲、Part のコピーなど）を返す。ドキュメントは変更しない。
-- web/build.ps1 は reviews の台本と、台本が開く図形を web/scenes.json にまとめる。web/review.js が台本を読み、app.js のポインターとキーの処理に合成した入力を渡して再生する。再生中は本物の入力を無視する。場面は scene で開き、expect は count で確かめる。
-- web/feedback.js はページの要素の複製を SVG の foreignObject に入れて画像にする。画面共有の許可は求めない。作れないブラウザではキャンバスだけを画像にする。
-- web/server.mjs は一覧にあるファイルだけを配信し、POST /feedback を保存する。本文は8 MB、感想は4000字、同じ IP アドレスからは10分に10件、全体で2000件まで。画像は PNG だけを受け付ける。IP アドレスはメモリ上の回数制限にだけ使い、保存しない。
+- web/build.ps1 は reviews の台本と、台本が開く図形を web/public/scenes.json にまとめる。web/public/review.js が台本を読み、app.js のポインターとキーの処理に合成した入力を渡して再生する。合成した入力は処理を直接呼び、DOM のイベントとしては流さない。Demo 中に本物の pointerdown、wheel、keydown が届くと、window のキャプチャ段階で再生とドラッグを取り消し、同じイベントを通常の処理に渡す。止めた再生の続きは、待ち時間の後に再開しない。準備中は本物の入力を無視する。場面は scene で開き、expect は count で確かめる。
+- web/public/feedback.js はページの要素の複製を SVG の foreignObject に入れて画像にする。画面共有の許可は求めない。作れないブラウザではキャンバスだけを画像にする。web/public/marks.js は画像の上に手書き、円、矢印を重ねる。印は画像の画素の座標で持ち、変更のたびに元の画像から描き直す。拡大は canvas の CSS の transform だけで行い、印の座標には影響しない。画像は拡大に備えて表示の2倍（幅2880画素まで）で作る。送るときは幅1600画素までに縮め、拡大して印を付けたときだけ細部が見えるように元の大きさで送る。950,000バイトを超えたら、収まるまで縮める。送るときに印を含めて1枚の PNG にするので、Worker と D1 は印の有無を区別しない。
+- 画面の文は、台本と編集エンジンの通知も含めて日本語で書く。英語は web/public/en.js に、日本語の原文をキーにして置く。web/public/lang.js の t() が表示の直前に置き換えるので、編集エンジンと GPUI 版は言語を扱わない。値を含む文は {} で書く。訳がない文は日本語のまま出る。web/lang.test.mjs は原文と訳を照合し、漏れと使われていない訳を見つける。感想と一緒に送る場面の題名は、集計しやすいように日本語のままにする。
+- web/worker.js は Cloudflare Workers で動き、POST /feedback を D1 の feedback 表に1件1行で保存する。画面のファイルは web/public から静的アセットとして直接配信され、Worker を通らない。表の定義は web/migrations、設定は web/wrangler.jsonc に置く。
+- 送信は multipart/form-data で、about が JSON、screenshot が PNG。同じオリジンからの送信だけを受け付ける。本文は約1 MB、画像は990,000バイト、感想は4000字、同じ IP アドレスからは拠点ごとに1分3件、全体で2000件または400 MB まで。IP アドレスは回数制限にだけ使い、保存しない。
+- 画像は16進の文字列で D1 に渡し、SQL の unhex で BLOB に戻す。ArrayBuffer のまま渡すと数値の配列の JSON に変換され、195 KB で約10 ms の計算がかかる（文字列なら1 ms 未満。2026-12-28、開発機の Node.js で変換だけを計測）。D1 の1つの値は200万バイトまでなので、画像の上限はその半分より小さくする。
+- 保存期間は1年で、web/expiry.js に置く。Worker の scheduled が毎日 3:00（日本時間）に古い行を消し、web/feedback.mjs がダウンロード済みの写しから同じ条件で消す。D1 は過去の状態に戻せる機能を常に持ち、止められないので、消した行も無料プランでは最大7日間は復元できる。
+- web/feedback.mjs は Wrangler の d1 execute を呼び、手元にない番号だけを約2 MB ずつ取り出す。番号はフォルダー名と SQL に使うため、英数字とハイフン、アンダースコア以外を含む行は扱わない。

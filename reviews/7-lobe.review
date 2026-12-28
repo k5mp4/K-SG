@@ -1,24 +1,30 @@
 title 自己交差した図形の片側を回転
 open lobes.svg
+try 図形をクリックで選び、`Shift+R` で Pivot に切り替えます。
 try 片側をドラッグすると、輪の付いた交点を中心に回ります。
-try Shift で15°単位になります。
-try ドラッグ中は Esc、確定後は Ctrl+Z で元に戻します。
+try `Shift` で15°単位になります。
+try ドラッグ中は `Esc`、確定後は `Ctrl+Z` で元に戻します。
+demo
+step 1
 click 660 570
 key shift-r
-demo
+step 2
 move 260 350
 shot 1-hover
 down 260 350
 drag 390 280
 shot 2-turning
+step 4
 key escape
 expect unchanged
 up
+step 2
 down 260 350
 drag 390 280
 up
 expect shapes 1
 move 840 250
 shot 3-turned
+step 4
 key ctrl-z
 expect unchanged

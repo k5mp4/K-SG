@@ -1,11 +1,12 @@
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
+$public = Join-Path $PSScriptRoot 'public'
 Push-Location $root
 try {
     cargo build --locked -p k-sg-core --example playground --target wasm32-unknown-unknown --release
     if ($LASTEXITCODE -ne 0) { throw 'WASM のビルドに失敗しました。' }
     $target = (cargo metadata --format-version 1 --no-deps --locked | ConvertFrom-Json).target_directory
-    Copy-Item -LiteralPath (Join-Path $target 'wasm32-unknown-unknown/release/examples/playground.wasm') -Destination $PSScriptRoot
+    Copy-Item -LiteralPath (Join-Path $target 'wasm32-unknown-unknown/release/examples/playground.wasm') -Destination $public
 
     # チュートリアル用に、台本と図形を1つにまとめる。
     $scenes = [Collections.Generic.List[object]]::new()
@@ -19,7 +20,7 @@ try {
         $art[$name] = [IO.File]::ReadAllText((Join-Path $root "reviews/$name"))
     }
     $data = @{ scenes = $scenes; art = $art } | ConvertTo-Json -Depth 4 -Compress
-    [IO.File]::WriteAllText((Join-Path $PSScriptRoot 'scenes.json'), $data)
+    [IO.File]::WriteAllText((Join-Path $public 'scenes.json'), $data)
 } finally {
     Pop-Location
 }

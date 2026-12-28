@@ -1,24 +1,32 @@
 title ベジェ曲線の編集
 open wave.svg
-try A で四角い点や丸いハンドルをドラッグします。
-try Escape で取り消し、確定後は Ctrl+Z で元に戻します。
+try 図形をクリックで選び、`A` で Direct selection に切り替えます。
+try 四角い点や丸いハンドルをドラッグします。
+try `Esc` で取り消し、確定後は `Ctrl+Z` で元に戻します。
+demo
+step 1
 click 350 110
 key a
-demo
+step 2
 down 350 110
 drag 360 200
+step 3
 key escape
 up
 expect unchanged
+step 2
 down 350 110
 drag 420 210
 up
 shot 1-anchor
+step 3
 key ctrl-z
 expect unchanged
+step 2
 down 500 110
 drag 540 200
 up
 shot 2-handle
+step 3
 key ctrl-z
 expect unchanged

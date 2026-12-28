@@ -2,10 +2,13 @@ import { renderCanvas } from "./canvas.js";
 import { renderPanels, updateFields, fold } from "./panels.js";
 import { createReview } from "./review.js";
 import { openFeedback } from "./feedback.js";
+import { chooseLanguage, switchLanguage, t } from "./lang.js";
+import { started, welcome } from "./welcome.js";
 const $ = (id) => document.getElementById(id);
 const canvas = document.querySelector("canvas");
 
 const hint = $("hint");
+await chooseLanguage();
 const decoder = new TextDecoder();
 let wasm;
 try {
@@ -13,7 +16,7 @@ try {
   if (!response.ok) throw Error(response.status);
   wasm = (await WebAssembly.instantiate(await response.arrayBuffer())).instance.exports;
 } catch (error) {
-  hint.textContent = "編集エンジンを読み込めませんでした。ビルドと配信先を確認してください。";
+  hint.textContent = t("編集エンジンを読み込めませんでした。ビルドと配信先を確認してください。");
   throw error;
 }
 
@@ -164,7 +167,7 @@ function draw() {
   }))
     $(id).setAttribute("aria-pressed", on);
   $("current").textContent = preview ? "Preview" : names[tool] || tool;
-  hint.textContent =
+  hint.textContent = t(
     notice ||
     (hand()
       ? "ドラッグで表示を移動　·　ホイールで拡大縮小"
@@ -176,7 +179,8 @@ function draw() {
             ? "放して確定　·　Escape で取り消す"
             : tool === "select" && !state.bounds
               ? "余白からドラッグで範囲選択　·　Shift で追加"
-              : hints[tool] || "ドラッグで作成　·　Shift で縦横同寸　·　Alt で中心から描画");
+              : hints[tool] || "ドラッグで作成　·　Shift で縦横同寸　·　Alt で中心から描画"),
+  );
   hint.title = hint.textContent;
 }
 function fit(selected = false, smooth = false) {
@@ -706,8 +710,14 @@ function action(op, arg = "", shift = false) {
     }
   sync();
 }
+async function changeLanguage() {
+  await switchLanguage();
+  review.render();
+  sync();
+}
 document.addEventListener("click", (e) => {
   const b = e.target.closest("button");
+  if (b?.dataset.language != null) return changeLanguage();
   if (!b || b.closest("dialog")) return;
   if (review.blocks(e) && b.dataset.action !== "feedback") return;
   const op = b.dataset.action || b.id;
@@ -834,8 +844,33 @@ function showGrid(data, mask = 0) {
   };
 }
 
+// Demo の再生中に利用者が操作したら、止めてからその操作をそのまま受け付ける。
+// 台本の入力は処理を直接呼ぶので、ここには届かない。案内のカードのボタンは自分で再生を切り替える。
+let mouse = null;
+function takeOver(e) {
+  const kept = e.target instanceof Element && e.target.closest("#review, [data-language]");
+  if (!e.isTrusted || kept || !review.interrupt()) return false;
+  over = mouse?.target === canvas;
+  if (over) pointer = point(mouse);
+  return true;
+}
+window.addEventListener("pointermove", (e) => (mouse = e), true);
+window.addEventListener("pointerdown", takeOver, true);
+window.addEventListener("wheel", (e) => e.target === canvas && takeOver(e), true);
+window.addEventListener(
+  "keydown",
+  (e) => {
+    if (["Shift", "Control", "Alt", "Meta", "Tab"].includes(e.key)) return;
+    // Escape は Demo を止めるだけにし、選択やツールは変えない。
+    if (takeOver(e) && e.key === "Escape") {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    }
+  },
+  true,
+);
 window.onkeydown = (e) => {
-  if (review.blocks(e) || $("feedback").open) return;
+  if (review.blocks(e) || $("feedback").open || $("welcome").open) return;
   const key = e.key.toLowerCase(),
     shift = e.shiftKey;
   if ($("variations").open) {
@@ -1043,8 +1078,6 @@ function resize() {
   if (card.parentElement !== home) home.prepend(card);
   width = canvas.clientWidth;
   height = canvas.clientHeight;
-  canvas.width = Math.max(1, Math.round(width * devicePixelRatio));
-  canvas.height = Math.max(1, Math.round(height * devicePixelRatio));
   fit();
 }
 /** 台本の入力を、本物と同じ処理に渡す。 */
@@ -1072,6 +1105,7 @@ const review = createReview({
   options,
   discard,
   feedback,
+  started,
   sync: () => sync(),
   studio: () => state.studio,
   notice: () => notice ?? "",
@@ -1086,8 +1120,12 @@ const review = createReview({
   cancel() {
     end(false);
     endModal(false);
-    symmetry = plan = null;
+    symmetry = plan = lastClick = null;
     sync();
+  },
+  tell(text) {
+    notice = text;
+    draw();
   },
   leave: () => loadScene("Symbol studies"),
   pointer: (type, at, more) => canvas["onpointer" + type](scripted(at, more)),
@@ -1107,8 +1145,20 @@ const review = createReview({
 call("start", sample);
 resize();
 new ResizeObserver(resize).observe(canvas);
-review.load().catch((error) => {
-  console.error(error);
-  notice = "チュートリアルを読み込めませんでした。ビルドと配信先を確認してください。";
-  draw();
-});
+review.load().then(
+  () => {
+    if (review.active || review.fast) return;
+    welcome({
+      start: review.start,
+      tell(text) {
+        notice = text;
+        draw();
+      },
+    });
+  },
+  (error) => {
+    console.error(error);
+    notice = "チュートリアルを読み込めませんでした。ビルドと配信先を確認してください。";
+    draw();
+  },
+);

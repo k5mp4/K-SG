@@ -1,22 +1,27 @@
 title 頂点の数
 open facets.svg
+try 図形をクリックで選び、`A` で Direct selection に切り替えます。
 try 右パネルの Points で Simplify を押します。
 try Count を左右にドラッグして見比べます。
 try Count をダブルクリックして数値を入力します。
+demo
+step 1
 click 350 300
 key a
-demo
 expect anchors 256
 shot 1-before
+step 2
 anchors 40
 expect anchors 40
 shot 2-forty
+step 3
 anchors 12
 expect anchors 12
 shot 3-twelve
 # The original points are still available.
 anchors 256
 expect anchors 256
+step 0
 key ctrl-z
 key ctrl-z
 key ctrl-z

@@ -1,7 +1,8 @@
 // 操作レビューの台本を読み、GPUI 版の --review と同じ場面と Demo を再生する。
+import { english, t } from "./lang.js";
 const escape = (s) => String(s).replaceAll("&", "&amp;").replaceAll("<", "&lt;");
 const button = (label, step, title = "") =>
-  `<button data-step="${step}" title="${title}">${label}</button>`;
+  `<button data-step="${step}" title="${t(title)}">${label}</button>`;
 const keys = { left: "arrowleft", right: "arrowright", up: "arrowup", down: "arrowdown", space: " " };
 // 右パネルの数値。台本の語から、項目のセクションと名前を引く。
 const fields = {
@@ -45,40 +46,50 @@ export function createReview(host) {
     at = -1,
     run = 0,
     playing = false,
+    demoing = false,
     fast = false,
     held = "none",
     pointer = null,
     pressed = false,
     caption = "",
     label = "",
+    current = 0,
     failures = [];
-  const wait = (ms) =>
-    fast && ms < 1000 ? Promise.resolve() : new Promise((done) => setTimeout(done, ms));
+  /** 待つ間に再生が止まったら、続きを実行しない。 */
+  const wait = (ms) => {
+    const mine = run;
+    return fast && ms < 1000
+      ? Promise.resolve()
+      : new Promise((done) => setTimeout(() => run === mine && done(), ms));
+  };
 
   function render() {
     const scene = scenes[at];
     card.hidden = !scenes.length;
     if (!scene) {
       card.innerHTML =
-        `<strong>Tutorial</strong><p>${scenes.length} の場面で操作を試せます。どの場面からでも感想を送れます。</p>` +
+        `<strong>Tutorial</strong><p>${t(`${scenes.length} の場面で操作を試せます。場面を開くと Demo が流れ、操作すると止まります。どの場面からでも感想を送れます。`)}</p>` +
         `<div class="steps">${button("Start tutorial", "start") + button("Feedback", "feedback", "感想を送る")}</div>`;
       return;
     }
     card.innerHTML =
       `<div class="title"><strong>Tutorial ${at + 1} / ${scenes.length}</strong>${button("Close", "leave", "チュートリアルを終える")}</div>` +
-      `<select aria-label="場面を選ぶ">${scenes.map((s, k) => `<option value="${k}" ${k === at ? "selected" : ""}>${k + 1}. ${escape(s.title)}</option>`).join("")}</select>` +
+      `<select aria-label="${t("場面を選ぶ")}">${scenes.map((s, k) => `<option value="${k}" ${k === at ? "selected" : ""}>${k + 1}. ${escape(t(s.title))}</option>`).join("")}</select>` +
       `<div class="steps">${button("Prev", "prev") + button("Next", "next")}` +
       `${button("Reset", "reset", "この場面を最初の状態に戻す") + button("Demo", "demo", "操作の手本を再生する")}</div>` +
       `<div class="steps">${button("Feedback", "feedback", "この場面の感想を送る")}</div>` +
-      `<ol>${scene.hints.map((h) => `<li>${escape(h)}</li>`).join("")}</ol>`;
+      `<ol>${scene.hints.map((h) => `<li>${escape(t(h)).replace(/`(.+?)`/g, "<kbd>$1</kbd>")}</li>`).join("")}</ol>`;
+    mark(current);
   }
   /** 台本のポインター、説明、押したキーを重ねて見せる。 */
   function ghost() {
     show.hidden = !playing || fast;
     if (show.hidden) return;
-    const [text, key, arrow] = show.children;
-    text.textContent = caption;
-    key.textContent = label;
+    const [badge, text, key, arrow] = show.children;
+    show.classList.toggle("demo", demoing);
+    badge.hidden = !demoing;
+    text.textContent = t(caption);
+    key.textContent = t(label);
     text.hidden = !caption;
     key.hidden = !label;
     arrow.style.display = pointer ? "" : "none";
@@ -87,6 +98,15 @@ export function createReview(host) {
       const [x, y] = host.screen(pointer);
       arrow.style.transform = `translate(${x}px,${y}px)`;
     }
+  }
+  /** 案内の k 番目（1から）を目立たせる。0 ですべて元に戻す。 */
+  function mark(k) {
+    current = k;
+    card.querySelectorAll("li").forEach((li, i) => {
+      if (i !== k - 1) return li.removeAttribute("aria-current");
+      li.setAttribute("aria-current", "step");
+      li.scrollIntoView({ block: "nearest" });
+    });
   }
   function fail(message) {
     failures.push(`${scenes[at].name}: ${message}`);
@@ -207,7 +227,9 @@ export function createReview(host) {
         caption = rest;
         label = "";
         ghost();
-        return fast ? undefined : wait(1200 + 40 * rest.length);
+        return fast ? undefined : wait(1200 + (english() ? 20 : 40) * t(rest).length);
+      case "step":
+        return mark(+a);
       case "shot":
         return fast ? window.reviewShot?.(scenes[at].name, rest) : undefined;
       case "expect":
@@ -284,25 +306,22 @@ export function createReview(host) {
         fail(`${word} は台本の行として読めません`);
     }
   }
-  async function play(steps, mine, pace, pause) {
+  async function play(steps, pace, pause) {
     for (const line of steps) {
-      if (run !== mine) return false;
       try {
         await step(line, pace);
       } catch (error) {
         fail(`${line.join(" ")}: ${error.message}`);
       }
-      if (run !== mine) return false;
       ghost();
       await wait(pause);
     }
-    return run === mine;
   }
   /** 場面を開き直して準備を終え、手動の操作に渡す。demo のときは続けて手本を再生する。 */
   async function begin(next, demo = false) {
     stop();
+    if (!fast) host.started();
     at = next;
-    const mine = run;
     const scene = scenes[at];
     playing = true;
     held = "none";
@@ -312,18 +331,33 @@ export function createReview(host) {
     render();
     if (host.open(scene.art, art[scene.art]) === undefined) fail(host.notice());
     if (!fast) history.replaceState(null, "", location.pathname + location.search + "#" + scene.name);
-    if ((await play(scene.setup, mine, 1, 10)) && demo) await play(scene.demo, mine, 22, 450);
-    if (run !== mine) return;
-    playing = false;
+    await play(scene.setup, 1, 10);
+    if (demo) {
+      demoing = true;
+      ghost();
+      await wait(600);
+      await play(scene.demo, 22, 450);
+      host.tell("Demo が終わりました。Reset を押すと、最初の状態から試せます。");
+    }
+    playing = demoing = false;
+    mark(0);
     ghost();
     host.sync();
   }
   function stop() {
     run++;
     if (playing) host.cancel();
-    playing = false;
+    playing = demoing = false;
     pressed = false;
+    mark(0);
     ghost();
+  }
+  /** Demo を今の状態のまま止めて、利用者に渡す。止めたときは true を返す。 */
+  function interrupt() {
+    if (!demoing) return false;
+    stop();
+    host.tell("Demo を止めました。続きから操作できます。Reset を押すと、最初の状態に戻ります。");
+    return true;
   }
   function leave() {
     stop();
@@ -331,12 +365,13 @@ export function createReview(host) {
     history.replaceState(null, "", location.pathname + location.search);
     render();
   }
+  const start = () => host.discard(() => begin(0, true));
   card.onclick = (e) => {
     const op = e.target.closest("button")?.dataset.step;
     if (!op) return;
     e.stopPropagation();
-    const turn = (d) => begin((at + d + scenes.length) % scenes.length);
-    if (op === "start") host.discard(() => begin(0));
+    const turn = (d) => begin((at + d + scenes.length) % scenes.length, true);
+    if (op === "start") start();
     else if (op === "prev") turn(-1);
     else if (op === "next") turn(1);
     else if (op === "leave") host.leave();
@@ -345,11 +380,11 @@ export function createReview(host) {
   };
   card.onchange = (e) => {
     e.stopPropagation();
-    begin(+e.target.value);
+    begin(+e.target.value, true);
   };
   const place = () => scenes.findIndex((s) => s.name === decodeURIComponent(location.hash.slice(1)));
   window.onhashchange = () => {
-    if (place() >= 0 && place() !== at) host.discard(() => begin(place()));
+    if (place() >= 0 && place() !== at) host.discard(() => begin(place(), true));
   };
   return {
     get playing() {
@@ -364,12 +399,15 @@ export function createReview(host) {
     get scene() {
       return scenes[at] && { name: scenes[at].name, title: scenes[at].title };
     },
-    /** 再生中は本物のマウスとキーボードを受け付けない。 */
+    /** 準備と Demo の間は、本物のマウスとキーボードを受け付けない。Demo は interrupt で止める。 */
     blocks: (e) => playing && !e.script,
     reset: () => begin(at),
     ghost,
+    render,
+    start,
     leave,
     stop,
+    interrupt,
     async load() {
       const response = await fetch("./scenes.json");
       if (!response.ok) throw Error(response.status);
@@ -379,7 +417,7 @@ export function createReview(host) {
       render();
       const check = new URLSearchParams(location.search).get("check");
       if (check !== null) return this.check(check);
-      if (place() >= 0) await begin(place());
+      if (place() >= 0) await begin(place(), true);
     },
     /** 全場面を待ち時間なしで再生し、expect を確かめる。web/check.mjs から使う。 */
     async check(name) {
@@ -388,7 +426,7 @@ export function createReview(host) {
         if (name && scenes[k].name !== name) continue;
         await begin(k);
         playing = true;
-        await play(scenes[k].demo, run, 0, 0);
+        await play(scenes[k].demo, 0, 0);
         playing = false;
       }
       window.reviewDone?.(failures);

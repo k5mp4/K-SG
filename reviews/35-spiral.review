@@ -1,17 +1,20 @@
 title Curl の半径と渦巻き
 open curl.svg
-try Shift+S で青い縦線の上辺をクリックして Curl を選びます。
+try `Shift+S` で Serif ツールにして、青い縦線の上辺をクリックし、右の Curl を選びます。
 try 中心の四角を上下に動かし、円の大きさを変えます。先端の丸を中心の周りに回します。
 try Arch は等間隔、Log は中心に向かって間隔が狭くなります。先端を回して 3 周まで巻けます。
-key shift-s
 demo
+step 1
+key shift-s
 click 400 300
 serif curl
+step 2
 say 中心の四角を動かして半径を変更します
 down 615 184
 drag 615 174
 shot 1-radius
 up
+step 3
 curl arch
 say 先端の丸を回して 2 周を超えて巻きます
 down 546 174

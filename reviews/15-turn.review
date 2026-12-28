@@ -1,21 +1,24 @@
 title 回転と中心からの作成
 open overlap.svg
 try 図形をクリックし、角のすぐ外側に移動します。曲がった矢印をドラッグして回します。
-try Shift を押すと15°単位で回ります。
-try R か E を押してドラッグします。途中で Alt を押すか離すと、中心からの作成が切り替わります。
-try 2つの図形を Shift＋クリックで選び、まとめて回します。
-click 110 140
+try `Shift` を押すと15°単位で回ります。
+try `R` か `E` を押してドラッグします。途中で `Alt` を押すか離すと、中心からの作成が切り替わります。
+try 2つの図形を `Shift`＋クリックで選び、まとめて回します。
 demo
+step 1
+click 110 140
 move 372 88
 shot 1-hover
 down 372 88
 drag 420 150
 shot 2-turning
+step 2
 hold shift
 drag 440 200
 shot 3-steps
 up
 hold none
+step 0
 move 600 460
 shot 4-turned
 key ctrl-z
@@ -23,6 +26,7 @@ expect unchanged
 # A click there still selects as usual, here the frame.
 click 376 100
 expect selected 1
+step 4
 click 110 140
 hold shift
 click 480 300
@@ -34,6 +38,7 @@ shot 5-both
 up
 key ctrl-z
 expect unchanged
+step 3
 key r
 hold alt
 down 600 120

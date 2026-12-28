@@ -1,3 +1,4 @@
+import { t } from "./lang.js";
 const accent = "#4147eb",
   orange = "#f89519";
 // 接続の滑らかさ。明るいテーマと暗いテーマの色。
@@ -70,6 +71,10 @@ export function renderCanvas(canvas, state, view) {
   const ctx = canvas.getContext("2d"),
     s = state.studio;
   const dpr = devicePixelRatio;
+  // 別のモニターに移ると、大きさはそのままで倍率だけが変わることがある。
+  const pixels = [width, height].map((v) => Math.max(1, Math.round(v * dpr)));
+  if (canvas.width !== pixels[0] || canvas.height !== pixels[1])
+    [canvas.width, canvas.height] = pixels;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, width, height);
   if (grid && !preview) {
@@ -213,7 +218,7 @@ export function renderCanvas(canvas, state, view) {
       line(...from, ...at, ink);
       dot(...at, ink, "white", 5.5);
       if (k && angle != null && !look.transform)
-        flag(...at, angle < 0.05 ? "平行" : angle.toFixed(1) + "°", ink, 14, -32);
+        flag(...at, angle < 0.05 ? t("平行") : angle.toFixed(1) + "°", ink, 14, -32);
     }
     for (const [x, y, o, on, kind] of state.handles) if (!o) kindMark(x, y, on, kind);
     for (const [k, [name, at, kept]] of (s.problems || []).entries()) {

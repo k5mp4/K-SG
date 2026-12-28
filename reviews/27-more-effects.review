@@ -6,13 +6,15 @@ try 緑の帯の Wave で Phase を動かすと、波が横に流れます。
 try 星に Offset をかけ、Miter と Round を切り替えます。マイナスにすると細くなります。
 try 紫の四角の Pucker / Bloat は、マイナスで星形、プラスで花形になります。
 try 赤い星の Extrude は Angle で向き、Depth で奥行き、Shade で側面の暗さが変わります。塗りの色を変えると側面の色も付いてきます。
-try 小さい楕円の Repeat で Count と Radius を動かします。A で元の楕円を編集すると、すべてのコピーに反映されます。
+try 小さい楕円の Repeat で Count と Radius を動かします。`A` で元の楕円を編集すると、すべてのコピーに反映されます。
 demo
+step 1
 say 右パネルの + Add effect で一覧が開きます
 click 180 110
 effects
 shot 1-list
 effects
+step 2
 say Bend は図形を弧に曲げます
 effect bend
 param angle 0 180
@@ -20,6 +22,7 @@ shot 2-bend
 param angle 0 -100
 shot 3-bend-back
 param angle 0 180
+step 0
 say Bulge は中央を膨らませ、マイナスでつまみます
 click 390 60
 effect bulge
@@ -28,6 +31,7 @@ shot 4-bulge
 param amount 0 -1
 shot 5-pinch
 param amount 0 0.7
+step 3
 say Wave は波打たせます
 click 740 115
 effect wave
@@ -35,6 +39,7 @@ shot 6-wave
 param phase 0 90
 param count 0 4
 shot 7-wave-more
+step 4
 say Offset は輪郭を均等に太らせます。Miter は角を保ちます
 click 150 350
 effect offset
@@ -45,12 +50,14 @@ shot 9-offset-round
 param distance 0 -12
 shot 10-offset-inside
 param distance 0 14
+step 5
 say Pucker は辺を中心へすぼめ、Bloat は膨らませます
 click 450 340
 effect pucker
 shot 11-pucker
 param amount 0 0.5
 shot 12-bloat
+step 7
 say Repeat は中心の周りか等間隔にコピーを並べます
 click 740 300
 effect repeat
@@ -64,6 +71,7 @@ param count 0 5
 param x 0 1.3
 param y 0 0.2
 shot 14-row
+step 6
 say Extrude は奥行きの側面を付けます
 click 150 560
 effect extrude
@@ -77,10 +85,12 @@ effect extrude
 param depth 1 14
 effect twist
 shot 17-together
+step 7
 say 順番を入れ替えて Repeat を先に戻しても、元の図形は残っています
 key a
 shot 18-direct
 key v
+step 0
 say Expand で側面は別の図形になります
 click 150 560
 effect expand
