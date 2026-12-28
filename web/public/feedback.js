@@ -1,4 +1,6 @@
 // 感想と画面の画像をサーバーに送る。画像は送る前に必ず見せ、外すこともできる。
+import { marker } from "./marks.js";
+
 const $ = (id) => document.getElementById(id);
 const FAR = 1600;
 
@@ -59,16 +61,17 @@ async function picture() {
     out.width,
     out.height,
   );
-  return png(out);
+  return out;
 }
 /** 画面を写せないブラウザでは、キャンバスだけを写す。 */
 function canvasOnly() {
   const canvas = document.querySelector("canvas");
   const [out, ctx] = sheet(canvas.width, canvas.height, Math.min(1, FAR / canvas.width));
   ctx.drawImage(canvas, 0, 0, out.width, out.height);
-  return png(out);
+  return out;
 }
 
+const marks = marker($("shot"), $("marks"));
 let opening = false;
 /** context() は送る時点の場面とツールを返す。sent() は送信後に呼ぶ。 */
 export async function openFeedback(context, sent) {
@@ -78,24 +81,27 @@ export async function openFeedback(context, sent) {
   const shot = await picture().catch(canvasOnly);
   opening = false;
   const about = context();
-  const [text, attach, preview, status, send] = ["comment", "attach", "shot", "sendStatus", "send"].map(
-    $,
-  );
+  const [text, attach, status, send] = ["comment", "attach", "sendStatus", "send"].map($);
   $("about").textContent = about.title ? `${about.scene}　${about.title}` : about.scene;
-  URL.revokeObjectURL(preview.src);
-  preview.src = URL.createObjectURL(shot);
+  marks.open(shot);
   attach.checked = true;
-  preview.hidden = false;
   status.textContent = "";
   $("feedbackForm").hidden = false;
   $("receipt").hidden = true;
-  attach.onchange = () => (preview.hidden = !attach.checked);
   const ready = () => (send.disabled = !text.value.trim());
   text.oninput = ready;
   ready();
   let sending = false;
   dialog.oncancel = (e) => {
     if (sending) e.preventDefault();
+  };
+  dialog.onkeydown = (e) => {
+    // 描いている途中の Escape は印だけを取り消し、入力欄は閉じない。
+    if (e.key === "Escape" && marks.cancel()) return e.preventDefault();
+    const undo = (e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "z";
+    if (!undo || e.target === text) return;
+    e.preventDefault();
+    if (attach.checked) marks.undo();
   };
   $("cancelSend").onclick = () => sending || dialog.close();
   $("feedbackForm").onsubmit = async (e) => {
@@ -114,7 +120,7 @@ export async function openFeedback(context, sent) {
           browser: navigator.userAgent,
         }),
       );
-      if (attach.checked) body.set("screenshot", shot);
+      if (attach.checked) body.set("screenshot", await png($("shot")));
       const response = await fetch("./feedback", {
         method: "POST",
         body,
@@ -143,5 +149,6 @@ export async function openFeedback(context, sent) {
     ready();
   };
   dialog.showModal();
-  text.focus();
+  // 狭い画面では、キーボードが画像を隠さないように入力欄を選ばない。
+  if (innerWidth > 750) text.focus();
 }

@@ -269,7 +269,7 @@ k-sg-core の example playground を cdylib として WASM にビルドする。
 - web/public/app.js は入力と表示倍率、web/public/panels.js は Layers とプロパティ、web/public/canvas.js は Canvas 2D の描画を担当する。snapshot が返す描画順・評価済み輪郭・クリップ・塗りと線の領域・操作点を使う。snapshot と dispatch の出力バッファは共有するので、次の呼び出し前に読み取る。SVG は core の書き出しを使う。
 - overlay は、ポインターの位置とドラッグの状態に応じて重ねる表示（Shape builder の領域、回転の矢印、G / S / R の値、連動の範囲、Part のコピーなど）を返す。ドキュメントは変更しない。
 - web/build.ps1 は reviews の台本と、台本が開く図形を web/public/scenes.json にまとめる。web/public/review.js が台本を読み、app.js のポインターとキーの処理に合成した入力を渡して再生する。合成した入力は処理を直接呼び、DOM のイベントとしては流さない。Demo 中に本物の pointerdown、wheel、keydown が届くと、window のキャプチャ段階で再生とドラッグを取り消し、同じイベントを通常の処理に渡す。止めた再生の続きは、待ち時間の後に再開しない。準備中は本物の入力を無視する。場面は scene で開き、expect は count で確かめる。
-- web/public/feedback.js はページの要素の複製を SVG の foreignObject に入れて画像にする。画面共有の許可は求めない。作れないブラウザではキャンバスだけを画像にする。
+- web/public/feedback.js はページの要素の複製を SVG の foreignObject に入れて画像にする。画面共有の許可は求めない。作れないブラウザではキャンバスだけを画像にする。web/public/marks.js は画像の上に手書き、円、矢印を重ねる。印は画像の画素の座標で持ち、変更のたびに元の画像から描き直す。送るときに印を含めて1枚の PNG にするので、Worker と D1 は印の有無を区別しない。
 - web/worker.js は Cloudflare Workers で動き、POST /feedback を D1 の feedback 表に1件1行で保存する。画面のファイルは web/public から静的アセットとして直接配信され、Worker を通らない。表の定義は web/migrations、設定は web/wrangler.jsonc に置く。
 - 送信は multipart/form-data で、about が JSON、screenshot が PNG。同じオリジンからの送信だけを受け付ける。本文は約1 MB、画像は990,000バイト、感想は4000字、同じ IP アドレスからは拠点ごとに1分3件、全体で2000件または400 MB まで。IP アドレスは回数制限にだけ使い、保存しない。
 - 画像は16進の文字列で D1 に渡し、SQL の unhex で BLOB に戻す。ArrayBuffer のまま渡すと数値の配列の JSON に変換され、195 KB で約10 ms の計算がかかる（文字列なら1 ms 未満。2026-12-28、開発機の Node.js で変換だけを計測）。D1 の1つの値は200万バイトまでなので、画像の上限はその半分より小さくする。

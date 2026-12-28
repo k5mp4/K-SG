@@ -156,28 +156,47 @@
     <h2>Feedback</h2>
     <p id="about"></p>
     <form id="feedbackForm" method="dialog">
-      <textarea
-        id="comment"
-        maxlength="4000"
-        rows="5"
-        aria-label="感想"
-        placeholder="使ってみて気づいたことや、迷ったところを書いてください。"
-      ></textarea>
-      <label><input id="attach" type="checkbox" checked />Screenshot</label>
-      <img id="shot" alt="送信する画面の画像" />
-      <p>
-        送信するのは、感想、画面の画像、場面とツールの名前、画面の大きさ、ブラウザの種類です。Screenshot
-        を外すと画像は送りません。
-      </p>
-      <p>
-        K-SG の改善のためだけに使い、1年後に自動で削除します。連続した送信を防ぐために IP
-        アドレスを確認しますが、保存しません。感想には、名前や連絡先などの個人情報を書かないでください。
-      </p>
-      <p id="sendStatus" role="status"></p>
-      <div>
-        <button id="cancelSend" type="button">Cancel</button
-        ><button id="send" class="primary">Send</button>
-      </div>
+      <section>
+        <div id="marks">
+          <label><input id="attach" type="checkbox" checked />Screenshot</label>
+          <span class="space"></span>
+          <button type="button" data-mark="draw" title="手書きで印を付ける">
+            <svg viewBox="0 0 24 24"><path d="M3 17q4-13 8-9t-1 8 4 2 7-6" /></svg>Draw
+          </button>
+          <button type="button" data-mark="circle" title="ドラッグした範囲を円で囲む">
+            <svg viewBox="0 0 24 24"><ellipse cx="12" cy="12" rx="9" ry="7" /></svg>Circle
+          </button>
+          <button type="button" data-mark="arrow" title="ドラッグを終えた位置を指す矢印">
+            <svg viewBox="0 0 24 24"><path d="M4 20 20 4M9 4h11v11" /></svg>Arrow
+          </button>
+          <button type="button" data-mark="undo" title="印の変更を1つ戻す (Ctrl+Z)">Undo</button>
+          <button type="button" data-mark="clear" title="印をすべて消す">Clear</button>
+        </div>
+        <canvas id="shot" tabindex="0" aria-label="送信する画面の画像。ドラッグで印を付けられます"></canvas>
+        <p>画像の上をドラッグして、気になる場所に印を付けられます。</p>
+      </section>
+      <section>
+        <textarea
+          id="comment"
+          maxlength="4000"
+          rows="5"
+          aria-label="感想"
+          placeholder="使ってみて気づいたことや、迷ったところを書いてください。"
+        ></textarea>
+        <p>
+          送信するのは、感想、画面の画像と付けた印、場面とツールの名前、画面の大きさ、ブラウザの種類です。Screenshot
+          を外すと画像と印は送りません。
+        </p>
+        <p>
+          K-SG の改善のためだけに使い、1年後に自動で削除します。連続した送信を防ぐために IP
+          アドレスを確認しますが、保存しません。感想には、名前や連絡先などの個人情報を書かないでください。
+        </p>
+        <p id="sendStatus" role="status"></p>
+        <div>
+          <button id="cancelSend" type="button">Cancel</button
+          ><button id="send" class="primary">Send</button>
+        </div>
+      </section>
     </form>
     <form id="receipt" method="dialog" hidden>
       <p>送信しました。ありがとうございます。</p>
