@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="560" height="320" viewBox="0 0 560 320">
+  <!-- Pair 1 (top): thin narrow arch vs bold wide arch (reversed winding) -->
+  <path d="M 40 130 L 40 50 C 40 24 100 24 100 50 L 100 130 L 86 130 L 86 52 C 86 38 54 38 54 52 L 54 130 Z" fill="#3b5bdb" />
+  <path d="M 160 130 L 194 130 L 194 64 C 194 56 226 56 226 64 L 226 130 L 260 130 L 260 50 C 260 16 160 16 160 50 Z" fill="#3b5bdb" />
+
+  <!-- Pair 2 (bottom): smooth curves with mismatched handle ratios (produces a kink at 50%) -->
+  <path d="M 40 270 C 70 270 120 220 140 220 C 220 220 260 250 300 270" fill="none" stroke="#1e293b" stroke-width="5" stroke-linecap="round" />
+  <path d="M 40 270 C 50 280 60 180 140 260 C 160 280 260 280 300 270" fill="none" stroke="#1e293b" stroke-width="5" stroke-linecap="round" />
+</svg>

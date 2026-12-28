@@ -1,11 +1,23 @@
-//! Proportional editing: anchors near the moved ones along the outline follow,
-//! less and less with their distance.
+//! Proportional editing: anchors near the moved ones follow, either by
+//! straight-line distance (like Blender) or along the outline contour.
 use super::*;
 use kurbo::{ParamCurve, ParamCurveArclen, PathSeg};
+
+/// How distance to neighboring anchors is measured in proportional editing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ProportionalMode {
+    /// Straight-line (Euclidean) distance from the moved anchors.
+    #[default]
+    Distance,
+    /// Distance measured along the connected outline contour.
+    Connected,
+}
 
 /// Distances from the moved anchors, measured once on the unchanged outline.
 pub(super) struct Falloff {
     src: BezPath,
+    mode: ProportionalMode,
+    sources: Vec<usize>,
     /// By path element. Infinite for elements that do not follow.
     distance: Vec<f64>,
     spans: Vec<Span>,
@@ -23,9 +35,12 @@ struct Span {
 #[derive(Clone, Debug)]
 pub struct Influence {
     pub range: f64,
+    pub mode: ProportionalMode,
+    /// Current positions of the moved anchors (centers of the falloff circle).
+    pub centers: Vec<Point>,
     /// Anchors that follow, and by which part of the movement.
     pub anchors: Vec<(Point, f64)>,
-    /// The part of the outline within the range.
+    /// The part of the outline within the range (Connected mode).
     pub outline: BezPath,
 }
 
@@ -74,30 +89,90 @@ fn distances(spans: &[Span], n: usize, sources: &[usize]) -> Vec<f64> {
     d
 }
 
+fn euclidean_distances(path: &BezPath, sources: &[usize]) -> Vec<f64> {
+    let el = path.elements();
+    let n = el.len();
+    let mut d = vec![f64::INFINITY; n];
+    let pts: Vec<Point> = sources
+        .iter()
+        .filter_map(|&k| el.get(k)?.end_point())
+        .collect();
+    if pts.is_empty() {
+        return d;
+    }
+    for (k, e) in el.iter().enumerate() {
+        let Some(p) = e.end_point() else {
+            continue;
+        };
+        if sources.contains(&k) {
+            d[k] = 0.;
+        } else {
+            d[k] = pts
+                .iter()
+                .map(|&s| p.distance(s))
+                .fold(f64::INFINITY, f64::min);
+        }
+    }
+    d
+}
+
 impl Falloff {
     /// Twins are the anchors that move on the other side of a symmetric outline.
     /// What lies closer to them follows them instead.
-    fn new(path: &BezPath, sources: &[usize], twins: &[usize]) -> Self {
+    fn new(path: &BezPath, sources: &[usize], twins: &[usize], mode: ProportionalMode) -> Self {
         let spans = spans(path);
         let n = path.elements().len();
-        let mut distance = distances(&spans, n, sources);
+        let mut distance = match mode {
+            ProportionalMode::Distance => euclidean_distances(path, sources),
+            ProportionalMode::Connected => distances(&spans, n, sources),
+        };
         let mut auto = 0_f64;
         for s in &spans {
             if sources.contains(&s.from) != sources.contains(&s.to) {
-                auto = auto.max(2. * s.length)
+                let len = match mode {
+                    ProportionalMode::Distance => path
+                        .elements()
+                        .get(s.from)
+                        .and_then(|e| e.end_point())
+                        .zip(path.elements().get(s.to).and_then(|e| e.end_point()))
+                        .map_or(s.length, |(a, b)| a.distance(b)),
+                    ProportionalMode::Connected => s.length,
+                };
+                auto = auto.max(2. * len)
+            }
+        }
+        if auto <= 0. && mode == ProportionalMode::Distance {
+            let nearest = distance
+                .iter()
+                .copied()
+                .filter(|&v| v > 0. && v.is_finite())
+                .fold(f64::INFINITY, f64::min);
+            if nearest.is_finite() {
+                auto = 2. * nearest;
             }
         }
         if twins != sources {
-            let other = distances(&spans, n, twins);
-            let total: f64 = spans.iter().map(|s| s.length).sum();
+            let (other, eps) = match mode {
+                ProportionalMode::Distance => {
+                    let bb = kurbo::Shape::bounding_box(path);
+                    let diag = bb.width().hypot(bb.height()).max(1.);
+                    (euclidean_distances(path, twins), diag * 1e-3)
+                }
+                ProportionalMode::Connected => {
+                    let total: f64 = spans.iter().map(|s| s.length).sum();
+                    (distances(&spans, n, twins), total * 1e-3)
+                }
+            };
             for (d, other) in distance.iter_mut().zip(other) {
-                if other + total * 1e-3 < *d {
+                if other + eps < *d {
                     *d = f64::INFINITY
                 }
             }
         }
         Self {
             src: path.clone(),
+            mode,
+            sources: sources.to_vec(),
             distance,
             spans,
             auto,
@@ -129,32 +204,41 @@ impl Falloff {
             .filter(|v| v.1 > 0.)
             .filter_map(|(k, w)| Some((now.elements().get(k)?.end_point()?, w)))
             .collect();
+        let centers: Vec<Point> = self
+            .sources
+            .iter()
+            .filter_map(|&k| now.elements().get(k)?.end_point())
+            .collect();
         let mut outline = BezPath::new();
-        let mut add = |seg: PathSeg, a: f64, b: f64| {
-            let part = seg.subsegment(a..b);
-            outline.move_to(part.start());
-            outline.push(part.as_path_el());
-        };
-        for s in &self.spans {
-            let (Some(old), Some(new)) = (self.src.get_seg(s.element), now.get_seg(s.element))
-            else {
-                continue;
+        if self.mode == ProportionalMode::Connected {
+            let mut add = |seg: PathSeg, a: f64, b: f64| {
+                let part = seg.subsegment(a..b);
+                outline.move_to(part.start());
+                outline.push(part.as_path_el());
             };
-            let ahead = (range - self.distance[s.from]).max(0.);
-            let back = (range - self.distance[s.to]).max(0.);
-            if ahead + back >= s.length {
-                add(new, 0., 1.);
-                continue;
-            }
-            if ahead > 0. {
-                add(new, 0., old.inv_arclen(ahead, 1e-3))
-            }
-            if back > 0. {
-                add(new, old.inv_arclen(s.length - back, 1e-3), 1.)
+            for s in &self.spans {
+                let (Some(old), Some(new)) = (self.src.get_seg(s.element), now.get_seg(s.element))
+                else {
+                    continue;
+                };
+                let ahead = (range - self.distance[s.from]).max(0.);
+                let back = (range - self.distance[s.to]).max(0.);
+                if ahead + back >= s.length {
+                    add(new, 0., 1.);
+                    continue;
+                }
+                if ahead > 0. {
+                    add(new, 0., old.inv_arclen(ahead, 1e-3))
+                }
+                if back > 0. {
+                    add(new, old.inv_arclen(s.length - back, 1e-3), 1.)
+                }
             }
         }
         Influence {
             range,
+            mode: self.mode,
+            centers,
             anchors,
             outline,
         }
@@ -169,17 +253,21 @@ impl Editor {
         }
         let mut twins: Vec<_> = anchors
             .iter()
-            .map(|&k| self.twin_anchor(k).unwrap_or(k))
+            .flat_map(|&k| {
+                let twins = self.twin_anchors(k);
+                if twins.is_empty() { vec![k] } else { twins }
+            })
             .collect();
         twins.sort_unstable();
+        twins.dedup();
         // Both sides were chosen by hand, so the symmetry does not take part.
         if twins
             .iter()
-            .any(|k| anchors.contains(k) && self.twin_anchor(*k).is_some())
+            .any(|k| anchors.contains(k) && !self.twin_anchors(*k).is_empty())
         {
             twins = anchors.to_vec()
         }
-        Some(Falloff::new(path, anchors, &twins))
+        Some(Falloff::new(path, anchors, &twins, self.proportional_mode))
     }
     /// Whether the current drag takes neighboring anchors along.
     pub fn proportional_drag(&self) -> bool {

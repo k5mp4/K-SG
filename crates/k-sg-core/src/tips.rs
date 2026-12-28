@@ -139,7 +139,7 @@ pub(crate) fn add_tips(
     path: &BezPath,
     anchors: &[usize],
     hover: Option<usize>,
-    twin: impl Fn(usize) -> Option<usize>,
+    twins: impl Fn(usize) -> Vec<usize>,
 ) -> Option<(BezPath, Vec<usize>)> {
     let selected = |k: &usize| anchors.contains(k);
     let explicit = anchors.len() >= 2 || hover.is_some();
@@ -156,7 +156,7 @@ pub(crate) fn add_tips(
         })
         .map(|s| s.0)
         .collect();
-    let twins = chosen.iter().filter_map(|&i| twin(i));
+    let twins = chosen.iter().flat_map(|&i| twins(i));
     let all: std::collections::BTreeSet<_> = chosen.iter().copied().chain(twins).collect();
     let mut result = path.clone();
     let mut added: Vec<(usize, bool)> = Vec::new();

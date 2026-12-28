@@ -248,6 +248,8 @@ impl Editor {
             };
             let result = curve::turn_handles(&path, &self.grips, angle);
             if result != path {
+                let kinds = &mut self.edit(id).anchor_kinds;
+                curves::loosen(kinds, &result, anchors.iter().copied());
                 release_locks(&mut locks, &result, anchors.into_iter());
                 self.replace_with_locks(id, &result, locks);
             }
@@ -263,6 +265,8 @@ impl Editor {
             };
             let result = curve::stretch_handles(&path, &self.grips, factor, &locks);
             if result != path {
+                let kinds = &mut self.edit(id).anchor_kinds;
+                curves::loosen(kinds, &result, anchors.iter().copied());
                 // Two selected sides of one anchor may get different factors.
                 let both = anchors
                     .iter()
@@ -379,7 +383,8 @@ impl Editor {
             m.axis = (m.axis != Some(axis)).then_some(axis);
             self.drag_modal(&mut d)
         }
-        self.drag = Some(d)
+        self.drag = Some(d);
+        self.follow_copies(vec![])
     }
     /// While the end of a stroke turns, change between sliding its corners
     /// along the sides and turning them around their middle.
@@ -393,7 +398,8 @@ impl Editor {
             m.sliding = !m.sliding;
             self.drag_modal(&mut d)
         }
-        self.drag = Some(d)
+        self.drag = Some(d);
+        self.follow_copies(vec![])
     }
     pub(super) fn drag_modal(&mut self, d: &mut Drag) {
         let Gesture::Modal(m) = &d.mode else { return };
@@ -403,6 +409,8 @@ impl Editor {
         let Some(id) = self.curve_id() else { return };
         let original = d.before.doc.items[self.index.slots[&id]].clone();
         let state = m.state(d.start);
+        self.rewind(id, &d.before.doc);
+        let handled = |t: &CurveTarget| curve::handle_anchor(&m.path, *t);
         let mut locks = original.g2_locks.clone();
         let stored = match m.kind {
             Transform::Grab if state.delta != Vec2::ZERO => {
@@ -410,6 +418,8 @@ impl Editor {
             }
             Transform::Stretch if state.factor != 1. => {
                 let new = curve::stretch_handles(&m.path, &m.targets, |_| state.factor, &locks);
+                let kinds = &mut self.edit(id).anchor_kinds;
+                curves::loosen(kinds, &new, m.targets.iter().filter_map(handled));
                 self.store_curve(id, &new, locks)
             }
             Transform::Rotate if state.angle != 0. => {
@@ -422,10 +432,9 @@ impl Editor {
                 };
                 // The lock would turn the handles straight back, so release it
                 // where turning alone does not keep the curvature.
-                let anchors = m
-                    .targets
-                    .iter()
-                    .filter_map(|&t| curve::handle_anchor(&m.path, t));
+                let anchors = m.targets.iter().filter_map(handled);
+                let kinds = &mut self.edit(id).anchor_kinds;
+                curves::loosen(kinds, &new, anchors.clone());
                 release_locks(&mut locks, &new, anchors.chain(self.points.iter().copied()));
                 self.replace_with_locks(id, &new, locks)
             }
@@ -460,7 +469,14 @@ impl Editor {
         } else if self.grips.is_empty() {
             path_tools::move_points(path, &self.points, delta)
         } else {
-            curve::move_handles(path, &self.grips, delta, &mut locks)
+            let new = curve::move_handles(path, &self.grips, delta, &mut locks);
+            let handled = self.grips.iter();
+            let anchors: Vec<_> = handled
+                .filter_map(|&t| curve::handle_anchor(path, t))
+                .collect();
+            let kinds = &mut self.edit(id).anchor_kinds;
+            curves::loosen(kinds, &new, anchors.into_iter());
+            new
         };
         self.replace_with_locks(id, &new, locks)
     }

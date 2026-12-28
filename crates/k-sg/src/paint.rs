@@ -16,10 +16,20 @@ pub(crate) fn grade_color(grade: Continuity, dark: bool) -> u32 {
         (Continuity::Singular, _) => 0x9298ab,
     }
 }
+pub(crate) fn problem_color(kind: ProblemKind, dark: bool) -> u32 {
+    match (kind, dark) {
+        (ProblemKind::Crossing, false) => 0xd51b50,
+        (ProblemKind::Crossing, true) => 0xff7684,
+        (ProblemKind::Tight, false) => 0xc57600,
+        (ProblemKind::Tight, true) => 0xffba51,
+        (ProblemKind::Spike, false) => 0x8a3fd1,
+        (ProblemKind::Spike, true) => 0xc08bff,
+    }
+}
 pub fn pos(p: Point) -> gpui::Point<Pixels> {
     point(px(p.x as f32), px(p.y as f32))
 }
-fn bounds(r: Rect) -> Bounds<Pixels> {
+pub(crate) fn bounds(r: Rect) -> Bounds<Pixels> {
     Bounds::new(
         pos(r.origin()),
         size(px(r.width() as f32), px(r.height() as f32)),
@@ -87,7 +97,7 @@ pub fn path(
         w.paint_path(path, rgb(color))
     }
 }
-fn build(
+pub(crate) fn build(
     data: &BezPath,
     map: impl Fn(Point) -> Point,
     width: Option<f64>,
@@ -139,7 +149,7 @@ impl Studio {
         self.hot_grip().is_some()
     }
     fn hot_grip(&self) -> Option<RoundGrip> {
-        if !matches!(self.tool, Tool::Select | Tool::Direct) {
+        if !matches!(self.tool, Tool::Select | Tool::Direct) || self.shaping.is_some() {
             return None;
         }
         let direct = self.tool == Tool::Direct;
@@ -148,6 +158,9 @@ impl Studio {
     /// Golden rings for all corners that can be rounded. Quiet until the
     /// pointer comes close, or the anchor of the corner is chosen.
     fn draw_rings(&self, w: &mut Window, cx: &mut App, map: impl Fn(Point) -> Point) {
+        if self.shaping.is_some() {
+            return;
+        }
         let (ed, z) = (&self.editor, self.camera.zoom);
         let direct = self.tool == Tool::Direct;
         let hot = self.hot_grip().map(|g| (g.id, g.corner));
@@ -381,6 +394,9 @@ impl Studio {
                     },
                 );
             }
+            if self.variations.is_some() {
+                return;
+            }
             for g in ed.guides() {
                 let p = map(g.target);
                 let mut line = BezPath::new();
@@ -411,11 +427,15 @@ impl Studio {
                 }
                 return;
             }
+            self.draw_copies(w, cx, map);
             if self.tool == Tool::Pen {
                 self.draw_pen(w, map, theme.accent);
                 return;
             }
-            if matches!(self.tool, Tool::Build | Tool::Pivot | Tool::Serif) {
+            if matches!(
+                self.tool,
+                Tool::Build | Tool::Pivot | Tool::Serif | Tool::Width
+            ) {
                 for &id in ed.selected() {
                     if !ed.item(id).kind.frame() {
                         // A second reserved key keeps this outline apart from the item's stroke.
@@ -434,6 +454,8 @@ impl Studio {
                     self.draw_builder(w, map, theme.accent)
                 } else if self.tool == Tool::Serif {
                     self.draw_serifs(w, cx, map)
+                } else if self.tool == Tool::Width {
+                    self.draw_widths(w, cx, map)
                 } else {
                     self.draw_pivots(w, cx, map, theme.accent)
                 }
@@ -464,6 +486,11 @@ impl Studio {
                 }
                 if !preview && self.scrub.is_none() {
                     self.draw_influence(w, map)
+                }
+                if !preview {
+                    self.draw_gaps(w, map, id);
+                    self.draw_tunni(w, cx, map);
+                    self.draw_report(w, cx, map)
                 }
                 let mut guide = BezPath::new();
                 for h in &handles {
@@ -563,7 +590,14 @@ impl Studio {
                         path(w, &line, |p| p, Some(2.), ink);
                     }
                     let active = active || role(h.target).is_some();
-                    marker(w, map(h.at), h.origin.is_some(), active, ink);
+                    let kind = match h.target {
+                        CurveTarget::Anchor(k) => ed.item(id).anchor_kinds.get(&k),
+                        _ => None,
+                    };
+                    match kind {
+                        Some(kind) => kind_marker(w, map(h.at), *kind, active, ink),
+                        None => marker(w, map(h.at), h.origin.is_some(), active, ink),
+                    }
                     if !ed.dragging()
                         && let Some((base, others)) = &pair
                         && others.contains(&h.target)
@@ -829,9 +863,31 @@ impl Studio {
                     ));
                 }
                 self.draw_rings(w, cx, map);
+                if ed.scope().is_none() && !ed.morph_kinks().is_empty() {
+                    let color = if self.dark { 0xff7684 } else { 0xd51b50 };
+                    for kink in ed.morph_kinks() {
+                        let p = map(kink.at);
+                        w.paint_quad(quad(
+                            bounds(Rect::from_center_size(p, (20., 20.))),
+                            px(10.),
+                            rgba(0),
+                            px(2.2),
+                            rgb(color),
+                            BorderStyle::Solid,
+                        ));
+                        tag(
+                            w,
+                            cx,
+                            p + Vec2::new(12., -12.),
+                            format!("Kink {:.1}°", kink.angle),
+                        );
+                    }
+                }
                 if ed.dragging() && ed.marquee().is_none() && !ed.rounding() && ed.halo().is_none()
                 {
-                    let p = Point::new(sr.center().x - 48., sr.y1 + 12.);
+                    // Clear of the lower end of the axis.
+                    let gap = if ed.dragging_axis() { 42. } else { 12. };
+                    let p = Point::new(sr.center().x - 48., sr.y1 + gap);
                     w.paint_quad(
                         fill(
                             bounds(Rect::from_origin_size(p, (96., 22.))),
@@ -848,6 +904,12 @@ impl Studio {
                     );
                 }
             }
+        });
+        // On top of everything else, for every tool that shows them.
+        w.with_content_mask(Some(ContentMask { bounds: b }), |w| {
+            self.draw_axis(w, map);
+            self.draw_relations(w, cx, map);
+            self.draw_plan(w, map)
         });
     }
 }
@@ -870,6 +932,24 @@ fn tag(w: &mut Window, cx: &mut App, p: Point, text: String) {
     w.paint_quad(fill(bounds(area), rgb(0x332c21)).corner_radii(px(5.)));
     label(w, cx, p + Vec2::new(8., 3.), text, 0xffce65)
 }
+/// A name below a box, with its upper left corner at a point.
+pub(crate) fn flag(w: &mut Window, cx: &mut App, p: Point, text: String, color: u32) {
+    let run = TextRun {
+        len: text.len(),
+        font: font("Segoe UI"),
+        color: rgb(0xffffff).into(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let line = w
+        .text_system()
+        .shape_line(text.into(), px(11.5), &[run], None);
+    let width = f32::from(line.width) as f64 + 16.;
+    let area = Rect::from_origin_size(p, (width, 22.));
+    w.paint_quad(fill(bounds(area), rgb(color)).corner_radii(px(5.)));
+    let _ = line.paint(pos(area.origin() + Vec2::new(8., 2.)), px(18.), w, cx);
+}
 fn marker(w: &mut Window, p: Point, round: bool, active: bool, accent: u32) {
     let size = if active { 10. } else { 8. };
     let (inside, edge) = if active || round {
@@ -885,6 +965,50 @@ fn marker(w: &mut Window, p: Point, round: bool, active: bool, accent: u32) {
         rgb(edge),
         BorderStyle::Solid,
     ))
+}
+/// The shape of an anchor tells which kind was chosen for it.
+fn kind_marker(w: &mut Window, p: Point, kind: AnchorKind, active: bool, accent: u32) {
+    let r = if active { 6. } else { 5. };
+    let (inside, edge) = if active {
+        (accent, 0xffffff)
+    } else {
+        (0xffffff, accent)
+    };
+    let corners = match kind {
+        AnchorKind::Corner => vec![(-1., -1.), (1., -1.), (1., 1.), (-1., 1.)],
+        AnchorKind::Symmetric => vec![(0., -1.35), (1.35, 0.), (0., 1.35), (-1.35, 0.)],
+        AnchorKind::Smooth | AnchorKind::Auto => vec![],
+    };
+    if corners.is_empty() {
+        let d = 2. * r + 1.;
+        w.paint_quad(quad(
+            bounds(Rect::from_center_size(p, (d, d))),
+            px(9.),
+            rgb(inside),
+            px(1.7),
+            rgb(edge),
+            BorderStyle::Solid,
+        ));
+        if kind == AnchorKind::Auto {
+            // Calculated handles: a dot inside of the circle.
+            w.paint_quad(
+                fill(bounds(Rect::from_center_size(p, (4., 4.))), rgb(edge)).corner_radii(px(2.)),
+            )
+        }
+        return;
+    }
+    let mut shape = BezPath::new();
+    for (k, v) in corners.into_iter().enumerate() {
+        let q = p + Vec2::from(v) * (r - 0.8);
+        if k == 0 {
+            shape.move_to(q)
+        } else {
+            shape.line_to(q)
+        }
+    }
+    shape.close_path();
+    path(w, &shape, |p| p, None, inside);
+    path(w, &shape, |p| p, Some(1.7), edge)
 }
 /// A round pin that stands out from the square handles of a box.
 fn marker_sized(w: &mut Window, p: Point, size: f64, active: bool, accent: u32) {
@@ -919,6 +1043,137 @@ impl Studio {
                 .view
                 .contains(self.view.center() + self.camera.screen(self.cursor).to_vec2())
     }
+    /// A filled path with open ends is closed by a line that nobody drew.
+    fn draw_gaps(&self, w: &mut Window, map: impl Fn(Point) -> Point + Copy, id: Id) {
+        if self.editor.item(id).fill.is_none() {
+            return;
+        }
+        for (a, b) in open_gaps(&self.editor.eval(id).path) {
+            let (a, b) = (map(a), map(b));
+            let length = a.distance(b);
+            let mut dashes = BezPath::new();
+            // Far ends still get a readable line.
+            let step = 9_f64.max(length / 200.);
+            for k in 0..(length / step).ceil() as usize {
+                let from = k as f64 * step;
+                dashes.move_to(a.lerp(b, from / length));
+                dashes.line_to(a.lerp(b, (from + step * 0.55).min(length) / length))
+            }
+            if !dashes.elements().is_empty() {
+                path(w, &dashes, |p| p, Some(4.5), 0xffffff);
+                path(w, &dashes, |p| p, Some(2.4), 0xd97e00)
+            }
+        }
+    }
+    /// The line between the handles of the curve under the pointer.
+    fn draw_tunni(&self, w: &mut Window, cx: &mut App, map: impl Fn(Point) -> Point + Copy) {
+        let ed = &self.editor;
+        let pulled = ed.pulling_tunni();
+        if (ed.dragging() && pulled.is_none()) || (pulled.is_none() && !self.pointing()) {
+            return;
+        }
+        let Some(t) = self.shown_tunni() else { return };
+        let hot = pulled.is_some() || self.tunni_at(self.cursor).is_some();
+        const INK: u32 = 0x0a8f7d;
+        let mut line = BezPath::new();
+        line.move_to(map(t.tips[0]));
+        line.line_to(map(t.tips[1]));
+        path(w, &line, |p| p, Some(if hot { 4.5 } else { 3.5 }), 0xffffff);
+        path(w, &line, |p| p, Some(if hot { 2.6 } else { 1.5 }), INK);
+        if !hot {
+            return;
+        }
+        let texts = match t.tensions() {
+            Some(v) => v.map(|v| format!("{:.0}%", v * 100.)),
+            None => t.lengths().map(|v| format!("{v:.1}")),
+        };
+        let away =
+            map(t.tips[0]).lerp(map(t.tips[1]), 0.5) - map(t.ends[0]).lerp(map(t.ends[1]), 0.5);
+        let away = away.normalize();
+        for (k, text) in texts.into_iter().enumerate() {
+            // Outside of the curve, where neither the line nor the handles are.
+            let along = (map(t.tips[k]) - map(t.tips[1 - k])).normalize();
+            let p = map(t.tips[k]) + away * 22. + along * 10.;
+            flag(w, cx, p + Vec2::new(-20., -11.), text, INK)
+        }
+    }
+    /// What the last inspection found, while it still fits the outline.
+    fn draw_report(&self, w: &mut Window, cx: &mut App, map: impl Fn(Point) -> Point + Copy) {
+        let Some(report) = self.editor.report().flatten() else {
+            return;
+        };
+        if self.guides {
+            let ink = if self.dark { 0x6fb7ff } else { 0x1177cc };
+            for &p in &report.extremes {
+                let p = map(p);
+                let mut cross = BezPath::new();
+                cross.move_to(p - Vec2::new(7., 0.));
+                cross.line_to(p + Vec2::new(7., 0.));
+                cross.move_to(p - Vec2::new(0., 7.));
+                cross.line_to(p + Vec2::new(0., 7.));
+                path(w, &cross, |p| p, Some(4.), 0xffffff);
+                path(w, &cross, |p| p, Some(1.8), ink)
+            }
+            for &p in &report.inflections {
+                w.paint_quad(quad(
+                    bounds(Rect::from_center_size(map(p), (9., 9.))),
+                    px(5.),
+                    rgb(ink),
+                    px(1.7),
+                    rgb(0xffffff),
+                    BorderStyle::Solid,
+                ))
+            }
+            if let Some((at, center, radius)) = report.tightest {
+                let d = 2. * radius * self.camera.zoom;
+                w.paint_quad(quad(
+                    bounds(Rect::from_center_size(map(center), (d, d))),
+                    px((d / 2.) as f32),
+                    rgba(0),
+                    px(1.4),
+                    rgb(ink),
+                    BorderStyle::Solid,
+                ));
+                let mut arm = BezPath::new();
+                arm.move_to(map(center));
+                arm.line_to(map(at));
+                path(w, &arm, |p| p, Some(1.2), ink);
+                flag(
+                    w,
+                    cx,
+                    map(center) + Vec2::new(8., 6.),
+                    format!("R {radius:.1}"),
+                    ink,
+                )
+            }
+        }
+        for (k, problem) in report.problems.iter().enumerate() {
+            let p = map(problem.at);
+            let chosen = self.problem == Some(k);
+            let ink = if problem.kept {
+                self.theme().muted
+            } else {
+                problem_color(problem.kind, self.dark)
+            };
+            let d = if chosen { 30. } else { 22. };
+            w.paint_quad(quad(
+                bounds(Rect::from_center_size(p, (d, d))),
+                px((d / 2.) as f32),
+                rgba(0),
+                px(if chosen { 3. } else { 2. }),
+                rgb(ink),
+                BorderStyle::Solid,
+            ));
+            if chosen || !problem.kept {
+                let text = if chosen {
+                    format!("{}  {}", k + 1, problem.kind.name())
+                } else {
+                    format!("{}", k + 1)
+                };
+                flag(w, cx, p + Vec2::new(d * 0.45, -d * 0.45 - 16.), text, ink)
+            }
+        }
+    }
     fn draw_builder(&self, w: &mut Window, map: impl Fn(Point) -> Point + Copy, accent: u32) {
         let hovered = self
             .editor
@@ -929,6 +1184,22 @@ impl Studio {
             None => (hovered.into_iter().collect(), self.held(w).alt),
         };
         let ink = if erase { 0xe5344d } else { accent };
+        // Lines without a fill lose the piece up to the next crossing.
+        let strands = self.editor.strands();
+        let mut lines = self.editor.erasing_strands().to_vec();
+        if self.editor.building().is_none() && erase && self.pointing() && !self.held(w).shift {
+            lines.extend(self.editor.strand_at(self.cursor, self.camera.zoom))
+        }
+        if !lines.is_empty() {
+            for k in lines {
+                // As wide as the paint that will go.
+                let wide = self.editor.strand_width(k) * self.camera.zoom;
+                let wide = wide.max(3.);
+                path(w, &strands[k].outline, map, Some(wide + 4.), 0xffffff);
+                path(w, &strands[k].outline, map, Some(wide), ink)
+            }
+            return;
+        }
         for k in chosen {
             emphasize(w, &self.editor.regions()[k].path, map, ink)
         }
@@ -972,13 +1243,19 @@ impl Studio {
             // Both sides of the curve hang on this point.
             for k in handles
                 .iter()
-                .filter(|k| k.beside(h) && k.part != SerifPart::Knee)
+                .filter(|k| k.beside(h) && matches!(k.part, SerifPart::Root | SerifPart::Tip))
             {
                 let mut line = BezPath::new();
                 line.move_to(map(k.at));
                 line.line_to(map(h.at));
                 path(w, &line, |p| p, Some(1.), ink(h.end))
             }
+        }
+        for h in handles.iter().filter(|h| h.part == SerifPart::Radius) {
+            let mut line = BezPath::new();
+            line.move_to(map(h.origin));
+            line.line_to(map(h.at));
+            path(w, &line, |p| p, Some(1.), ink(h.end))
         }
         for h in &handles {
             let same = |k: &SerifHandle| k.beside(h) && k.part == h.part;
@@ -996,6 +1273,9 @@ impl Studio {
                         ink(h.end),
                     )
                 }
+                SerifPart::Spacing => marker_sized(w, p, if on { 16. } else { 13. }, on, 0x14976e),
+                SerifPart::Radius => marker(w, p, false, on, ink(h.end)),
+                SerifPart::Wrap => marker_sized(w, p, if on { 16. } else { 12. }, on, ink(h.end)),
                 SerifPart::Root => marker(w, p, false, on, ink(h.end)),
                 SerifPart::Knee => marker(w, p, true, on, ink(h.end)),
             }
@@ -1004,6 +1284,18 @@ impl Studio {
             && let Some(h) = hot
         {
             let text = match h.part {
+                SerifPart::Radius | SerifPart::Wrap | SerifPart::Spacing => {
+                    ed.picked_serif().map(|s| {
+                        let param = if h.part == SerifPart::Spacing {
+                            SerifParam::Spacing
+                        } else if h.part == SerifPart::Radius {
+                            SerifParam::Radius
+                        } else {
+                            SerifParam::Wrap
+                        };
+                        format!("{}  {:.0}%", param.name(), s.get(h.end, param) * 100.)
+                    })
+                }
                 SerifPart::Root => ed.picked_serif().map(|s| {
                     let reach = s.get(h.end, SerifParam::Reach);
                     format!("Reach  {:.0}%", reach * 100.)
@@ -1017,6 +1309,104 @@ impl Studio {
         if let Some(t) = ed.transforming() {
             self.draw_transform(w, cx, map, t)
         }
+    }
+    fn draw_widths(&self, w: &mut Window, cx: &mut App, map: impl Fn(Point) -> Point + Copy) {
+        let (ed, z, theme) = (&self.editor, self.camera.zoom, self.theme());
+        let radius = 11. / z;
+        let idle = !ed.dragging() && self.pan.is_none() && self.pointing();
+        let active_drag = ed.active_width_handle();
+        let hot = if let Some((id, r, s, part, _)) = active_drag {
+            ed.width_overlays()
+                .into_iter()
+                .find(|o| o.id == id && o.region == r)
+                .and_then(|o| {
+                    o.handles
+                        .into_iter()
+                        .find(|h| h.stop == s && h.part == part)
+                })
+        } else if idle {
+            ed.width_handle_at(self.cursor, radius)
+        } else {
+            None
+        };
+        let active_region = ed.selected_width_region();
+        let active_stop = ed.selected_width_stop();
+        // Live preview while dragging to select a new region.
+        if let Some(prev) = ed.width_preview() {
+            path(w, &prev.spine, map, Some(2.6), 0xef408c);
+            marker_sized(w, map(prev.from), 10., true, 0xef408c);
+            marker_sized(w, map(prev.to), 10., true, 0xef408c);
+        }
+        // Existing width regions on selected items.
+        for ov in ed.width_overlays() {
+            let spine_color = if ov.selected { 0xef408c } else { theme.muted };
+            path(
+                w,
+                &ov.spine,
+                map,
+                Some(if ov.selected { 2.0 } else { 1.3 }),
+                spine_color,
+            );
+            // Draw crossbars connecting Left -> Right for each stop.
+            for chunk in ov.handles.chunks(3) {
+                if chunk.len() < 3 {
+                    continue;
+                }
+                let (left, right, center) = (chunk[0], chunk[1], chunk[2]);
+                let is_sel = ov.selected && active_stop == Some(center.stop);
+                let mut bar = BezPath::new();
+                bar.move_to(map(left.at));
+                bar.line_to(map(right.at));
+                path(
+                    w,
+                    &bar,
+                    |p| p,
+                    Some(if is_sel { 1.8 } else { 1.1 }),
+                    if is_sel { 0xef408c } else { theme.accent },
+                );
+                // Center position marker (square) and Left/Right width handles (round).
+                let c_hot = hot.is_some_and(|h| h == center);
+                marker(w, map(center.at), false, c_hot || is_sel, spine_color);
+                for side in [left, right] {
+                    let s_hot = hot.is_some_and(|h| h == side);
+                    let color = if s_hot || is_sel {
+                        0xef408c
+                    } else {
+                        theme.accent
+                    };
+                    marker_sized(
+                        w,
+                        map(side.at),
+                        if s_hot { 14. } else { 11. },
+                        s_hot || is_sel,
+                        color,
+                    );
+                }
+            }
+        }
+        // Hover indicator on a spine where clicking adds a new stop.
+        if hot.is_none()
+            && idle
+            && let Some((_, _, _, pt)) = ed.width_spine_at(self.cursor, radius)
+        {
+            marker_sized(w, map(pt), 10., false, 0xef408c);
+        }
+        // Live numeric tag while dragging a width handle.
+        if let Some((id, r, s, part, asym)) = active_drag
+            && let Some(h) = hot
+            && let Some(stop) = ed.item(id).widths().get(r).and_then(|reg| reg.stops.get(s))
+        {
+            let text = match part {
+                WidthPart::Center => format!("Pos  {:.0}%", stop.t * 100.),
+                WidthPart::Left | WidthPart::Right if asym => {
+                    format!("L {:.0}%   R {:.0}%", stop.left * 100., stop.right * 100.)
+                }
+                WidthPart::Left => format!("Width  {:.0}%", stop.left * 100.),
+                WidthPart::Right => format!("Width  {:.0}%", stop.right * 100.),
+            };
+            tag(w, cx, map(h.at) + Vec2::new(14., -32.), text);
+        }
+        let _ = active_region;
     }
     fn draw_pivots(
         &self,
@@ -1046,10 +1436,13 @@ impl Studio {
         let marks = if drag.is_some() {
             active.into_iter().collect()
         } else {
-            ed.pivots()
+            let mut all = ed.pivots();
+            // Both sides may only touch after a rotation.
+            all.extend(active.filter(|a| all.iter().all(|p| p.distance(*a) > 1e-3)));
+            all
         };
         for p in marks {
-            let on = active == Some(p);
+            let on = active.is_some_and(|a| a.distance(p) < 1e-3);
             let d = if on || hot == Some(p) { 13. } else { 11. };
             w.paint_quad(quad(
                 bounds(Rect::from_center_size(map(p), (d, d))),
@@ -1182,7 +1575,20 @@ impl Studio {
         let Some(influence) = self.editor.influence(hover) else {
             return;
         };
-        if let Some(line) = build(&influence.outline, map, Some(6.)) {
+        if influence.mode == ProportionalMode::Distance && influence.range > 0. {
+            let r = influence.range * self.camera.zoom;
+            for c in &influence.centers {
+                let d = r * 2.;
+                w.paint_quad(quad(
+                    bounds(Rect::from_center_size(map(*c), (d, d))),
+                    px(r as f32),
+                    rgba((INK << 8) | 0x10),
+                    px(1.2),
+                    rgba((INK << 8) | 0x99),
+                    BorderStyle::Dashed,
+                ))
+            }
+        } else if let Some(line) = build(&influence.outline, map, Some(6.)) {
             w.paint_path(line, rgba((INK << 8) | 0x70))
         }
         // A larger disc follows more closely.
@@ -1215,7 +1621,9 @@ impl Studio {
             path(w, &ed.eval(other).path, map, Some(1.35), INK)
         }
         let all: Vec<_> = m.partners.iter().map(|p| p.1).chain(m.own).collect();
-        for (k, &s) in all.iter().enumerate() {
+        // A kept axis has handles, and is drawn with them.
+        let drawn = if m.kept { &[][..] } else { &all[..] };
+        for (k, &s) in drawn.iter().enumerate() {
             match s {
                 // Two mirrored pairs may share one axis.
                 _ if all[..k].contains(&s) => (),
@@ -1232,7 +1640,7 @@ impl Studio {
                         w.paint_path(line, rgb(INK))
                     }
                 }
-                Symmetry::Point(at) => {
+                Symmetry::Point(at) | Symmetry::Turn { at, .. } => {
                     let mut cross = BezPath::new();
                     let c = map(at);
                     for v in [Vec2::new(7., 0.), Vec2::new(0., 7.)] {
@@ -1260,8 +1668,8 @@ impl Studio {
             if !chosen && hover != Some(h.target) {
                 continue;
             }
-            for &s in &all {
-                let twin = map(s.affine() * h.at);
+            for turn in all.iter().flat_map(|s| s.maps()) {
+                let twin = map(turn * h.at);
                 if twin.distance(map(h.at)) < 1. {
                     continue;
                 }

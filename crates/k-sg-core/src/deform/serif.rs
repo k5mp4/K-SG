@@ -5,6 +5,38 @@ use super::*;
 use kurbo::{ParamCurveNearest, Shape};
 use std::collections::BTreeMap;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum CurlMode {
+    #[default]
+    Circle,
+    Archimedean,
+    Logarithmic,
+}
+impl CurlMode {
+    fn limit(self) -> f64 {
+        if self == Self::Circle { 0.94 } else { 3. }
+    }
+    /// Radius and its derivative per radian. Ease into the spiral over the
+    /// first eighth turn so its initial tangent matches the incoming edge.
+    fn profile(self, turns: f64, spacing: f64) -> (f64, f64) {
+        let (t, rate) = if turns < 0.125 {
+            (4. * turns * turns, 8. * turns)
+        } else {
+            (turns - 0.0625, 1.)
+        };
+        let t = t * spacing;
+        let slope = rate * spacing / std::f64::consts::TAU;
+        match self {
+            Self::Circle => (1., 0.),
+            Self::Archimedean => (1. - 0.27 * t, -0.27 * slope),
+            Self::Logarithmic => {
+                let r = (-0.58 * t).exp();
+                (r, -0.58 * r * slope)
+            }
+        }
+    }
+}
+
 /// One end of the side. Lengths are parts of the side, so that the ending keeps
 /// its look when the shape grows. Vectors go along the side away from its
 /// middle, and out of the shape.
@@ -20,6 +52,26 @@ pub struct Flare {
     pub knee: Vec2,
     /// How closely the curve follows this point. 0 is a straight line.
     pub bend: f64,
+    /// Dimensions relative to the decorated side. A zero radius is a plain tip.
+    #[serde(default)]
+    pub radius: f64,
+    #[serde(default)]
+    pub thickness: f64,
+    /// Zero inherits the width of the arm in older documents.
+    #[serde(default)]
+    pub arc_width: f64,
+    #[serde(default)]
+    pub smooth: f64,
+    /// Offset from the original pitch. Zero preserves the original profiles.
+    #[serde(default)]
+    pub pitch_offset: f64,
+    /// Fraction of a turn and fraction of thickness lost at the free end.
+    #[serde(default)]
+    pub wrap: f64,
+    #[serde(default)]
+    pub mode: CurlMode,
+    #[serde(default)]
+    pub taper: f64,
 }
 impl Flare {
     const FAR: f64 = 100.;
@@ -29,6 +81,7 @@ impl Flare {
             reach,
             knee: Vec2::ZERO,
             bend,
+            ..Self::default()
         }
     }
     fn valid(&self) -> bool {
@@ -37,6 +90,13 @@ impl Flare {
             .all(|v| v.abs() <= Self::FAR)
             && (0.0..=Self::FAR).contains(&self.reach)
             && (0.0..=1.).contains(&self.bend)
+            && (0.0..=Self::FAR).contains(&self.radius)
+            && (0.0..=Self::FAR).contains(&self.thickness)
+            && (0.0..=Self::FAR).contains(&self.arc_width)
+            && (0.0..=1.).contains(&self.smooth)
+            && (-0.85..=0.2).contains(&self.pitch_offset)
+            && (0.0..=self.mode.limit()).contains(&self.wrap)
+            && (0.0..=1.).contains(&self.taper)
     }
     fn limit(&mut self) {
         let near = |v: Vec2| {
@@ -48,6 +108,13 @@ impl Flare {
         self.tip = near(self.tip);
         self.knee = near(self.knee);
         self.reach = self.reach.clamp(0., Self::FAR);
+        self.radius = self.radius.clamp(0., Self::FAR);
+        self.smooth = self.smooth.clamp(0., 1.);
+        self.arc_width = self.arc_width.clamp(0., Self::FAR);
+        self.pitch_offset = self.pitch_offset.clamp(-0.85, 0.2);
+        self.thickness = self.thickness.clamp(0., Self::FAR);
+        self.wrap = self.wrap.clamp(0., self.mode.limit());
+        self.taper = self.taper.clamp(0., 1.);
         self.bend = self.bend.clamp(0., 1.)
     }
 }
@@ -68,12 +135,28 @@ pub enum SerifParam {
     Lift,
     Reach,
     Curve,
+    Radius,
+    Wrap,
+    Taper,
+    Width,
+    ArcWidth,
+    Smooth,
+    Spacing,
     /// Belongs to both ends.
     Swell,
 }
 impl SerifParam {
     /// The numbers of one end.
     pub const END: [Self; 4] = [Self::Length, Self::Lift, Self::Reach, Self::Curve];
+    pub const CURL: [Self; 7] = [
+        Self::Radius,
+        Self::Wrap,
+        Self::Width,
+        Self::ArcWidth,
+        Self::Taper,
+        Self::Smooth,
+        Self::Spacing,
+    ];
     pub fn name(self) -> &'static str {
         match self {
             Self::Length => "Length",
@@ -81,6 +164,13 @@ impl SerifParam {
             Self::Reach => "Reach",
             Self::Curve => "Curve",
             Self::Swell => "Swell",
+            Self::Radius => "Radius",
+            Self::Wrap => "Wrap",
+            Self::Taper => "Taper",
+            Self::Width => "Width",
+            Self::ArcWidth => "Arc width",
+            Self::Smooth => "Smooth",
+            Self::Spacing => "Spacing",
         }
     }
 }
@@ -101,6 +191,19 @@ impl Serif {
             SerifParam::Lift => e.tip.y,
             SerifParam::Reach => e.reach,
             SerifParam::Curve => e.bend,
+            SerifParam::Radius => e.radius,
+            SerifParam::Wrap => e.wrap,
+            SerifParam::Taper => e.taper,
+            SerifParam::Width => e.thickness,
+            SerifParam::ArcWidth => {
+                if e.arc_width > 0. {
+                    e.arc_width
+                } else {
+                    e.thickness
+                }
+            }
+            SerifParam::Smooth => e.smooth,
+            SerifParam::Spacing => 1. + e.pitch_offset,
             SerifParam::Swell => self.swell,
         }
     }
@@ -111,8 +214,19 @@ impl Serif {
             SerifParam::Lift => &mut e.tip.y,
             SerifParam::Reach => &mut e.reach,
             SerifParam::Curve => &mut e.bend,
+            SerifParam::Radius => &mut e.radius,
+            SerifParam::Wrap => &mut e.wrap,
+            SerifParam::Taper => &mut e.taper,
+            SerifParam::Width => &mut e.thickness,
+            SerifParam::ArcWidth => &mut e.arc_width,
+            SerifParam::Smooth => &mut e.smooth,
+            SerifParam::Spacing => &mut e.pitch_offset,
             SerifParam::Swell => &mut self.swell,
-        } = v;
+        } = match param {
+            SerifParam::Radius | SerifParam::Width | SerifParam::ArcWidth => v.max(0.01),
+            SerifParam::Spacing => v - 1.,
+            _ => v,
+        };
         self.tidy()
     }
     pub(crate) fn tidy(&mut self) {
@@ -143,14 +257,16 @@ pub enum SerifStyle {
     Hane,
     /// A sweep that runs out to a point.
     Harai,
+    Curl,
 }
 impl SerifStyle {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Serif,
         Self::Brush,
         Self::Tome,
         Self::Hane,
         Self::Harai,
+        Self::Curl,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -159,6 +275,7 @@ impl SerifStyle {
             Self::Tome => "Tome",
             Self::Hane => "Hane",
             Self::Harai => "Harai",
+            Self::Curl => "Curl",
         }
     }
     /// The end that gets the longer tip. On a level side it is the right one
@@ -195,6 +312,20 @@ impl SerifStyle {
                 let tip = Flare::new(0.8 * k, 0.06 * k, 0.75 * k, 0.65);
                 ([tip, Flare::default()], 0.)
             }
+            Self::Curl => {
+                let k = fit(0.14);
+                let arm = |length| Flare {
+                    thickness: 0.095 * k,
+                    ..Flare::new(length * k, 0., 0.14 * k, 1.)
+                };
+                let curl = Flare {
+                    radius: 1.16 * k,
+                    wrap: 0.75,
+                    smooth: 0.6,
+                    ..arm(1.65)
+                };
+                ([curl, arm(1.65)], 0.)
+            }
             Self::Harai => {
                 let k = fit(1.5);
                 let (x, y) = (0.35 * k, 1.1 * k);
@@ -213,6 +344,9 @@ pub enum SerifPart {
     Root,
     /// The point that pulls the curve.
     Knee,
+    Radius,
+    Wrap,
+    Spacing,
 }
 /// A side that can get an ending, or has one.
 #[derive(Clone, Debug, PartialEq)]
@@ -361,9 +495,23 @@ impl Ring {
     /// The parts of the outline between the ends, in the order of the path.
     fn spans(&self, ends: &BTreeMap<usize, End>, serifs: &[Serif], width: f64) -> Vec<Span> {
         let stops: Vec<_> = ends.keys().copied().collect();
-        (0..stops.len())
+        let mut spans: Vec<_> = (0..stops.len())
             .map(|k| self.span(stops[k], stops[(k + 1) % stops.len()], ends, serifs, width))
-            .collect()
+            .collect();
+        // Lift, Swell and curved source edges change the tangent at the join.
+        // Use the actual rendered span, including across the contour seam.
+        let n = spans.len();
+        for i in 0..n {
+            let start = spans[i].middle.first().map(|s| -direction(s, false));
+            let end = spans[i].middle.last().map(|s| direction(s, true));
+            if let (Some(t), Some(cut)) = (start, &mut spans[(i + n - 1) % n].tail) {
+                cut.align(t, -self.side);
+            }
+            if let (Some(t), Some(cut)) = (end, &mut spans[(i + 1) % n].head) {
+                cut.align(t, self.side);
+            }
+        }
+        spans
     }
     fn span(
         &self,
@@ -405,7 +553,7 @@ impl Ring {
         }
         let total: f64 = run.iter().map(|r| r.1).sum();
         let reach = |end: &End, back: bool| {
-            let mut reach = end.flare.reach * end.along.hypot();
+            let mut reach = end.flare.reach.max(end.flare.thickness * 1.15) * end.along.hypot();
             if end.flare.tip != Vec2::ZERO && width > 0. {
                 // Room for the blunt tip and the curve behind it.
                 reach = reach.max(width * 1.6)
@@ -425,7 +573,9 @@ impl Ring {
             let away = if back { -way } else { way };
             let mut knee = root - away * root.distance(end.corner) + end.place(end.flare.knee);
             let mut blunt = end.tip();
-            if width > 0. && end.flare.tip != Vec2::ZERO {
+            let scale = end.along.hypot();
+            let width = width.max(end.flare.thickness * scale);
+            if width > 0. && (end.flare.thickness > 0. || end.flare.tip != Vec2::ZERO) {
                 // The side as it is drawn, from this tip to the other one.
                 let other = ends
                     .values()
@@ -464,6 +614,8 @@ impl Ring {
                 reach: if back { total - at } else { at } / end.along.hypot(),
                 knee,
                 blunt,
+                radius: end.flare.radius * scale,
+                unit: scale,
                 bend: end.flare.bend,
             }
         };
@@ -514,6 +666,17 @@ struct Cut {
     bend: f64,
     /// Where the curve ends. Apart from the tip if that may not be sharp.
     blunt: Point,
+    radius: f64,
+    unit: f64,
+}
+impl Cut {
+    fn align(&mut self, tangent: Vec2, sign: f64) {
+        if self.radius <= 0. || tangent == Vec2::ZERO {
+            return;
+        }
+        let inner = Vec2::new(-tangent.y, tangent.x) * sign;
+        self.blunt = self.tip + inner * self.tip.distance(self.blunt);
+    }
 }
 /// Place and direction at a length along a run.
 fn locate(run: &[(PathSeg, f64)], at: f64) -> (Point, Vec2) {
@@ -554,13 +717,101 @@ fn join(out: &mut BezPath, from: Point, to: Point, cut: &Cut) {
     if cut.bend == 0. {
         out.line_to(to)
     } else {
-        out.curve_to(
-            from.lerp(cut.knee, cut.bend),
-            to.lerp(cut.knee, cut.bend),
-            to,
-        )
+        let control = |p: Point| {
+            let q = p.lerp(cut.knee, cut.bend);
+            if cut.radius > 0. && p == cut.blunt && cut.tip != cut.blunt {
+                let normal = (cut.tip - cut.blunt).normalize();
+                q - normal * (q - p).dot(normal)
+            } else {
+                q
+            }
+        };
+        out.curve_to(control(from), control(to), to)
     }
 }
+/// Walk both sides of the ribbon in contour order. Cubic arcs share
+/// tangents. Smoothstep keeps the width derivative zero at both ends.
+fn curl(out: &mut BezPath, cut: &Cut, flare: Flare, side: f64, minimum: f64, reverse: bool) {
+    let width = cut.tip.distance(cut.blunt);
+    if cut.radius <= 0. || flare.wrap <= 0. || width < 1e-9 {
+        return;
+    }
+    let normal = (cut.tip - cut.blunt) / width;
+    let sign = if reverse { -side } else { side };
+    let forward = Vec2::new(-normal.y, normal.x) * sign;
+    let center = cut.tip + normal * cut.radius;
+    let sweep = std::f64::consts::TAU * flare.wrap;
+    let blend = (flare.smooth * 1.5).min(sweep);
+    let count = (flare.wrap * 16.).ceil() as usize;
+    let target = if flare.arc_width > 0. {
+        (flare.arc_width * cut.unit).max(minimum)
+    } else {
+        width
+    };
+    let transition = sweep.min(1.2);
+    let spacing = 1. + flare.pitch_offset;
+    let initial = match flare.mode {
+        CurlMode::Circle => 0.,
+        CurlMode::Archimedean => 0.27,
+        CurlMode::Logarithmic => 0.58,
+    } * spacing
+        * 8.
+        / std::f64::consts::TAU.powi(2);
+    let mut knots: Vec<_> = (0..=count).map(|i| i as f64 / count as f64).collect();
+    if blend > 0. {
+        knots.extend((1..=9).map(|i| blend / sweep * (i as f64 / 9.)));
+        knots.sort_by(f64::total_cmp);
+        knots.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
+    }
+    let loss = (target - minimum).max(0.) * flare.taper;
+    let sample = |u: f64, outer: bool| {
+        let (s, c) = (sweep * u).sin_cos();
+        let radial = forward * s - normal * c;
+        let tangent = forward * c + normal * s;
+        let (factor, slope) = flare.mode.profile(flare.wrap * u, spacing);
+        let v = (sweep * u / transition).min(1.);
+        let gain = target - width;
+        let (r, dr) = if outer {
+            let w = width + gain * v.powi(3) * (10. - 15. * v + 6. * v * v);
+            let dw = gain * 30. * v * v * (1. - v).powi(2) / transition;
+            let taper = flare.taper * u * u * (3. - 2. * u);
+            let dt = flare.taper * 6. * u * (1. - u) / sweep;
+            (
+                cut.radius * factor + w - (w - minimum) * taper,
+                cut.radius * slope + dw * (1. - taper) - (w - minimum) * dt,
+            )
+        } else {
+            (cut.radius * factor, cut.radius * slope)
+        };
+        let (offset, rate) = crate::blend::curl_ramp(sweep * u, blend);
+        let bend = cut.radius * (1. + initial)
+            + if outer {
+                width + 6. * (width - minimum) * flare.taper / sweep.powi(2)
+            } else {
+                0.
+            };
+        let r = r - bend * offset;
+        let dr = dr - bend * rate;
+        (center + radial * r, tangent * r + radial * dr)
+    };
+    for back in [false, true] {
+        let outer = back != reverse;
+        if back {
+            knots.reverse()
+        }
+        let mut a = sample(knots[0], outer);
+        if back && target - loss > 1e-9 {
+            out.line_to(a.0)
+        }
+        for pair in knots.windows(2) {
+            let k = ((pair[1] - pair[0]) * sweep / 4.).tan() * (4. / 3.);
+            let b = sample(pair[1], outer);
+            out.curve_to(a.0 + a.1 * k, b.0 - b.1 * k, b.0);
+            a = b;
+        }
+    }
+}
+
 /// The outline with all endings, whose tips are as thick as a width. None if
 /// there is no place for any of them.
 pub(crate) fn decorate(path: &BezPath, serifs: &[Serif], width: f64) -> Option<BezPath> {
@@ -589,7 +840,10 @@ pub(crate) fn decorate(path: &BezPath, serifs: &[Serif], width: f64) -> Option<B
         };
         for span in &spans {
             if let Some(cut) = &span.head {
-                go(&mut out, cut.blunt, cut.root);
+                let flare = serifs[cut.serif].ends[cut.end];
+                let curled = cut.radius > 0. && flare.wrap > 0.;
+                go(&mut out, if curled { cut.tip } else { cut.blunt }, cut.root);
+                curl(&mut out, cut, flare, ring.side, width, false);
                 join(&mut out, cut.blunt, cut.root, cut)
             }
             for seg in &span.middle {
@@ -597,8 +851,11 @@ pub(crate) fn decorate(path: &BezPath, serifs: &[Serif], width: f64) -> Option<B
                 out.push(seg.as_path_el())
             }
             if let Some(cut) = &span.tail {
-                go(&mut out, cut.root, cut.blunt);
-                join(&mut out, cut.root, cut.blunt, cut)
+                let flare = serifs[cut.serif].ends[cut.end];
+                let curled = cut.radius > 0. && flare.wrap > 0.;
+                go(&mut out, cut.root, if curled { cut.tip } else { cut.blunt });
+                join(&mut out, cut.root, cut.blunt, cut);
+                curl(&mut out, cut, flare, ring.side, width, true)
             }
         }
         out.close_path()
@@ -649,6 +906,30 @@ pub(crate) fn grips(path: &BezPath, serifs: &[Serif], serif: usize, width: f64) 
             out: e.out,
             reach: cut.reach,
         };
+        if cut.radius > 0. && cut.blunt != cut.tip {
+            let normal = (cut.tip - cut.blunt).normalize();
+            let sign = if cut.end == 1 { ring.side } else { -ring.side };
+            let forward = Vec2::new(-normal.y, normal.x) * sign;
+            let center = cut.tip + normal * cut.radius;
+            let turns = e.flare.wrap;
+            let (sin, cos) = (std::f64::consts::TAU * turns).sin_cos();
+            let r = cut.radius * e.flare.mode.profile(turns, 1. + e.flare.pitch_offset).0;
+            let endpoint = center + (forward * sin - normal * cos) * r;
+            out.push(grip(SerifPart::Radius, center, cut.tip));
+            out.push(grip(SerifPart::Wrap, endpoint, center));
+            if e.flare.mode != CurlMode::Circle {
+                let t = if turns >= 1.6 { 1.5 } else { 0.5 };
+                let ratio = e.flare.mode.profile(t, 1. + e.flare.pitch_offset).0;
+                let mut spacing = grip(
+                    SerifPart::Spacing,
+                    center + normal * (cut.radius * ratio),
+                    center,
+                );
+                spacing.reach = t - 0.0625;
+                spacing.away = normal * cut.radius;
+                out.push(spacing);
+            }
+        }
         out.push(grip(SerifPart::Tip, cut.tip, e.corner));
         if cut.reach > 0. {
             out.push(grip(SerifPart::Root, cut.root, e.corner));
@@ -659,6 +940,11 @@ pub(crate) fn grips(path: &BezPath, serifs: &[Serif], serif: usize, width: f64) 
     out
 }
 impl Grip {
+    pub(crate) fn rotation(&self, delta: Vec2) -> f64 {
+        let a = self.at - self.origin;
+        let b = a + delta;
+        self.along.cross(self.out).signum() * a.cross(b).atan2(a.dot(b)) / std::f64::consts::TAU
+    }
     /// The ending after a movement of this point.
     pub fn moved(&self, serif: &Serif, delta: Vec2, both: bool) -> Serif {
         let mut s = *serif;
@@ -677,6 +963,19 @@ impl Grip {
             }
             SerifPart::Root => e.reach = (self.reach + delta.dot(self.away) / unit.sqrt()).max(0.),
             SerifPart::Knee => e.knee += step,
+            SerifPart::Radius => {
+                e.radius = (e.radius + delta.dot((self.at - self.origin).normalize()) / unit.sqrt())
+                    .max(0.01)
+            }
+            SerifPart::Wrap => e.wrap += self.rotation(delta),
+            SerifPart::Spacing => {
+                let ratio = (self.at + delta - self.origin).dot(self.away) / self.away.hypot2();
+                e.pitch_offset = match e.mode {
+                    CurlMode::Archimedean => (1. - ratio) / (0.27 * self.reach) - 1.,
+                    CurlMode::Logarithmic => -ratio.max(1e-8).ln() / (0.58 * self.reach) - 1.,
+                    CurlMode::Circle => 0.,
+                }
+            }
         }
         let e = *e;
         if both && !pointed {
@@ -824,7 +1123,11 @@ pub(crate) fn transfer(serifs: &[Serif], old: &BezPath, new: &BezPath, part: f64
     let b = old.bounding_box();
     let limit = b.width().max(b.height()) * part;
     let (before, after) = (rings(old), rings(new));
+    let track = Track::new(old, new);
     let find = |ring: &Ring, k: usize| {
+        if let Some(k) = track.get(k) {
+            return ring.vertex(k);
+        }
         let at = old.elements().get(k)?.end_point()?;
         let near = |v: &usize| ring.at(*v).distance(at);
         (0..ring.segs.len())
@@ -886,7 +1189,11 @@ mod tests {
                 .filter(|j| j.angle.unwrap_or(90.) < 1e-6)
                 .count();
             // Both roots, except for the plain end of a flick.
-            assert_eq!(smooth, if style == SerifStyle::Hane { 1 } else { 2 });
+            if style == SerifStyle::Curl {
+                assert!(smooth >= 24);
+            } else {
+                assert_eq!(smooth, if style == SerifStyle::Hane { 1 } else { 2 });
+            }
         }
     }
     #[test]

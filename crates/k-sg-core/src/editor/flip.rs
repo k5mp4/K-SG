@@ -3,7 +3,7 @@ use super::*;
 
 impl Item {
     /// Mirror the shape inside its box, and keep its numeric settings.
-    fn flip(&mut self, vertical: bool) {
+    pub(crate) fn flip(&mut self, vertical: bool) {
         match &mut self.kind {
             Kind::Rectangle { .. } => {
                 // Clockwise from the top left.
@@ -74,7 +74,7 @@ impl Editor {
         self.other_end = None;
         self.radial_corner = None;
         let before = self.state.clone();
-        for id in ids {
+        for &id in &ids {
             let c = center - self.index.offset(self.doc(), self.item(id).parent);
             let item = self.edit(id);
             item.flip(vertical);
@@ -91,6 +91,12 @@ impl Editor {
             };
             item.carry(r, mirror);
         }
+        let mirror = if vertical {
+            Affine::new([1., 0., 0., -1., 0., 2. * center.y])
+        } else {
+            Affine::new([-1., 0., 0., 1., 2. * center.x, 0.])
+        };
+        self.move_copies(&before.doc, &ids, mirror);
         self.commit(before);
         self.rebuild();
         Ok(())

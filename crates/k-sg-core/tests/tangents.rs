@@ -75,7 +75,7 @@ fn base_shape_pull_keeps_vertex_and_undo_restores_parameters() {
     }
 }
 #[test]
-fn alt_bends_only_one_arm_then_regular_drag_relinks_at_old_length() {
+fn alt_makes_a_corner_and_smooth_relinks_at_old_length() {
     let (mut e, id) = path("M0 90 L100 60 L180 140");
     let a = p(100., 60.);
     pull(&mut e, a, Vec2::new(30., 0.));
@@ -97,15 +97,30 @@ fn alt_bends_only_one_arm_then_regular_drag_relinks_at_old_length() {
             e.finish()
         }
     }
+    // The corner stays, so an ordinary drag also moves one side only.
+    assert_eq!(e.item(id).anchor_kinds[&1], AnchorKind::Corner);
+    e.press_curve(p(70., 60.), 2., false, false);
+    assert_eq!(e.tangent_drag().unwrap().0, TangentMode::Independent);
+    e.drag_to(p(80., 59.), false, 0.);
+    near(arms(&e.eval(id).path, a)[1], p(120., 90.));
+    e.cancel();
     let bent = e.doc().clone();
+    e.press_curve(a, 2., false, false);
+    e.finish();
+    e.set_anchor_kind(AnchorKind::Smooth).unwrap();
+    e.press_curve(arms(&e.eval(id).path, a)[0], 2., false, false);
+    assert_eq!(e.tangent_drag().unwrap().0, TangentMode::Linked);
+    e.cancel();
+    e.undo();
+    assert_eq!(e.doc(), &bent);
+    // Without a chosen kind, the handles link again.
+    e.undo();
     e.press_curve(p(70., 60.), 2., false, false);
     e.drag_to(p(80., 59.), true, 0.);
     e.finish();
     let controls = arms(&e.eval(id).path, a);
     near(controls[0], p(100. - 20_f64.hypot(1.), 60.));
-    near(controls[1], p(100. + 20_f64.hypot(30.), 60.));
-    e.undo();
-    assert_eq!(e.doc(), &bent);
+    near(controls[1], p(130., 60.));
     e.undo();
     assert_eq!(e.doc(), &before);
 }

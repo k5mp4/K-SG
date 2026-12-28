@@ -5,8 +5,11 @@ mod icons;
 mod interaction_tests;
 mod measure;
 mod paint;
+mod parts;
+mod relations;
 mod review;
 mod ui;
+mod variations;
 mod workspace;
 
 use gpui::{
@@ -47,6 +50,7 @@ enum Tool {
     Build,
     Pivot,
     Serif,
+    Width,
 }
 impl Tool {
     fn name(self) -> &'static str {
@@ -67,6 +71,7 @@ impl Tool {
             Self::Build => "Shape builder",
             Self::Pivot => "Pivot rotate",
             Self::Serif => "Serif",
+            Self::Width => "Width",
         }
     }
     fn shape(self) -> Option<Kind> {
@@ -117,6 +122,7 @@ enum Action {
     Copy,
     Paste,
     Grid,
+    Variations,
     Snap,
     Theme,
     Zoom(f64),
@@ -140,7 +146,12 @@ enum Action {
     ExpandMetaball,
     /// Circular joins of a metaball, or those of a squircle.
     Squircle(bool),
+    Blend,
+    ReleaseBlend,
+    ExpandBlend,
+    SpreadBlend,
     GroupVisibility(Id),
+    Part(parts::PartAction),
     Effect(EffectEdit),
     /// Show or hide the effects to choose from.
     AddEffect,
@@ -150,10 +161,16 @@ enum Action {
     CornerPin,
     /// Give the chosen sides this ending, and those chosen next.
     SerifStyle(SerifStyle),
+    CurlMode(CurlMode),
     SwapSerif,
     FlipSerif,
     RemoveSerif,
+    AddWidthStop,
+    RemoveWidthStop,
+    RemoveWidthRegion,
+    ResetWidthRegion,
     Proportional,
+    ProportionalMode(ProportionalMode),
     /// Multiply the range of proportional editing, or go back to automatic.
     Range(Option<f64>),
     /// Add anchors at tips, preferably on the segment under the pointer.
@@ -165,6 +182,43 @@ enum Action {
     Simplify,
     Hex(Channel),
     Boolean(Channel, Option<Operation>),
+    /// What the selected anchors keep.
+    Anchor(AnchorKind),
+    Balance,
+    Harmonize,
+    /// Cut the contour at the selected anchor.
+    OpenPath,
+    Inspect,
+    CloseReport,
+    /// Show or hide extremes and inflections of the last inspection.
+    Guides,
+    Problem(ProblemStep),
+    Edits(EditsStep),
+    /// Keep turned crossings smooth, or let them bend.
+    SmoothTurn(bool),
+    /// Make the shape symmetric. The canvas asks for the side to keep.
+    Shape(SymmetryKind),
+    ReleaseSymmetry,
+    /// Relate the selection, or take the relation away again.
+    Relate(RelationKind),
+    Strength(Id, Strength),
+    Unrelate(Id),
+    /// Select what a relation connects.
+    RelationShapes(Id),
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum ProblemStep {
+    Show(usize),
+    Next,
+    Fix(usize),
+    Keep(usize),
+}
+/// What to do with the edits of points on a shape that has numbers.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum EditsStep {
+    Reset,
+    Discard,
+    MakePath,
 }
 struct NumberInput {
     field: Field,
@@ -213,6 +267,7 @@ struct Studio {
     focus: FocusHandle,
     space: bool,
     grid: bool,
+    variations: Option<variations::Workspace>,
     dark: bool,
     view: Rect,
     pan: Option<(Point, Camera)>,
@@ -231,12 +286,22 @@ struct Studio {
     /// Whether the effects to choose from are shown.
     adding: bool,
     layers: workspace::Layers,
+    pictures: parts::Pictures,
+    carried: Option<parts::Carried>,
     palette: bool,
     pen: Pen,
     target: Option<CurveTarget>,
     curve_hover: Option<CurveTarget>,
+    /// The curve that shows the line between its handles.
+    tension: Option<usize>,
+    /// The chosen line in the list of problems.
+    problem: Option<usize>,
+    /// Marks of an inspection that are not problems.
+    guides: bool,
     /// A Shift press on a handle, until it turns into a drag.
     pairing: Option<(CurveTarget, Point)>,
+    /// The next click on the canvas makes the shape symmetric like this.
+    shaping: Option<SymmetryKind>,
     /// Crossing that the pivot tool turns artwork around.
     center: Option<Point>,
     cache: paint::Cache,
@@ -279,6 +344,7 @@ impl Studio {
             focus,
             space: false,
             grid: true,
+            variations: None,
             dark: false,
             view: Rect::ZERO,
             pan: None,
@@ -296,11 +362,17 @@ impl Studio {
             diagnostics: true,
             adding: false,
             layers: Default::default(),
+            pictures: Default::default(),
+            carried: None,
             palette: true,
             pen: Pen::default(),
             target: None,
             curve_hover: None,
+            tension: None,
+            problem: None,
+            guides: true,
             pairing: None,
+            shaping: None,
             center: None,
             cache: Default::default(),
             close_ok: false,
@@ -309,7 +381,9 @@ impl Studio {
     }
     fn abort(&mut self) {
         self.editor.cancel();
+        self.carried = None;
         self.pairing = None;
+        self.shaping = None;
         if let Some((_, camera)) = self.pan.take() {
             self.camera = camera
         }
@@ -319,6 +393,7 @@ impl Studio {
         self.rename = None;
         self.hot = None;
         self.curve_hover = None;
+        self.tension = None;
         self.hover = None;
     }
     /// The view after any motion in progress.
@@ -381,7 +456,19 @@ impl Studio {
             self.note = msg.into()
         }
     }
+    /// Slant the chosen sides in the Serif tool, whatever R would turn.
+    fn begin_tilt(&mut self) {
+        self.note.clear();
+        let (at, z) = (self.cursor, self.camera.zoom);
+        if let Err(msg) = self.editor.begin_serif_tilt(at, z) {
+            self.note = msg.into()
+        }
+    }
     fn cancel_transform(&mut self, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.shaping.is_some() && !self.scripted() {
+            self.shaping = None;
+            cx.notify()
+        }
         if self.editor.transforming().is_some() && !self.scripted() {
             self.editor.cancel();
             cx.notify()
@@ -396,6 +483,92 @@ impl Studio {
                 Vec2::new(self.view.width() + 36., self.view.height() - dock + 24.),
             );
             self.camera.center.y += dock * 0.5 / self.camera.zoom;
+        }
+    }
+    /// Bring one place of the last inspection into view.
+    fn show_problem(&mut self, k: usize) {
+        let Some(at) = self.editor.report().flatten().and_then(|r| {
+            let p = r.problems.get(k)?;
+            Some(p.at)
+        }) else {
+            return;
+        };
+        self.problem = Some(k);
+        let Some(r) = self.editor.curve_id().map(|id| self.editor.eval(id).rect) else {
+            return;
+        };
+        // Close enough to see the place, but with its surroundings.
+        let size = r.width().max(r.height()).max(1e-6) * 0.4;
+        let close = self.view.width().min(self.view.height()) / size;
+        let mut goal = self.goal();
+        goal.zoom = goal.zoom.max(close).clamp(0.01, 256.);
+        goal.center = at;
+        self.glide_to(goal)
+    }
+    fn problem_step(&mut self, step: ProblemStep) -> Result<(), &'static str> {
+        let k = match step {
+            ProblemStep::Show(k) => k,
+            ProblemStep::Next => {
+                let report = self.editor.report().flatten();
+                let open: Vec<_> = report
+                    .map(|r| (0..r.problems.len()).filter(|&k| !r.problems[k].kept))
+                    .into_iter()
+                    .flatten()
+                    .collect();
+                let after = |k: &&usize| self.problem.is_none_or(|now| **k > now);
+                *open
+                    .iter()
+                    .find(after)
+                    .or(open.first())
+                    .ok_or("残っている問題はありません")?
+            }
+            ProblemStep::Fix(k) => {
+                self.editor.fix_problem(k)?;
+                self.problem = None;
+                self.note = "この場所を直しました".into();
+                return Ok(());
+            }
+            ProblemStep::Keep(k) => {
+                self.editor.keep_problem(k)?;
+                self.problem = Some(k);
+                return Ok(());
+            }
+        };
+        self.show_problem(k);
+        Ok(())
+    }
+    /// The curve whose line lies under the pointer.
+    fn tunni_at(&self, q: Point) -> Option<usize> {
+        let t = self.shown_tunni()?;
+        let z = self.camera.zoom;
+        let grip = matches!(
+            self.editor.curve_at(q, z),
+            Some(CurveTarget::Anchor(_) | CurveTarget::Control(..))
+        );
+        (!grip && t.distance(q) * z <= 5.).then_some(t.index)
+    }
+    /// The line to draw. None on flat curves, where it would cover the outline.
+    fn shown_tunni(&self) -> Option<Tunni> {
+        let t = self.editor.tunni(self.tension?)?;
+        let [a, b] = [0, 1].map(|k| t.tips[k] - t.ends[k]);
+        let gap = (a + b).hypot() / 8. * self.camera.zoom;
+        let length = t.tips[0].distance(t.tips[1]) * self.camera.zoom;
+        let pulled = self.editor.pulling_tunni() == Some(t.index);
+        (pulled || (gap >= 9. && length >= 20.)).then_some(t)
+    }
+    /// Keep showing the line while the pointer moves from the curve to it.
+    fn follow_tension(&mut self, alt: bool) {
+        let (q, z) = (self.cursor, self.camera.zoom);
+        self.tension = match self.curve_hover {
+            _ if alt => None,
+            Some(CurveTarget::Segment(i, _)) => Some(i),
+            _ => self
+                .tension
+                .filter(|&i| self.editor.tunni(i).is_some_and(|t| t.near(q, 12. / z))),
+        };
+        // The line lies above the curve and the fill, but below the handles.
+        if self.tunni_at(q).is_some() {
+            self.curve_hover = None
         }
     }
     fn finish_pen(&mut self, closed: bool) -> bool {
@@ -453,15 +626,31 @@ impl Studio {
                     | Action::Metaball
                     | Action::ReleaseMetaball
                     | Action::ExpandMetaball
+                    | Action::Blend
+                    | Action::ReleaseBlend
+                    | Action::ExpandBlend
+                    | Action::SpreadBlend
                     | Action::GroupVisibility(_)
+                    | Action::Part(_)
                     | Action::Effect(_)
                     | Action::CornerPin
                     | Action::SerifStyle(_)
+                    | Action::CurlMode(_)
                     | Action::SwapSerif
                     | Action::FlipSerif
                     | Action::RemoveSerif
+                    | Action::AddWidthStop
+                    | Action::RemoveWidthStop
+                    | Action::RemoveWidthRegion
+                    | Action::ResetWidthRegion
                     | Action::Paste
                     | Action::Visibility(_)
+                    | Action::Shape(_)
+                    | Action::ReleaseSymmetry
+                    | Action::Relate(_)
+                    | Action::Strength(..)
+                    | Action::Unrelate(_)
+                    | Action::RelationShapes(_)
             ) {
                 if self.pen.nodes().len() >= 2 && !self.finish_pen(false) {
                     cx.notify();
@@ -470,6 +659,7 @@ impl Studio {
                 self.pen = Pen::default()
             }
         }
+        let shaping = self.shaping;
         self.abort();
         if !matches!(
             a,
@@ -485,9 +675,17 @@ impl Studio {
                 | Action::Symmetry
                 | Action::NextSymmetry
                 | Action::Proportional
+                | Action::ProportionalMode(_)
                 | Action::Range(_)
                 | Action::Align(..)
                 | Action::Theme
+                | Action::Anchor(_)
+                | Action::Balance
+                | Action::Harmonize
+                | Action::Inspect
+                | Action::CloseReport
+                | Action::Guides
+                | Action::Problem(_)
         ) {
             self.target = None
         }
@@ -551,7 +749,33 @@ impl Studio {
             }
             Action::ExpandMetaball => {
                 self.note = match self.editor.expand_metaball() {
-                    Ok(()) => "1つのパスに変換しました   ·   Undo で戻せます".into(),
+                    Ok(()) => "1つのパスに変換しました".into(),
+                    Err(msg) => msg.into(),
+                }
+            }
+            Action::Blend => {
+                self.note = match self.editor.morph() {
+                    Ok(()) => {
+                        "2つの図形を Blend でつなぎました   ·   右の Weight で補間できます".into()
+                    }
+                    Err(msg) => msg,
+                }
+            }
+            Action::ReleaseBlend => {
+                self.note = match self.editor.release_morph() {
+                    Ok(()) => "Blend を解除しました".into(),
+                    Err(msg) => msg.into(),
+                }
+            }
+            Action::ExpandBlend => {
+                self.note = match self.editor.expand_morph() {
+                    Ok(()) => "現在の形を1つのパスに変換しました".into(),
+                    Err(msg) => msg.into(),
+                }
+            }
+            Action::SpreadBlend => {
+                self.note = match self.editor.spread_morph(5) {
+                    Ok(()) => "5段階のパスに展開しました".into(),
                     Err(msg) => msg.into(),
                 }
             }
@@ -567,7 +791,7 @@ impl Studio {
                         match edit {
                             EffectEdit::Add(Effect::CornerPin { .. }) => PINNING.into(),
                             EffectEdit::Expand => {
-                                "見た目のままパスに変換しました   ·   Undo で戻せます".into()
+                                "見た目のままパスに変換しました".into()
                             }
                             _ => String::new(),
                         }
@@ -597,6 +821,11 @@ impl Studio {
                     self.note = msg.into()
                 }
             }
+            Action::CurlMode(mode) => {
+                if let Err(msg) = self.editor.set_curl_mode(mode) {
+                    self.note = msg.into()
+                }
+            }
             Action::SwapSerif => {
                 if let Err(msg) = self.editor.swap_serifs() {
                     self.note = msg.into()
@@ -611,16 +840,57 @@ impl Studio {
             }
             Action::RemoveSerif => {
                 self.note = match self.editor.remove_serifs() {
-                    Ok(()) => "Serif を外しました   ·   Undo で戻せます".into(),
+                    Ok(()) => "Serif を外しました".into(),
+                    Err(msg) => msg.into(),
+                }
+            }
+            Action::AddWidthStop => {
+                self.note = match self.editor.add_width_stop() {
+                    Ok(()) => "幅ポイントを追加しました".into(),
+                    Err(msg) => msg.into(),
+                }
+            }
+            Action::RemoveWidthStop => {
+                self.note = match self.editor.remove_width_stop() {
+                    Ok(()) => "幅ポイントを外しました".into(),
+                    Err(msg) => msg.into(),
+                }
+            }
+            Action::RemoveWidthRegion => {
+                self.note = match self.editor.remove_width_region() {
+                    Ok(()) => "幅領域を外しました".into(),
+                    Err(msg) => msg.into(),
+                }
+            }
+            Action::ResetWidthRegion => {
+                self.note = match self.editor.reset_width_region() {
+                    Ok(()) => "幅を 100% に戻しました".into(),
                     Err(msg) => msg.into(),
                 }
             }
             Action::Proportional => {
                 self.editor.proportional = !self.editor.proportional;
                 self.note = if self.editor.proportional {
-                    "点を動かすと隣の点も連動します   ·   [ と ] で範囲を変更   ·   D で解除"
+                    match self.editor.proportional_mode {
+                        ProportionalMode::Distance => {
+                            "絶対距離で周囲の点も連動します   ·   Shift+D で輪郭沿いに切替   ·   [ と ] で範囲を変更"
+                        }
+                        ProportionalMode::Connected => {
+                            "輪郭に沿って隣の点も連動します   ·   Shift+D で絶対距離に切替   ·   [ と ] で範囲を変更"
+                        }
+                    }
                 } else {
-                    "選択した点だけを動かします   ·   D で隣の点も連動"
+                    "選択した点だけを動かします   ·   D で周囲の点も連動"
+                }
+                .into()
+            }
+            Action::ProportionalMode(mode) => {
+                self.editor.proportional_mode = mode;
+                self.note = match mode {
+                    ProportionalMode::Distance => {
+                        "選択した点からの絶対距離（空間距離）で連動します"
+                    }
+                    ProportionalMode::Connected => "輪郭に沿った距離で連動します",
                 }
                 .into()
             }
@@ -678,21 +948,21 @@ impl Studio {
             }
             Action::Divide => {
                 self.note = match self.editor.divide() {
-                    Ok(n) => format!("{n}個の図形に分割しました   ·   Ctrl Z で元に戻す"),
+                    Ok(n) => format!("{n}個の図形に分割しました"),
                     Err(msg) => msg.into(),
                 }
             }
             Action::Outline => {
                 self.note = match self.editor.outline_stroke() {
-                    Ok(1) => "線をシェイプに変換しました   ·   Ctrl Z で元に戻す".into(),
-                    Ok(n) => format!("{n}本の線をシェイプに変換しました   ·   Ctrl Z で元に戻す"),
+                    Ok(1) => "線をシェイプに変換しました".into(),
+                    Ok(n) => format!("{n}本の線をシェイプに変換しました"),
                     Err(msg) => msg.into(),
                 }
             }
             Action::Simplify => {
                 self.note = match self.editor.simplify() {
                     Ok((old, new)) => {
-                        format!("点を {old}個から {new}個に減らしました   ·   Ctrl Z で元に戻す")
+                        format!("点を {old}個から {new}個に減らしました")
                     }
                     Err(msg) => msg.into(),
                 }
@@ -708,10 +978,110 @@ impl Studio {
                     self.note = msg.into()
                 }
             }
+            Action::Anchor(kind) => {
+                self.note = match self.editor.set_anchor_kind(kind) {
+                    Ok(()) => match kind {
+                        AnchorKind::Corner => "左右のハンドルが別々に動きます",
+                        AnchorKind::Smooth => "左右のハンドルが一直線を保ちます",
+                        AnchorKind::Symmetric => "左右のハンドルが同じ長さで一直線を保ちます",
+                        AnchorKind::Auto => {
+                            "隣の点に合わせてハンドルを自動で決めます   ·   ハンドルを動かすと Smooth に変わります"
+                        }
+                    },
+                    Err(msg) => msg,
+                }
+                .into()
+            }
+            Action::Balance => {
+                self.note = match self.editor.balance(None) {
+                    Ok(()) => "左右の張りをそろえました".into(),
+                    Err(msg) => msg.into(),
+                }
+            }
+            Action::Harmonize => {
+                self.note = match self.editor.harmonize() {
+                    Ok(n) => {
+                        format!("{n}個の点を動かして G2 にしました   ·   固定するには L を押します")
+                    }
+                    Err(msg) => msg.into(),
+                }
+            }
+            Action::OpenPath => {
+                self.note = match self.editor.open_path() {
+                    Ok(()) => "この点でパスを開きました   ·   ドラッグで端を離せます   ·   Ctrl J で閉じる".into(),
+                    Err(msg) => msg.into(),
+                }
+            }
+            Action::Inspect => {
+                self.problem = None;
+                self.note = match self.editor.inspect() {
+                    Ok(report) => match report.problems.iter().filter(|p| !p.kept).count() {
+                        0 => "問題は見つかりませんでした".into(),
+                        n => format!("確認したい場所が {n}か所あります   ·   右の一覧をクリックで表示"),
+                    },
+                    Err(msg) => msg.into(),
+                }
+            }
+            Action::CloseReport => {
+                self.problem = None;
+                self.editor.close_report()
+            }
+            Action::Guides => self.guides = !self.guides,
+            Action::Problem(step) => {
+                if let Err(msg) = self.problem_step(step) {
+                    self.note = msg.into()
+                }
+            }
+            Action::Edits(step) => {
+                let done = match step {
+                    EditsStep::Reset => self.editor.reset_edits(),
+                    EditsStep::Discard => self.editor.discard_edits(),
+                    EditsStep::MakePath => self.editor.make_path(),
+                };
+                self.note = match done {
+                    Ok(()) => match step {
+                        EditsStep::Reset => "点の編集を取り消しました",
+                        EditsStep::Discard => "保留中の編集を破棄しました",
+                        EditsStep::MakePath => "通常のパスに変換しました",
+                    },
+                    Err(msg) => msg,
+                }
+                .into()
+            }
+            Action::SmoothTurn(on) => self.editor.set_smooth_turn(on),
+            Action::Shape(kind) => {
+                // The same button again puts it away.
+                self.shaping = (shaping != Some(kind)).then_some(kind)
+            }
+            Action::ReleaseSymmetry => {
+                self.editor.release_symmetry();
+                self.note = "対称の連動をやめました   ·   形はそのままです".into()
+            }
+            Action::Relate(kind) => {
+                let known = self.editor.related(kind).is_some();
+                self.note = match self.editor.relate(kind) {
+                    Ok(()) if known => format!("{} を外しました", kind.name()),
+                    Ok(()) => format!(
+                        "{} を付けました   ·   キャンバスの記号を押すと外せます",
+                        kind.name()
+                    ),
+                    Err(msg) => msg.into(),
+                }
+            }
+            Action::Strength(id, strength) => {
+                if let Err(msg) = self.editor.set_strength(id, strength) {
+                    self.note = msg.into()
+                }
+            }
+            Action::Unrelate(id) => self.editor.remove_relation(id),
+            Action::RelationShapes(id) => {
+                self.editor.select_related(id);
+                self.tool = Tool::Select
+            }
             Action::JoinPaths => match self.editor.join_paths() {
                 Ok(()) => {
                     self.tool = Tool::Direct;
-                    self.note = "パスを結合しました   ·   Ctrl Z で元に戻す".into()
+                    self.note = "パスを結合しました".into()
                 }
                 Err(msg) => self.note = msg.into(),
             },
@@ -724,7 +1094,7 @@ impl Studio {
                 self.editor.clear_anchors();
                 self.tool = t;
                 if t == Tool::Pen {
-                    self.editor.select(None, false)
+                    self.editor.clear_selection()
                 }
             }
             Action::Edit(cmd) => {
@@ -742,6 +1112,7 @@ impl Studio {
                     self.fit_smoothly(false)
                 }
             }
+            Action::Part(a) => self.part_action(a),
             Action::Collapse(id) => self.layers.toggle(id),
             Action::Visibility(id) => self.editor.toggle_visible(id),
             Action::Palette => self.palette = !self.palette,
@@ -759,6 +1130,7 @@ impl Studio {
                 self.note = "選択した図形をコピーしました".into()
             }
             Action::Paste => self.editor.paste(),
+            Action::Variations => self.open_variations(),
             Action::Grid => self.grid = !self.grid,
             Action::Snap => self.editor.snap = !self.editor.snap,
             Action::Theme => self.dark = !self.dark,
@@ -775,12 +1147,21 @@ impl Studio {
                 }
             }
         }
+        // Some actions renumber the anchors.
+        if matches!(self.target, Some(CurveTarget::Anchor(k)) if !self.editor.anchors().contains(&k))
+        {
+            self.target = None
+        }
         self.leave_tools();
         self.focus.focus(w);
         cx.notify()
     }
     /// Drop the state of the crossing tools once another tool is active.
     fn leave_tools(&mut self) {
+        if self.tool != Tool::Direct {
+            self.editor.close_report();
+            self.problem = None
+        }
         if self.tool != Tool::Build {
             self.editor.leave_builder()
         }
@@ -789,6 +1170,9 @@ impl Studio {
         }
         if self.tool != Tool::Serif {
             self.editor.clear_serif_edges();
+        }
+        if self.tool != Tool::Width {
+            self.editor.clear_width_selection();
         }
     }
     /// Recompute crossings when needed, and keep one of them as the center.
@@ -800,10 +1184,14 @@ impl Studio {
         if self.tool == Tool::Pivot && !self.editor.dragging() {
             // Stays put while the pointer moves. At first, the one next to it.
             let old = self.center.unwrap_or(self.cursor);
+            // After a rotation, both sides may only touch at the center.
+            let turned = self.editor.turn_center();
+            let turned = turned.filter(|c| c.distance(old) < 1e-3);
             self.center = self
                 .editor
                 .pivots()
                 .into_iter()
+                .chain(turned)
                 .min_by(|a, b| a.distance(old).total_cmp(&b.distance(old)))
         }
     }
@@ -866,6 +1254,10 @@ impl Studio {
             return;
         }
         let key = e.keystroke.key.as_str();
+        if self.variations.is_some() {
+            self.variation_key(key, cx);
+            return;
+        }
         let m = e.keystroke.modifiers;
         let ctrl = m.control || m.platform;
         if let Some((channel, text)) = &mut self.hex {
@@ -975,8 +1367,32 @@ impl Studio {
                 cx.notify();
                 return;
             }
-            let idle = !self.editor.dragging() && self.pan.is_none() && self.tool == Tool::Select;
-            let canceled = self.editor.dragging() || self.pan.is_some();
+            if self.tool == Tool::Width
+                && !self.editor.dragging()
+                && self.pan.is_none()
+                && self.editor.selected_width_region().is_some()
+            {
+                self.editor.clear_width_selection();
+                self.abort();
+                self.note.clear();
+                cx.notify();
+                return;
+            }
+            if self.tool == Tool::Direct
+                && !self.editor.dragging()
+                && self.pan.is_none()
+                && self.editor.report().is_some()
+            {
+                // The next Escape leaves the tool.
+                self.abort();
+                self.act(Action::CloseReport, w, cx);
+                return;
+            }
+            let idle = !self.editor.dragging()
+                && self.pan.is_none()
+                && self.shaping.is_none()
+                && self.tool == Tool::Select;
+            let canceled = self.editor.dragging() || self.pan.is_some() || self.shaping.is_some();
             self.abort();
             self.target = None;
             if !canceled {
@@ -1008,6 +1424,7 @@ impl Studio {
                 "x" => self.editor.toggle_axis(0),
                 "y" => self.editor.toggle_axis(1),
                 "enter" => self.editor.finish(),
+                "t" if self.tool == Tool::Serif => self.begin_tilt(),
                 _ => {
                     if let Some(kind) = transform_key(key) {
                         if kind != now.kind {
@@ -1031,6 +1448,13 @@ impl Studio {
             // The key may still be down after a drag has ended.
             if !e.is_held {
                 self.begin_transform(kind);
+                cx.notify()
+            }
+            return;
+        }
+        if key == "t" && self.tool == Tool::Serif && !(ctrl || m.alt || m.shift) {
+            if !e.is_held {
+                self.begin_tilt();
                 cx.notify()
             }
             return;
@@ -1120,8 +1544,11 @@ impl Studio {
                 "v" => Action::Paste,
                 "g" if m.shift => Action::Ungroup,
                 "g" => Action::Group,
+                "k" if m.shift => Action::Part(parts::PartAction::Detach),
+                "k" => Action::Part(parts::PartAction::Make),
                 "m" if m.shift => Action::ReleaseMask,
                 "m" => Action::Mask,
+                "b" if m.alt => Action::Blend,
                 "b" if m.shift => Action::ReleaseMetaball,
                 "b" => Action::Metaball,
                 "]" => Action::Edit(Command::Raise),
@@ -1133,6 +1560,9 @@ impl Studio {
                 "k" if self.tool != Tool::Pen => Action::Curvature,
                 "j" if self.tool == Tool::Direct => Action::Continuity,
                 "l" if self.tool == Tool::Direct => Action::LockG2,
+                "c" if self.tool == Tool::Direct => Action::OpenPath,
+                "n" if self.tool == Tool::Direct => Action::Inspect,
+                "y" if self.tool == Tool::Direct => Action::Harmonize,
                 "b" if self.tool == Tool::Direct && m.shift => Action::NextSymmetry,
                 "b" if self.tool == Tool::Direct => Action::Symmetry,
                 "e" if self.tool == Tool::Direct => Action::Tips(match self.curve_hover {
@@ -1156,6 +1586,13 @@ impl Studio {
                     }
                 }
                 "o" if self.tool != Tool::Pen => Action::Flip(self.flips_vertically() != m.shift),
+                "d" if self.tool == Tool::Direct && m.shift => {
+                    let next = match self.editor.proportional_mode {
+                        ProportionalMode::Distance => ProportionalMode::Connected,
+                        ProportionalMode::Connected => ProportionalMode::Distance,
+                    };
+                    Action::ProportionalMode(next)
+                }
                 "d" if self.tool == Tool::Direct => Action::Proportional,
                 "[" | "]" if self.tool == Tool::Direct && self.editor.proportional => {
                     Action::Range(Some(if key == "]" { RANGE } else { 1. / RANGE }))
@@ -1164,8 +1601,10 @@ impl Studio {
                 "m" if m.shift => Action::Tool(Tool::Build),
                 "r" if m.shift => Action::Tool(Tool::Pivot),
                 "s" if m.shift => Action::Tool(Tool::Serif),
-                // Never the whole shape while its endings are edited.
+                "w" => Action::Tool(Tool::Width),
+                // Never the whole shape while its endings or width profiles are edited.
                 "delete" | "backspace" if self.tool == Tool::Serif => Action::RemoveSerif,
+                "delete" | "backspace" if self.tool == Tool::Width => Action::RemoveWidthStop,
                 "m" => Action::Smart,
                 "v" => Action::Tool(Tool::Select),
                 "a" => Action::Tool(Tool::Direct),
@@ -1177,6 +1616,7 @@ impl Studio {
                 "u" => Action::Tool(Tool::Super),
                 "h" => Action::Tool(Tool::Pan),
                 "delete" | "backspace" => Action::Edit(Command::Delete),
+                "g" if m.shift && self.tool != Tool::Pen => Action::Variations,
                 "g" => Action::Grid,
                 "x" => Action::Snap,
                 "0" => Action::Zoom(0.),
@@ -1199,6 +1639,9 @@ impl Studio {
         self.camera.world((p - self.view.center()).to_point())
     }
     fn down(&mut self, e: &MouseDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if self.variations.is_some() {
+            return;
+        }
         let p = pt(e.position);
         if !self.view.contains(p) || self.editor.dragging() || self.scripted() {
             return;
@@ -1217,6 +1660,18 @@ impl Studio {
         if self.space || self.tool == Tool::Pan || e.button == MouseButton::Middle {
             self.glide = None;
             self.pan = Some((p, self.camera))
+        } else if self.shaping.is_some() {
+            self.apply_plan(q)
+        } else if let Some((id, sign)) = self.badge_at(q) {
+            if let Err(msg) = self.editor.press_mark(id, sign) {
+                self.note = msg.into()
+            }
+        } else if matches!(self.tool, Tool::Select | Tool::Direct)
+            && !(e.modifiers.alt || e.modifiers.shift)
+            && self.editor.press_axis(q, self.camera.zoom)
+        {
+            self.hover = None;
+            self.curve_hover = None
         } else if self.tool == Tool::Build {
             let started = !e.modifiers.shift
                 && match self
@@ -1237,6 +1692,12 @@ impl Studio {
             self.press_pivot(q, e.modifiers.shift)
         } else if self.tool == Tool::Serif {
             self.press_serif(q, e.modifiers)
+        } else if self.tool == Tool::Width {
+            self.hover = None;
+            let radius = 11. / self.camera.zoom;
+            if !self.editor.press_width(q, radius, e.modifiers.alt) {
+                self.note = "閉じた図形の上でドラッグするかクリックしてください".into();
+            }
         } else if self.tool == Tool::Pen {
             if self.pen.closes(q, self.camera.zoom) {
                 self.finish_pen(true);
@@ -1287,6 +1748,22 @@ impl Studio {
                     cx.notify();
                     return;
                 }
+                if !(e.modifiers.alt || e.modifiers.shift)
+                    && let Some(i) = self.tunni_at(q)
+                {
+                    self.curve_hover = None;
+                    self.target = None;
+                    if e.click_count >= 2 {
+                        self.note = match self.editor.balance(Some(i)) {
+                            Ok(()) => "左右の張りをそろえました".into(),
+                            Err(msg) => msg.into(),
+                        }
+                    } else {
+                        self.editor.press_tunni(q, i);
+                    }
+                    cx.notify();
+                    return;
+                }
             }
             self.pairing = self
                 .editor
@@ -1320,10 +1797,17 @@ impl Studio {
         cx.notify()
     }
     fn motion(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.variations.is_some() {
+            return;
+        }
         if self.scripted() {
             return;
         }
         let p = pt(e.position);
+        if self.carry(p) {
+            cx.notify();
+            return;
+        }
         if !self.view.contains(p) && self.pan.is_none() && !self.editor.dragging() {
             let crossings = matches!(self.tool, Tool::Build | Tool::Pivot | Tool::Serif);
             // The highlighted part and the direction of O follow the pointer, so
@@ -1353,6 +1837,10 @@ impl Studio {
             && self.editor.drag_copy(self.cursor, self.camera.zoom)
         {
             // Still an Alt click.
+        } else if self.shaping.is_some() {
+            self.hover = None;
+            self.hot = None;
+            self.curve_hover = None
         } else if self.editor.dragging() {
             self.pairing = None;
             self.editor.create_from_center(e.modifiers.alt);
@@ -1379,10 +1867,12 @@ impl Studio {
             } else {
                 self.editor.curve_at(self.cursor, self.camera.zoom)
             };
+            self.follow_tension(e.modifiers.alt)
         } else if matches!(self.tool, Tool::Build | Tool::Pivot) {
             let q = self.cursor;
             let busy = if self.tool == Tool::Build {
-                !e.modifiers.shift && self.editor.region_at(q).is_some()
+                let line = e.modifiers.alt && self.editor.strand_at(q, self.camera.zoom).is_some();
+                !e.modifiers.shift && (line || self.editor.region_at(q).is_some())
             } else {
                 self.pivot_marker().is_some()
             };
@@ -1391,6 +1881,12 @@ impl Studio {
             let (q, z) = (self.cursor, self.camera.zoom);
             let busy = self.editor.serif_handle_at(q, z).is_some()
                 || self.editor.serif_edge_at(q, z).is_some();
+            self.hover = if busy { None } else { self.shape_at(q) };
+        } else if self.tool == Tool::Width {
+            let (q, z) = (self.cursor, self.camera.zoom);
+            let radius = 11. / z;
+            let busy = self.editor.width_handle_at(q, radius).is_some()
+                || self.editor.width_spine_at(q, radius).is_some();
             self.hover = if busy { None } else { self.shape_at(q) };
         } else if self.tool == Tool::Select {
             self.hot = self.editor.handle_at(self.cursor, self.camera.zoom);
@@ -1406,7 +1902,14 @@ impl Studio {
         cx.notify()
     }
     fn up(&mut self, e: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.variations.is_some() {
+            return;
+        }
         if self.scripted() || (e.button == MouseButton::Middle && self.pan.is_none()) {
+            return;
+        }
+        if self.drop_carried() {
+            cx.notify();
             return;
         }
         if let Some(scrub) = &mut self.scrub {
@@ -1453,7 +1956,7 @@ impl Studio {
             self.scrub = None;
             if !matches!(
                 self.tool,
-                Tool::Direct | Tool::Build | Tool::Pivot | Tool::Serif
+                Tool::Direct | Tool::Build | Tool::Pivot | Tool::Serif | Tool::Width
             ) {
                 self.tool = Tool::Select;
             }
@@ -1467,6 +1970,9 @@ impl Studio {
     }
     /// Follow Alt and Shift while a shape is drawn, even if the pointer rests.
     fn modifiers(&mut self, e: &ModifiersChangedEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.variations.is_some() {
+            return;
+        }
         if self.editor.creating() && !self.scripted() {
             self.editor.create_from_center(e.modifiers.alt);
             self.editor.drag_with_modifiers(
@@ -1479,7 +1985,10 @@ impl Studio {
         } else if self.tool == Tool::Select && !self.editor.dragging() {
             self.curve_hover = None;
             cx.notify()
-        } else if matches!(self.tool, Tool::Build | Tool::Pivot | Tool::Serif) {
+        } else if matches!(
+            self.tool,
+            Tool::Build | Tool::Pivot | Tool::Serif | Tool::Width
+        ) {
             cx.notify()
         }
     }
@@ -1510,6 +2019,9 @@ impl Studio {
         cx.notify()
     }
     fn wheel(&mut self, e: &ScrollWheelEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.variations.is_some() {
+            return;
+        }
         let p = pt(e.position);
         let dy = f32::from(e.delta.pixel_delta(px(32.)).y) as f64;
         if self.editor.proportional_drag() && !self.scripted() {

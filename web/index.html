@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="ja">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>K-SG · Playground</title>
+  <link rel="stylesheet" href="style.css" />
+  <header>
+    <svg class="logo" viewBox="0 0 32 32" fill="currentColor">
+      <path d="M2 3h8v26H2zM11 16 22 3h10L21 16l11 13H22Z" />
+    </svg>
+    <strong>K-SG</strong><i></i>
+    <select id="sample" autocomplete="off" title="サンプルを切り替える">
+      <option>Symbol studies</option>
+      <option>Bézier</option>
+      <option>Blank</option>
+      <option hidden>Tutorial</option>
+    </select>
+    <i></i><button id="new" title="空のキャンバスで始める">New</button>
+    <button id="reset" title="選んだサンプルを初期状態に戻す">Reset</button><i></i>
+    <button id="undo" title="Undo (Ctrl+Z)" disabled>
+      <svg viewBox="0 0 24 24"><path d="M9 5 3 11l6 6M4 11h10q7 0 7 8" /></svg>
+    </button>
+    <button id="redo" title="Redo (Ctrl+Shift+Z)" disabled>
+      <svg viewBox="0 0 24 24"><path d="m15 5 6 6-6 6m5-6H10q-7 0-7 8" /></svg>
+    </button>
+    <div class="space"></div>
+    <button id="theme" title="テーマを切り替える">
+      <svg viewBox="0 0 24 24"><path d="M10 3A9 9 0 1 0 21 14 9 9 0 0 1 10 3Z" /></svg>
+    </button>
+    <button id="preview" title="Preview">
+      <svg viewBox="0 0 24 24">
+        <path d="M2 12Q12-3 22 12 12 27 2 12Z" />
+        <circle cx="12" cy="12" r="3" />
+      </svg>
+    </button>
+    <i></i><button id="minus" title="Zoom out">−</button
+    ><button id="zoom" title="100% (0)">100%</button> <button id="plus" title="Zoom in">+</button
+    ><button id="fit" title="全体表示 (1)">Fit</button><i></i>
+    <button data-action="feedback" title="感想を画面の画像と一緒に送る">Feedback</button>
+    <button id="export" class="primary" title="フレームを SVG で書き出す (Ctrl+E)">
+      <svg viewBox="0 0 24 24"><path d="M3 12v8h18v-8M12 15V3m-5 5 5-5 5 5" /></svg>Export SVG
+    </button>
+  </header>
+  <div id="workspace">
+    <aside id="layers">
+      <h2>
+        <svg viewBox="0 0 24 24"><path d="m2 7 10-5 10 5-10 5ZM2 12l10 5 10-5M2 17l10 5 10-5" /></svg
+        >Layers
+      </h2>
+      <div id="tree"></div>
+      <div id="parts"></div>
+      <div id="arrange">
+        <button data-action="raise" title="前面へ">↑</button
+        ><button data-action="lower" title="背面へ">↓</button>
+        <button data-action="duplicate" title="複製 (Ctrl+D)">
+          <svg viewBox="0 0 24 24"><path d="M8 8h12v12H8zM4 16V4h12" /></svg>
+        </button>
+        <div class="space"></div>
+        <button data-action="remove">Delete</button>
+      </div>
+    </aside>
+    <main>
+      <canvas aria-label="図形とベジェ曲線の編集"></canvas>
+      <div id="script" hidden>
+        <p></p>
+        <p class="key"></p>
+        <svg viewBox="-2 -2 18 24" width="18" height="24">
+          <path d="M0 0V17L4.4 13 7.4 19.5 10.4 18 7.5 11.8 13 11Z" />
+        </svg>
+      </div>
+      <button id="showLayers" class="mobile">Layers</button
+      ><button id="showInspector" class="mobile">Properties</button>
+      <section id="draft" hidden>
+        <button id="finish" title="開いた線を確定 (Enter)">Finish</button>
+        <button id="close" title="始点とつなぐ">Close</button>
+        <button id="discard" title="下書きを破棄 (Escape)">Cancel</button>
+      </section>
+      <div id="dock">
+        <div id="presets"></div>
+        <nav>
+          <button id="select" title="Select (V)">
+            <svg viewBox="0 0 24 24"><path d="m5 3 15 11-8 1-4 7Z" fill="currentColor" /></svg>
+          </button>
+          <button id="edit" title="Direct selection (A)" aria-pressed="true">
+            <svg viewBox="0 0 24 24"><path d="m5 3 15 11-8 1-4 7Z" /></svg>
+          </button>
+          <button id="pen" title="Pen (P)">
+            <svg viewBox="0 0 24 24">
+              <path d="m3 3 14 4 2 7-5 5-7-2Z M3 3l7 7m4 9 2 2 5-5-2-2" />
+              <circle cx="11.5" cy="11.5" r="2" />
+            </svg>
+          </button>
+          <button id="pan" title="Pan (Space)">
+            <svg viewBox="0 0 24 24">
+              <path
+                d="M6 13V6a1.6 1.6 0 0 1 3.2 0v5-7a1.6 1.6 0 0 1 3.2 0v7-6a1.6 1.6 0 0 1 3.2 0v7-4a1.6 1.6 0 0 1 3.2 0v7q0 7-7 7-4 0-6-4l-3-5q0-3 3.2 0Z"
+              />
+            </svg>
+          </button>
+          <button id="build" title="Shape builder (Shift+M)">
+            <svg viewBox="0 0 24 24">
+              <circle cx="9" cy="14" r="7" />
+              <circle cx="15" cy="10" r="7" />
+            </svg>
+          </button>
+          <button id="pivot" title="Pivot (Shift+R)">
+            <svg viewBox="0 0 24 24">
+              <circle cx="12" cy="12" r="3" />
+              <path d="M3 12a9 9 0 1 1 9 9M2 7l1 5 5-1" />
+            </svg>
+          </button>
+          <button id="serif" title="Serif (Shift+S)">
+            <svg viewBox="0 0 24 24"><path d="M3 4h18v5l-6-2v11l3 2H6l3-2V7L3 9Z" /></svg>
+          </button>
+          <button id="width" title="Width (W)">
+            <svg viewBox="0 0 24 24"><path d="M12 2v20M9 5Q-4 12 9 19ZM15 7q12 5 0 10Z" /></svg>
+          </button>
+          <i></i>
+          <button id="Frame" title="Frame (F)">
+            <svg viewBox="0 0 24 24"><path d="M6 2v20M18 2v20M2 6h20M2 18h20" /></svg>
+          </button>
+          <button id="Radial" title="Radial (S)">
+            <svg viewBox="0 0 24 24">
+              <path d="m12 2 3 5 6-1-2 6 3 5-6 1-4 4-4-4-6-1 3-5-2-6 6 1Z" />
+            </svg>
+          </button>
+          <i></i>
+          <button id="snap" title="Snap (X)">
+            <svg viewBox="0 0 24 24">
+              <path d="M4 3h5v10a3 3 0 0 0 6 0V3h5v10a8 8 0 0 1-16 0ZM4 8h5m6 0h5" />
+            </svg>
+          </button>
+          <button id="grid" title="Grid (G)">
+            <svg viewBox="0 0 24 24">
+              <path d="M4 4h5v5H4zM15 4h5v5h-5zM4 15h5v5H4zM15 15h5v5h-5z" />
+            </svg>
+          </button>
+          <button id="palette" title="図形ツールの表示を切り替える">⌄</button>
+        </nav>
+      </div>
+    </main>
+    <aside id="inspector">
+      <section id="review" hidden></section>
+      <h2 id="heading">Properties</h2>
+      <div id="panel"></div>
+    </aside>
+  </div>
+  <footer>
+    <b id="current">Select</b><i></i><span id="hint" role="status">読み込み中…</span>
+    <div class="space"></div>
+    <button id="smart" title="Smart guides (M)">Smart guides</button><i></i><output></output>
+  </footer>
+  <dialog id="variations"></dialog>
+  <dialog id="feedback">
+    <h2>Feedback</h2>
+    <p id="about"></p>
+    <form method="dialog">
+      <textarea
+        id="comment"
+        maxlength="4000"
+        rows="5"
+        aria-label="感想"
+        placeholder="使ってみて気づいたことや、迷ったところを書いてください。"
+      ></textarea>
+      <label><input id="attach" type="checkbox" checked />Screenshot</label>
+      <img id="shot" alt="送信する画面の画像" />
+      <p>
+        送信するのは、感想、画面の画像、場面とツールの名前、画面の大きさ、ブラウザの種類です。Screenshot
+        を外すと画像は送りません。
+      </p>
+      <p id="sendStatus" role="status"></p>
+      <div>
+        <button id="cancelSend" type="button">Cancel</button
+        ><button id="send" class="primary">Send</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="confirm">
+    <h2>変更を破棄しますか？</h2>
+    <p>切り替えると、現在の編集と履歴が消えます。</p>
+    <form method="dialog">
+      <button value="cancel">Cancel</button><button value="ok" class="primary">Continue</button>
+    </form>
+  </dialog>
+  <script type="module" src="app.js"></script>
+</html>

@@ -1,0 +1,26 @@
+title 円弧の巻き具合と先細り
+open curl.svg
+try Shift+S で青い縦線の上辺をクリックし、右の Curl を選びます。
+try Wrap で巻き具合を、Radius で円の大きさを変えます。75% で4分の3周です。
+try Width で太さを調整し、Taper を上げると先端が細くなります。Flip ends で左右を入れ替えます。
+key shift-s
+demo
+click 400 300
+serif curl
+expect serifs 1
+key escape
+move 70 90
+shot 1-curl
+click 400 300
+say Wrap を下げると円弧が短くなります
+flare b wrap 0.56
+shot 2-wrap
+say Taper を上げて先端を細くします
+flare b wrap 0.84
+flare b taper 0.96
+flare b width 0.18
+shot 3-taper
+serif flip
+key escape
+move 70 90
+shot 4-flip

@@ -71,3 +71,21 @@ cargo run --release -p k-sg-core --example measure
 
 [編集できるサンプル](examples/symbol-studies.ksg) と [同じフレームの SVG](examples/symbol-studies.svg) も同梱しています。放射形状のパラメータは .ksg に記録されます。SVG を開いた場合はパスとして編集します。
 # K-SG
+
+## K-SG Playground（ブラウザ試作版）
+
+Rust と Node.js 20.11 以降がある環境で、リポジトリ直下から実行します。初回のみ rustup で WASM ターゲットを追加してください。
+
+```powershell
+rustup target add wasm32-unknown-unknown
+./web/build.ps1
+node web/server.mjs
+```
+
+[ブラウザで開く](http://127.0.0.1:7812/)。Rust、`reviews/` の台本や図形を変更したら `web/build.ps1` で再ビルドします。配信に必要なのは web 内の index.html、style.css、app.js、canvas.js、panels.js、review.js、feedback.js と、生成した playground.wasm、scenes.json です。プロジェクトの読み書きはありません。再読み込みで初期状態に戻ります。
+
+起動時は GPUI 版と同じ Symbol studies が開きます。左上のメニューで Bézier に切り替えると波形を編集できます。New で空のキャンバスから始めます。右上の Start tutorial から、操作レビューと同じ場面を順に試せます。http://127.0.0.1:7812/#51-variations のように場面の名前を付けると、その場面から始まります。
+
+Feedback を押すと、感想と画面の画像を server.mjs に送ります。1件ごとに `feedback/<受信日時と番号>/` へ `feedback.json` と `screenshot.png` を保存します。保存先は環境変数 `FEEDBACK_DIR`、待ち受けは `HOST` と `PORT` で変えられます。画像には画面に出ている図形や名前が写るので、`feedback/` は Git に含めません。
+
+[操作方法](docs/INTERACTION.md)と[対応範囲](docs/ROADMAP.md)を参照してください。

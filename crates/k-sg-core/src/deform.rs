@@ -5,6 +5,7 @@ use kurbo::{CubicBez, ParamCurve, ParamCurveArclen, ParamCurveDeriv, PathSeg};
 use serde::{Deserialize, Serialize};
 
 mod areas;
+pub(crate) mod profile;
 pub(crate) mod serif;
 mod width;
 
@@ -557,6 +558,14 @@ impl Item {
             .then(|| serif::decorate(source, &self.serifs, least))
             .flatten()
             .map(Layer::new);
+        if !self.widths.is_empty() {
+            let base = front
+                .as_ref()
+                .map_or_else(|| Layer::new(source.clone()), Clone::clone);
+            if let Some(next) = profile::apply_all(&base, &self.widths, unit(rect)) {
+                front = Some(next);
+            }
+        }
         let mut sides: Vec<(Layer, f64)> = Vec::new();
         for d in self.deformers.iter().filter(|d| d.works()) {
             let shape = front.get_or_insert_with(|| Layer::new(source.clone()));
@@ -616,6 +625,16 @@ impl Item {
         let by = unit(self.rect).inverse() * motion * unit(old);
         for d in &mut self.deformers {
             d.frame = by * d.frame
+        }
+        for w in &mut self.widths {
+            w.carry(by)
+        }
+        if let Some(r) = &mut self.recipe {
+            r.frame = by * r.frame
+        }
+        self.symmetry = self.symmetry.map(|a| a.moved(by).turned(motion));
+        for k in &mut self.kept {
+            k.at = by * k.at
         }
     }
 }

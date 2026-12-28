@@ -46,12 +46,28 @@ cargo run --locked -p k-sg -- --review-capture
 | `angle N` / `length N` | 選択中のハンドルの角度 / 長さを設定。右パネルの Angle、Length と同じ処理を直接呼ぶ |
 | `width N` / `align inside` | 選択中の線の太さ / 位置（`inside`、`center`、`outside`）を設定。右パネルと同じ処理を直接呼ぶ |
 | `reach N` / `soften N` / `smooth N` | 選択中のメタボールの Reach / Soften / Smooth を設定。`smooth` は 0〜1 で、0 が Round。右パネルと同じ処理を直接呼ぶ |
+| `blend` / `blend release` / `blend expand` / `blend spread` / `weight N` | Blend の作成・解除・Expand・Spread 5・Weight（0〜1）の設定。右パネルと同じ処理を直接呼ぶ |
+| `part unique` / `part detach` / `part reset` | 選択中のコピーに Make unique / Detach / Reset colors を実行。右パネルと同じ処理を直接呼ぶ |
+| `part X Y` | 最初の Part のコピーをこの位置でつかむ。続けて `drag` と `up` で置く。Parts の行からキャンバスに入った後と同じ状態になる |
+| `fill 7c6cff` | 選択中の図形の塗りを設定。右パネルと同じ処理を直接呼ぶ |
+| `kind 種類` / `balance` / `tension a 0.8` | 選択中の点を `corner`、`smooth`、`symmetric`、`auto` に変更 / 左右の張りをそろえる / 張りを数値で設定（1 が 100%）。右パネルと同じ処理を直接呼ぶ |
+| `problem show N` / `problem next` / `problem fix N` / `problem keep N` | 検査の一覧の行、Next、Fix、Keep。番号は画面と同じ1から。検査は `key n` で始める |
+| `count N` / `inner N` / `radius N` / `edits reset` / `edits discard` / `edits path` | 基本シェイプの数値と、Edits のボタン |
+| `relate 種類` | 選択中の図形や点に関係を付ける、または外す。種類は `equal width`、`tangent` など右パネルの名前。大文字と小文字は区別しない |
+| `relation N 操作` | 選択に関わる N 番目（1から）の関係を変更。操作は `hard`、`soft`、`guide`、`off`、`remove`、または数値 |
+| `symmetry mirror` / `symmetry release` | Symmetry のボタンを押した状態にする（`mirror`、`point`、`radial`）。続く `click` で残す側が決まる / 対称を外す |
+| `axis N` / `petals N` | 保存した対称の Axis angle（度）/ Count を設定 |
+| `expect relations N` | ドキュメント全体の関係の数 |
+| `turn 45` / `turn smooth` / `turn corner` | 交点の回転の Angle と、交点のつなぎ方 |
+| `expect problems N` / `expect edits N` | Keep を除いた問題の数 / 保持している点の編集の数 |
+| `expect parts N` | Part の数 |
 | `effect 操作` | Effects を変更。`pin` か、種類の名前の最初の単語（`bend`、`pucker` など）で追加。`toggle N`、`earlier N`、`later N`、`remove N` で N 番目（0から）を変更、`first N` と `second N` で2つある方式の左と右を選択、`expand` で確定。右パネルと同じ処理を直接呼ぶ |
 | `twist N 値` / `bevel N 値` / `round N 値` | N 番目（0から）の Effects の Angle / Size / Round を設定。`round` は −1〜1 |
 | `param 名前 N 値` | N 番目（0から）の Effects の数値を設定。名前は右パネルの項目名。割合は 1 が 100% |
 | `minimum N` | 選択中の図形の Min width を設定。右パネルと同じ処理を直接呼ぶ |
-| `serif 種類` / `serif flip` | 選択中の辺の Serif を `serif`、`brush`、`tome`、`hane`、`harai` に変更 / 両端を入れ替え。右パネルと同じ処理を直接呼ぶ |
-| `flare 端 名前 値` | 選択中の Serif の端 `a` か `b` の数値を設定。名前は `length`、`lift`、`reach`、`curve`、`swell`。1 が 100% |
+| `serif 種類` / `serif flip` | 選択中の辺の Serif を `serif`、`brush`、`tome`、`hane`、`harai`、`curl` に変更 / 両端を入れ替え。右パネルと同じ処理を直接呼ぶ |
+| `curl circle` / `curl arch` / `curl log` | 選択した Curl を円弧、アルキメデス螺旋、対数螺旋に切り替える |
+| `flare 端 名前 値` | 選択中の Serif の端 `a` か `b` の数値を設定。名前は `length`、`lift`、`reach`、`curve`、`swell`、`radius`、`wrap`、`width`、`arcwidth`、`taper`、`spacing`、`smooth`。1 が 100% |
 | `expect serifs N` | ドキュメント全体の Serif の数 |
 | `effects` | 追加する Effects の一覧を開閉 |
 | `expect selected N` | 選択中の図形数 |
@@ -60,3 +76,29 @@ cargo run --locked -p k-sg -- --review-capture
 | `expect points N` | 選択中のアンカー数 |
 | `expect anchors N` | 選択したパス全体の頂点数 |
 | `expect unchanged` | 開いた直後と同じドキュメント |
+
+## ブラウザ版で確認する
+
+`web/build.ps1` のあと `node web/server.mjs` を起動し、`http://127.0.0.1:7812/#4-pivot` のように場面の名前を付けて開く。同じ台本の案内と Demo を使える。
+
+```powershell
+node web/check.mjs            # 全場面
+node web/check.mjs 4-pivot    # 1場面
+node --test web/server.test.mjs
+```
+
+check.mjs は画面を出さずに Chrome か Edge を起動し、demo を待ち時間なしで再生して `expect` を確かめる。`shot` の画像は `target/web-review/` に保存する。ほかのブラウザを使うときは環境変数 `BROWSER` に実行ファイルを指定する。合成した入力なので、実機でのマウスやタッチの確認の代わりにはならない。
+
+`effects` は GPUI 版の一覧を開閉する行で、ブラウザ版では何もしない。
+
+## 52-wave
+
+GPUI の 52-wave とブラウザ版は同じ wave.svg を使う。ブラウザ版は README の手順で起動し、左上で Bézier を選ぶ。左の山のアンカー、右側のハンドル、中央の曲線を順にドラッグする。それぞれ Escape で元に戻り、確定した場合は Undo 1回で戻ることを確認する。review-capture は GPUI 版だけを撮影する。
+
+## 53-pen
+
+ブラウザ版で Bézier を選び P を押し、青い線の下でクリック、右上で右向きにドラッグ、右下でクリックし、Enter で確定する。余白から左端と山頂の2点を囲んで動かす。V に切り替え、2本を囲んで動かす。どちらも Escape で移動が取り消せ、確定後は Undo 1回で戻ることを確認する。GPUI 版では 53-pen で同じ場面を再生する。
+
+## 54-playground
+
+ブラウザの初期画面と GPUI の 54-playground を比較する。上段中央の Bloom の内径を金色の点で変える。右側の Count もドラッグし、それぞれ Escape と確定後の Ctrl+Z で図形と値が戻るか確かめる。R で上下の図形の間に矩形を描く。矩形を取り消し、Bloom を選び直して Shift+G で候補を表示し、1、3、5 を押して Enter。追加した3案が1回の Undo で消えるか確認する。review-capture は GPUI 版のみを撮影する。

@@ -38,6 +38,17 @@ impl Camera {
             .min((viewport.y - 128.).max(40.) / r.height())
             .clamp(0.01, 8.);
     }
+    /// Leave the lower half free for variations without moving the source in the document.
+    pub fn variation_view(bounds: Rect, viewport: Vec2) -> Self {
+        let span = (viewport.x * 0.36).min(viewport.y * 0.34);
+        let zoom = (span / bounds.width().max(bounds.height()).max(0.01)).clamp(0.01, 256.);
+        let margin = viewport.y * 0.08;
+        let anchor = Vec2::new(viewport.x * 0.5 - margin, viewport.y * 0.5 - margin);
+        Self {
+            center: bounds.origin() + anchor / zoom,
+            zoom,
+        }
+    }
     /// Go a fraction of the way to another view. The one point that both views
     /// show at the same place stays there, so zooming keeps its anchor.
     pub fn toward(self, goal: Self, t: f64) -> Self {

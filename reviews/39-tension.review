@@ -1,0 +1,34 @@
+title カーブの張り
+open curves.svg
+try A を押し、カーブにポインターを重ねます。ハンドルの先を結ぶ緑の線が出ます。
+try 緑の線をドラッグします。両端の点とハンドルの向きは変わりません。
+try 緑の線をダブルクリックすると、左右の張りが同じになります。
+try 曲線の両端を選ぶと、右パネルの Tension A と B を数値で変えられます。
+click 350 300
+key a
+demo
+move 196 226
+shot 1-curve
+move 170 210
+shot 2-line
+down 170 210
+drag 215 265
+shot 3-pulling
+key escape
+up
+expect unchanged
+down 170 210
+drag 150 170
+up
+expect points 2
+shot 4-fuller
+double 153 137
+shot 5-balanced
+tension a 0.4
+tension b 0.9
+shot 6-numbers
+key ctrl-z
+key ctrl-z
+key ctrl-z
+key ctrl-z
+expect unchanged

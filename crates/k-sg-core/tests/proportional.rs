@@ -100,6 +100,7 @@ fn closed_outlines_wrap_and_other_contours_stay() {
     for end in ["Z", "L100 100 Z"] {
         let square = "M100 100 L300 100 L300 300 L100 300";
         let mut e = editor(&format!("{square} {end} M120 120 L180 120 L180 180 Z"));
+        e.proportional_mode = ProportionalMode::Connected;
         drag(&mut e, p(100., 100.), p(80., 80.));
         let now = anchors(&e);
         near(now[0], p(80., 80.));
@@ -147,4 +148,53 @@ fn a_symmetric_outline_stays_symmetric() {
         e.undo();
         assert_eq!(e.doc(), &before);
     }
+}
+
+#[test]
+fn distance_mode_moves_nearby_points_across_opposite_sides_and_contours() {
+    // A thin horizontal strip where the bottom edge sits 40 units below the top edge,
+    // plus a second contour right next to the dragged vertex.
+    let strip =
+        "M100 100 L300 100 L500 100 L500 140 L300 140 L100 140 Z M310 160 L350 160 L350 200 Z";
+    let mut e = editor(strip);
+    assert_eq!(e.proportional_mode, ProportionalMode::Distance);
+    e.range = Some(120.);
+    let before = e.doc().clone();
+
+    // Drag the top-middle point (300, 100) upward by 50.
+    drag(&mut e, p(300., 100.), p(300., 50.));
+    let now = anchors(&e);
+    // Moved anchor itself moves by 50.
+    near(now[1], p(300., 50.));
+    // Opposite bottom-middle anchor (300, 140) is 40 away (< 120), so it follows strongly!
+    assert!(
+        now[4].y < 140. - 30.,
+        "opposite side did not follow in Distance mode: {:?}",
+        now[4]
+    );
+    // Nearby point on the second contour (310, 160) is ~60.8 away (< 120), so it follows too!
+    assert!(
+        now[6].y < 160. - 15.,
+        "nearby contour did not follow in Distance mode: {:?}",
+        now[6]
+    );
+    // Far anchors (100, 100) are 200 away (> 120), so they stay put.
+    near(now[0], p(100., 100.));
+    let inf = e.influence(None).unwrap();
+    assert_eq!(inf.mode, ProportionalMode::Distance);
+    assert_eq!(inf.centers.len(), 1);
+
+    // Escape restores everything.
+    e.cancel();
+    assert_eq!(e.doc(), &before);
+
+    // Switching to Connected mode leaves the opposite side and other contour untouched.
+    e.proportional_mode = ProportionalMode::Connected;
+    drag(&mut e, p(300., 100.), p(300., 50.));
+    let conn = anchors(&e);
+    near(conn[4], p(300., 140.));
+    near(conn[6], p(310., 160.));
+    e.finish();
+    e.undo();
+    assert_eq!(e.doc(), &before);
 }

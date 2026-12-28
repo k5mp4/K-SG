@@ -31,9 +31,21 @@ enum Step {
     /// Panels cannot be scripted, so set this field directly.
     SetAnchors(f64),
     SetField(Field, f64),
+    Blend(BlendStep),
+    Curve(CurveStep),
+    Tie(TieStep),
+    /// Relations in the document.
+    Relations(usize),
+    /// Open problems of the last inspection.
+    Problems(usize),
+    /// Edited points in use on a shape with numbers.
+    Edits(usize),
     SetSide(Align),
+    Part(PartStep),
+    Parts(usize),
     Effect(EffectEdit),
     SerifStyle(SerifStyle),
+    CurlMode(CurlMode),
     /// Exchange both ends of the chosen endings.
     SwapSerif,
     Serifs(usize),
@@ -44,6 +56,44 @@ enum Step {
     Selected(usize),
     Handles(usize),
     Unchanged,
+    Fill(u32),
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum BlendStep {
+    Create,
+    Release,
+    Expand,
+    Spread,
+}
+/// Buttons for relations and symmetry. Relations count from 1, as the inspector
+/// lists those of the selection.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum TieStep {
+    Relate(RelationKind),
+    Strength(usize, Strength),
+    Value(usize, f64),
+    Remove(usize),
+    Shape(SymmetryKind),
+    ReleaseSymmetry,
+}
+/// Buttons for curves and anchors.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum CurveStep {
+    Kind(AnchorKind),
+    Balance,
+    Problem(ProblemStep),
+    Edits(EditsStep),
+    /// Degrees for the crossing of the pivot tool.
+    Turn(f64),
+    SmoothTurn(bool),
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum PartStep {
+    Unique,
+    Detach,
+    Reset,
+    /// Drag the first part from the list to this point.
+    Place(Point),
 }
 #[derive(Clone, Debug, Default)]
 struct Scene {
@@ -113,15 +163,121 @@ impl Scene {
                     };
                     steps.push(Step::SetField(field, value))
                 }
-                "reach" | "soften" | "smooth" => {
+                "kind" => steps.push(Step::Curve(CurveStep::Kind(
+                    AnchorKind::ALL
+                        .into_iter()
+                        .find(|k| k.name().eq_ignore_ascii_case(rest))
+                        .ok_or_else(|| fail("unknown kind"))?,
+                ))),
+                "balance" => steps.push(Step::Curve(CurveStep::Balance)),
+                "relate" => steps.push(Step::Tie(TieStep::Relate(
+                    RelationKind::ALL
+                        .into_iter()
+                        .find(|k| k.name().eq_ignore_ascii_case(rest))
+                        .ok_or_else(|| fail("unknown relation"))?,
+                ))),
+                "relation" => {
+                    let (k, what) = rest.split_once(' ').ok_or_else(|| fail("place what"))?;
+                    let k: usize = k.parse().map_err(|_| fail("place"))?;
+                    let k = k.checked_sub(1).ok_or_else(|| fail("place"))?;
+                    let strength = Strength::ALL
+                        .into_iter()
+                        .find(|s| s.name().eq_ignore_ascii_case(what));
+                    steps.push(Step::Tie(match strength {
+                        Some(s) => TieStep::Strength(k, s),
+                        None if what == "remove" => TieStep::Remove(k),
+                        None => TieStep::Value(k, what.parse().map_err(|_| fail("value"))?),
+                    }))
+                }
+                // The next click chooses the side that stays.
+                "symmetry" if rest == "release" => steps.push(Step::Tie(TieStep::ReleaseSymmetry)),
+                "symmetry" => steps.push(Step::Tie(TieStep::Shape(
+                    SymmetryKind::ALL
+                        .into_iter()
+                        .find(|k| k.name().eq_ignore_ascii_case(rest))
+                        .ok_or_else(|| fail("unknown symmetry"))?,
+                ))),
+                "axis" | "petals" => {
+                    let field = if word == "axis" {
+                        Field::AxisAngle
+                    } else {
+                        Field::SymmetryCount
+                    };
+                    let value = rest.parse().map_err(|_| fail("value"))?;
+                    steps.push(Step::SetField(field, value))
+                }
+                "tension" => {
+                    let (side, value) = rest.split_once(' ').ok_or_else(|| fail("side value"))?;
+                    let side = match side {
+                        "a" => 0,
+                        "b" => 1,
+                        _ => return Err(fail("side")),
+                    };
+                    let value = value.parse().map_err(|_| fail("value"))?;
+                    steps.push(Step::SetField(Field::Tension(side), value))
+                }
+                "count" | "inner" | "radius" => {
+                    let value = rest.parse().map_err(|_| fail("value"))?;
+                    let field = match word {
+                        "count" => Field::Count,
+                        "inner" => Field::Inner,
+                        _ => Field::Radius,
+                    };
+                    steps.push(Step::SetField(field, value))
+                }
+                "turn" => steps.push(Step::Curve(match rest {
+                    "smooth" => CurveStep::SmoothTurn(true),
+                    "corner" => CurveStep::SmoothTurn(false),
+                    _ => CurveStep::Turn(rest.parse().map_err(|_| fail("angle"))?),
+                })),
+                // Places in the list count from 1, as the canvas shows them.
+                "problem" => {
+                    let (what, k) = rest.split_once(' ').unwrap_or((rest, "1"));
+                    let k: usize = k.parse().map_err(|_| fail("place"))?;
+                    let k = k.checked_sub(1).ok_or_else(|| fail("place"))?;
+                    steps.push(Step::Curve(CurveStep::Problem(match what {
+                        "show" => ProblemStep::Show(k),
+                        "next" => ProblemStep::Next,
+                        "fix" => ProblemStep::Fix(k),
+                        "keep" => ProblemStep::Keep(k),
+                        _ => return Err(fail("unknown problem step")),
+                    })))
+                }
+                "edits" => steps.push(Step::Curve(CurveStep::Edits(match rest {
+                    "reset" => EditsStep::Reset,
+                    "discard" => EditsStep::Discard,
+                    "path" => EditsStep::MakePath,
+                    _ => return Err(fail("unknown edits step")),
+                }))),
+                "reach" | "soften" | "smooth" | "weight" => {
                     let value = rest.parse().map_err(|_| fail("value"))?;
                     let field = match word {
                         "reach" => Field::Reach,
                         "soften" => Field::Soften,
+                        "weight" => Field::BlendWeight,
                         _ => Field::Smooth,
                     };
                     steps.push(Step::SetField(field, value))
                 }
+                "blend" => {
+                    let action = match rest {
+                        "" => BlendStep::Create,
+                        "release" => BlendStep::Release,
+                        "expand" => BlendStep::Expand,
+                        "spread" => BlendStep::Spread,
+                        _ => return Err(fail("unknown blend action")),
+                    };
+                    steps.push(Step::Blend(action))
+                }
+                "part" => steps.push(Step::Part(match rest {
+                    "unique" => PartStep::Unique,
+                    "detach" => PartStep::Detach,
+                    "reset" => PartStep::Reset,
+                    _ => PartStep::Place(at()?),
+                })),
+                "fill" => steps.push(Step::Fill(
+                    u32::from_str_radix(rest, 16).map_err(|_| fail("color"))?,
+                )),
                 // The place in the list, then the number for it.
                 "twist" | "bevel" | "round" | "param" => {
                     let (name, rest) = match word {
@@ -150,6 +306,12 @@ impl Scene {
                         .ok_or_else(|| fail("unknown number"))?;
                     steps.push(Step::SetField(Field::Effect(k, param), value))
                 }
+                "curl" => steps.push(Step::CurlMode(match rest {
+                    "circle" => CurlMode::Circle,
+                    "arch" => CurlMode::Archimedean,
+                    "log" => CurlMode::Logarithmic,
+                    _ => return Err(fail("unknown curl mode")),
+                })),
                 "serif" if rest == "flip" => steps.push(Step::SwapSerif),
                 "serif" => steps.push(Step::SerifStyle(
                     SerifStyle::ALL
@@ -170,8 +332,9 @@ impl Scene {
                     };
                     let param = SerifParam::END
                         .into_iter()
+                        .chain(SerifParam::CURL)
                         .chain([SerifParam::Swell])
-                        .find(|p| p.name().eq_ignore_ascii_case(name))
+                        .find(|p| p.name().replace(' ', "").eq_ignore_ascii_case(name))
                         .ok_or_else(|| fail("unknown number"))?;
                     let value = value.parse().map_err(|_| fail("value"))?;
                     steps.push(Step::SetField(Field::Serif(end, param), value))
@@ -218,6 +381,12 @@ impl Scene {
                 }
                 "expect" => steps.push(match rest.split_once(' ') {
                     None if rest == "unchanged" => Step::Unchanged,
+                    Some(("relations", n)) => {
+                        Step::Relations(n.parse().map_err(|_| fail("count"))?)
+                    }
+                    Some(("parts", n)) => Step::Parts(n.parse().map_err(|_| fail("count"))?),
+                    Some(("problems", n)) => Step::Problems(n.parse().map_err(|_| fail("count"))?),
+                    Some(("edits", n)) => Step::Edits(n.parse().map_err(|_| fail("count"))?),
                     Some(("shapes", n)) => Step::Shapes(n.parse().map_err(|_| fail("count"))?),
                     Some(("selected", n)) => Step::Selected(n.parse().map_err(|_| fail("count"))?),
                     Some(("serifs", n)) => Step::Serifs(n.parse().map_err(|_| fail("count"))?),
@@ -572,9 +741,10 @@ impl Player<'_> {
                     let found: usize = s.editor.doc().items().map(|i| i.serifs().len()).sum();
                     (found != n).then(|| format!("expected {n} serifs, found {found}"))
                 }),
-                Step::SwapSerif | Step::SerifStyle(_) => {
+                Step::SwapSerif | Step::SerifStyle(_) | Step::CurlMode(_) => {
                     let done = self.read(|s| match step {
                         Step::SerifStyle(style) => s.editor.set_serif_style(style),
+                        Step::CurlMode(mode) => s.editor.set_curl_mode(mode),
                         _ => s.editor.swap_serifs(),
                     });
                     if let Some(Err(why)) = done {
@@ -594,6 +764,125 @@ impl Player<'_> {
                 }
                 Step::SetField(field, n) => {
                     self.read(|s| s.editor.command(Command::Set(field, n)));
+                }
+                Step::Blend(action) => {
+                    let done = self.read(|s| {
+                        s.hover = None;
+                        match action {
+                            BlendStep::Create => s.editor.morph(),
+                            BlendStep::Release => s.editor.release_morph().map_err(String::from),
+                            BlendStep::Expand => s.editor.expand_morph().map_err(String::from),
+                            BlendStep::Spread => s.editor.spread_morph(5).map_err(String::from),
+                        }
+                    });
+                    if let Some(Err(why)) = done {
+                        self.check(|_| Some(why))
+                    }
+                }
+                Step::Curve(step) => {
+                    let done = self.read(|s| match step {
+                        CurveStep::Kind(kind) => s.editor.set_anchor_kind(kind),
+                        CurveStep::Balance => s.editor.balance(None),
+                        CurveStep::Problem(step) => s.problem_step(step),
+                        CurveStep::Edits(EditsStep::Reset) => s.editor.reset_edits(),
+                        CurveStep::Edits(EditsStep::Discard) => s.editor.discard_edits(),
+                        CurveStep::Edits(EditsStep::MakePath) => s.editor.make_path(),
+                        CurveStep::SmoothTurn(on) => {
+                            s.editor.set_smooth_turn(on);
+                            Ok(())
+                        }
+                        CurveStep::Turn(angle) => {
+                            s.prepare_turn();
+                            s.editor.command(Command::Set(Field::Turn, angle));
+                            (s.editor.turn_value() == Some(angle))
+                                .then_some(())
+                                .ok_or("the angle did not change")
+                        }
+                    });
+                    if let Some(Err(why)) = done {
+                        self.check(|_| Some(why.into()))
+                    }
+                }
+                Step::Tie(step) => {
+                    let done = self.read(|s| {
+                        s.hover = None;
+                        let place = match step {
+                            TieStep::Strength(k, _) | TieStep::Value(k, _) | TieStep::Remove(k) => {
+                                k
+                            }
+                            _ => 0,
+                        };
+                        let tie = s.editor.selected_relations().nth(place).map(|t| t.id);
+                        let none = "no such relation";
+                        let done = match step {
+                            TieStep::Relate(kind) => s.editor.relate(kind),
+                            TieStep::Strength(_, v) => {
+                                tie.ok_or(none).and_then(|t| s.editor.set_strength(t, v))
+                            }
+                            TieStep::Value(_, v) => tie.ok_or(none).map(|t| {
+                                s.editor.command(Command::Set(Field::Relation(t), v));
+                            }),
+                            TieStep::Remove(_) => {
+                                tie.ok_or(none).map(|t| s.editor.remove_relation(t))
+                            }
+                            TieStep::Shape(kind) => {
+                                s.shaping = Some(kind);
+                                Ok(())
+                            }
+                            TieStep::ReleaseSymmetry => {
+                                s.editor.release_symmetry();
+                                Ok(())
+                            }
+                        };
+                        // Relations may refuse, and a scene can show that.
+                        if let Err(msg) = done {
+                            s.note = msg.into()
+                        }
+                        done.err().filter(|&e| e == none)
+                    });
+                    if let Some(Some(why)) = done {
+                        self.check(|_| Some(why.into()))
+                    }
+                }
+                Step::Relations(n) => self.check(|s| {
+                    let found = s.editor.doc().relations().len();
+                    (found != n).then(|| format!("expected {n} relations, found {found}"))
+                }),
+                Step::Problems(n) => self.check(|s| {
+                    let report = s.editor.report().flatten();
+                    let found = report.map(|r| r.problems.iter().filter(|p| !p.kept).count());
+                    (found != Some(n)).then(|| format!("expected {n} problems, found {found:?}"))
+                }),
+                Step::Edits(n) => self.check(|s| {
+                    let item = s.editor.primary().map(|id| s.editor.item(id));
+                    let found = item.and_then(|i| i.point_edits()).map(|e| e.0);
+                    (found != Some(n)).then(|| format!("expected {n} edits, found {found:?}"))
+                }),
+                Step::Fill(color) => {
+                    self.read(|s| s.editor.command(Command::Fill(Some(color))));
+                }
+                Step::Parts(n) => self.check(|s| {
+                    let found = s.editor.doc().parts().len();
+                    (found != n).then(|| format!("expected {n} parts, found {found}"))
+                }),
+                Step::Part(PartStep::Place(p)) => {
+                    let done = self.read(|s| {
+                        let part = s.editor.doc().parts().keys().next().copied();
+                        s.cursor = p;
+                        s.hover = None;
+                        part.is_some_and(|part| s.editor.press_part(part, p, s.camera.zoom))
+                    });
+                    self.check(|_| (done != Some(true)).then(|| "no part to place".into()))
+                }
+                Step::Part(action) => {
+                    let done = self.read(|s| match action {
+                        PartStep::Unique => s.editor.make_unique(),
+                        PartStep::Detach => s.editor.detach(),
+                        _ => s.editor.reset_look(),
+                    });
+                    if let Some(Err(why)) = done {
+                        self.check(|_| Some(why.into()))
+                    }
                 }
                 Step::AddEffect => {
                     self.read(|s| s.adding = !s.adding);

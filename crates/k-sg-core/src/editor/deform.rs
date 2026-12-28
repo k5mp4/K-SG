@@ -63,6 +63,7 @@ impl Editor {
             self.show_pins(None);
             return Ok(false);
         }
+        self.unsealed(self.selected())?;
         let known = self.effect_list().and_then(|list| {
             list.iter()
                 .rposition(|d| !d.hidden && matches!(d.effect, Effect::CornerPin { .. }))
@@ -80,6 +81,7 @@ impl Editor {
         if ids.is_empty() || ids.iter().any(|&id| self.item(id).kind.frame()) {
             return Err("先に、フレーム以外の図形を選択してください");
         }
+        self.unsealed(&ids)?;
         let number = match edit {
             EffectEdit::Remove(k)
             | EffectEdit::Earlier(k)
@@ -222,12 +224,12 @@ impl Editor {
             let i = self.edit(id);
             i.deformers.clear();
             i.serifs.clear();
+            i.widths.clear();
             i.min_width = 0.;
             if let Some((kind, rect)) = front {
                 i.kind = kind;
                 i.rect = rect - offset;
-                i.corner_overrides.clear();
-                i.g2_locks.clear();
+                i.plain();
             }
             let source = i.clone();
             for ((kind, rect), side) in sides {
@@ -258,7 +260,7 @@ impl Editor {
     /// from what the canvas shows.
     pub(super) fn has_effects(&self, id: Id) -> bool {
         let i = self.item(id);
-        !(i.deformers.is_empty() && i.serifs.is_empty() && i.min_width == 0.)
+        !(i.deformers.is_empty() && i.serifs.is_empty() && i.widths.is_empty() && i.min_width == 0.)
     }
     /// Move a pin of every item that shares the frame of the primary one. With
     /// Shift the pin at the other end of its side moves the opposite way.

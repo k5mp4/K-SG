@@ -139,7 +139,7 @@ fn lines_and_frame_local_curve_edits() {
     assert_eq!(e.item(id).parent, Some(frame));
     near(e.item(id).rect.origin(), p(20., 30.));
     assert_eq!(e.item(id).fill, None);
-    e.press_curve(p(120., 80.), 1., false, false);
+    e.press_curve(p(120., 80.), 1., false, true); // Alt bends the line.
     e.drag_to(p(120., 110.), false, 0.);
     e.finish();
     near(e.eval(id).path.get_seg(1).unwrap().eval(0.5), p(120., 110.));

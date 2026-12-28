@@ -1,0 +1,397 @@
+// 操作レビューの台本を読み、GPUI 版の --review と同じ場面と Demo を再生する。
+const escape = (s) => String(s).replaceAll("&", "&amp;").replaceAll("<", "&lt;");
+const button = (label, step, title = "") =>
+  `<button data-step="${step}" title="${title}">${label}</button>`;
+const keys = { left: "arrowleft", right: "arrowright", up: "arrowup", down: "arrowdown", space: " " };
+// 右パネルの数値。台本の語から、項目のセクションと名前を引く。
+const fields = {
+  width: ["Stroke", "Width"],
+  minimum: ["Effects", "Min width"],
+  anchors: ["Points", "Count"],
+  angle: ["Handle", "Angle"],
+  length: ["Handle", "Length"],
+  reach: ["Metaball", "Reach"],
+  soften: ["Metaball", "Soften"],
+  smooth: ["Metaball", "Smooth"],
+  weight: ["Blend", "Weight"],
+  axis: ["Symmetry", "Axis angle"],
+  petals: ["Symmetry", "Count"],
+  count: ["Radial", "Count"],
+  inner: ["Radial", "Inner"],
+};
+const plain = (s) => s.toLowerCase().replaceAll(" ", "");
+
+export function parse(name, text) {
+  const scene = { name, title: "", art: "", hints: [], setup: [], demo: [] };
+  let steps = scene.setup;
+  for (const raw of text.split("\n")) {
+    const line = raw.trim();
+    if (!line || line.startsWith("#")) continue;
+    const [, word, rest] = line.match(/^(\S+)\s*(.*)$/);
+    if (word === "title") scene.title = rest;
+    else if (word === "open") scene.art = rest;
+    else if (word === "try") scene.hints.push(rest);
+    else if (word === "demo") steps = scene.demo;
+    else steps.push([word, rest]);
+  }
+  return scene;
+}
+
+export function createReview(host) {
+  const card = document.getElementById("review");
+  const show = document.getElementById("script");
+  let scenes = [],
+    art = {},
+    at = -1,
+    run = 0,
+    playing = false,
+    fast = false,
+    held = "none",
+    pointer = null,
+    pressed = false,
+    caption = "",
+    label = "",
+    failures = [];
+  const wait = (ms) =>
+    fast && ms < 1000 ? Promise.resolve() : new Promise((done) => setTimeout(done, ms));
+
+  function render() {
+    const scene = scenes[at];
+    card.hidden = !scenes.length;
+    if (!scene) {
+      card.innerHTML =
+        `<strong>Tutorial</strong><p>${scenes.length} の場面で操作を試せます。どの場面からでも感想を送れます。</p>` +
+        `<div class="steps">${button("Start tutorial", "start") + button("Feedback", "feedback", "感想を送る")}</div>`;
+      return;
+    }
+    card.innerHTML =
+      `<div class="title"><strong>Tutorial ${at + 1} / ${scenes.length}</strong>${button("Close", "leave", "チュートリアルを終える")}</div>` +
+      `<select aria-label="場面を選ぶ">${scenes.map((s, k) => `<option value="${k}" ${k === at ? "selected" : ""}>${k + 1}. ${escape(s.title)}</option>`).join("")}</select>` +
+      `<div class="steps">${button("Prev", "prev") + button("Next", "next")}` +
+      `${button("Reset", "reset", "この場面を最初の状態に戻す") + button("Demo", "demo", "操作の手本を再生する")}</div>` +
+      `<div class="steps">${button("Feedback", "feedback", "この場面の感想を送る")}</div>` +
+      `<ol>${scene.hints.map((h) => `<li>${escape(h)}</li>`).join("")}</ol>`;
+  }
+  /** 台本のポインター、説明、押したキーを重ねて見せる。 */
+  function ghost() {
+    show.hidden = !playing || fast;
+    if (show.hidden) return;
+    const [text, key, arrow] = show.children;
+    text.textContent = caption;
+    key.textContent = label;
+    text.hidden = !caption;
+    key.hidden = !label;
+    arrow.style.display = pointer ? "" : "none";
+    arrow.classList.toggle("down", pressed);
+    if (pointer) {
+      const [x, y] = host.screen(pointer);
+      arrow.style.transform = `translate(${x}px,${y}px)`;
+    }
+  }
+  function fail(message) {
+    failures.push(`${scenes[at].name}: ${message}`);
+    console.error("Review failed", failures.at(-1));
+  }
+  function command(...args) {
+    if (host.call(...args) === undefined) fail(`${args.join(" ")}: ${host.notice()}`);
+    host.sync();
+  }
+  function set([section, name], value, index = null) {
+    const k = host
+      .studio()
+      .fields.findIndex(([s, l, , , fx]) => s === section && plain(l) === plain(name) && fx === index);
+    if (k < 0) fail(`${section} ${name} がありません`);
+    else command("set", k, +value);
+  }
+  const flags = () => ({
+    shiftKey: held.includes("shift"),
+    altKey: held.includes("alt"),
+    ctrlKey: held.includes("ctrl"),
+  });
+  function send(type, twice = false) {
+    host.pointer(type, pointer, { ...flags(), twice });
+    ghost();
+  }
+  async function moveTo(p, pace) {
+    const from = pointer ?? p;
+    // なぞる操作は途中の位置も見るので、数回に分けて動かす。
+    for (let i = 1; i <= 16; i++) {
+      pointer = from.map((v, k) => v + ((p[k] - v) * i) / 16);
+      send("move");
+      await wait(pace);
+    }
+  }
+  function press(down, twice) {
+    pressed = down;
+    send(down ? "down" : "up", twice);
+  }
+  function relation(place, what) {
+    const { ties, fields } = host.studio();
+    const tie = ties[place - 1];
+    const strength = ["hard", "soft", "guide", "off"].indexOf(what);
+    if (!tie) fail(`関係 ${place} がありません`);
+    else if (strength >= 0) command("strength", tie[0], strength);
+    else if (what === "remove") command("removeRelation", tie[0]);
+    else {
+      const same = ties.slice(0, place - 1).filter((t) => t[1] === tie[1]).length;
+      const all = fields.map((f, k) => [f, k]).filter(([f]) => f[0] === "Relations" && f[1] === tie[1]);
+      command("set", all[same]?.[1], +what);
+    }
+  }
+  function effect(what, k) {
+    const all = host.options.effects;
+    const op = { toggle: "toggleFx", earlier: "earlier", later: "later", remove: "removeFx" }[what];
+    if (op) command(op, +k);
+    else if (what === "first" || what === "second") command("mode", +k, +(what === "second"));
+    else if (what === "expand") command("expand");
+    else
+      command(
+        "effect",
+        all.findIndex((n) => (what === "pin" ? n === "Corner pin" : plain(n.split(" ")[0]) === what)),
+      );
+  }
+  async function expect(what, value) {
+    const found = host.call("count", what);
+    const wanted = what === "unchanged" ? 1 : +value;
+    if (found === null || Math.abs(found - wanted) > 0.01)
+      fail(`${what} は ${wanted} のはずが ${found}`);
+  }
+  async function step([word, rest], pace) {
+    const [a = "", b, c] = rest.split(" ");
+    const p = [+a, +b];
+    const name = a && a[0].toUpperCase() + a.slice(1);
+    switch (word) {
+      case "key": {
+        const parts = a.split("-");
+        label = parts.map((k) => k[0].toUpperCase() + k.slice(1)).join(" + ");
+        const key = parts.pop();
+        const flag = (k) => parts.includes(k);
+        host.key({
+          key: keys[key] ?? key,
+          shiftKey: flag("shift"),
+          altKey: flag("alt"),
+          ctrlKey: flag("ctrl"),
+        });
+        return;
+      }
+      case "hold":
+        held = a;
+        label = a === "none" ? "" : name;
+        return;
+      case "move":
+      case "drag":
+        return moveTo(p, pace);
+      case "down":
+        await moveTo(p, pace);
+        return press(true);
+      case "up":
+        return press(false);
+      case "click":
+        await moveTo(p, pace);
+        press(true);
+        await wait(pace * 4);
+        return press(false);
+      case "double":
+        await moveTo(p, pace);
+        for (const twice of [false, true]) {
+          press(true, twice);
+          await wait(60);
+          press(false);
+        }
+        label = "ダブルクリック";
+        return;
+      case "wheel":
+        label = "ホイール";
+        return host.wheel(pointer, -a * 100, flags());
+      case "say":
+        caption = rest;
+        label = "";
+        ghost();
+        return fast ? undefined : wait(1200 + 40 * rest.length);
+      case "shot":
+        return fast ? window.reviewShot?.(scenes[at].name, rest) : undefined;
+      case "expect":
+        return expect(a, b);
+      case "tension":
+        return set(["Curve", "Tension " + a], b);
+      case "radius":
+        return set(
+          [host.studio().fields.some((f) => f[0] === "Rectangle") ? "Rectangle" : "Corners", "Radius"],
+          a,
+        );
+      case "twist":
+      case "bevel":
+      case "round":
+        return set(["Effect", { twist: "Angle", bevel: "Size", round: "Round" }[word]], b, +a);
+      case "param":
+        return set(["Effect", a], c, +b);
+      case "flare":
+        return b === "swell" ? set(["Serif", b], c) : set([a.toUpperCase(), b], c);
+      case "turn":
+        if (a === "smooth" || a === "corner") return command("smoothTurn", +(a === "smooth"));
+        return set(["Pivot rotate", "Angle"], a);
+      case "relation":
+        return relation(+a, b);
+      case "relate": {
+        // 付けられない関係を試す場面もあるので、断られても失敗にしない。
+        const kind = host.studio().relations.find(([n]) => n.toLowerCase() === rest);
+        if (!kind) return fail(`${rest} がありません`);
+        host.call("relate", kind[0]);
+        return host.sync();
+      }
+      case "symmetry":
+        if (a === "release") return command("releaseSymmetry");
+        return host.symmetry(["mirror", "point", "radial"].indexOf(a));
+      case "blend":
+        return command(
+          { "": "blend", release: "releaseBlend", expand: "expandBlend", spread: "spread" }[a],
+          5,
+        );
+      case "part":
+        if (Number.isNaN(p[0]))
+          return command({ unique: "unique", detach: "detach", reset: "resetLook" }[a]);
+        pointer = p;
+        pressed = true;
+        if (!host.part(p)) fail("置ける Part がありません");
+        return ghost();
+      case "edits":
+        return command({ reset: "resetEdits", discard: "discardEdits", path: "makePath" }[a]);
+      case "problem":
+        if (a === "fix" || a === "keep") return command(a, (b ?? 1) - 1);
+        return host.problem(a === "next" ? null : (b ?? 1) - 1);
+      case "effect":
+        return effect(a, b ?? 0);
+      case "effects":
+        return;
+      case "fill":
+        return command("fill", parseInt(a, 16));
+      case "align":
+        return command("align", name);
+      case "kind":
+        return command("anchor", name);
+      case "balance":
+        return command("balance");
+      case "serif":
+        if (a === "flip") return command("swap");
+        return command(
+          "style",
+          host.options.styles.findIndex((s) => s.toLowerCase() === a),
+        );
+      case "curl":
+        return command("curl", ["circle", "arch", "log"].indexOf(a));
+      default:
+        if (fields[word]) return set(fields[word], a);
+        fail(`${word} は台本の行として読めません`);
+    }
+  }
+  async function play(steps, mine, pace, pause) {
+    for (const line of steps) {
+      if (run !== mine) return false;
+      try {
+        await step(line, pace);
+      } catch (error) {
+        fail(`${line.join(" ")}: ${error.message}`);
+      }
+      if (run !== mine) return false;
+      ghost();
+      await wait(pause);
+    }
+    return run === mine;
+  }
+  /** 場面を開き直して準備を終え、手動の操作に渡す。demo のときは続けて手本を再生する。 */
+  async function begin(next, demo = false) {
+    stop();
+    at = next;
+    const mine = run;
+    const scene = scenes[at];
+    playing = true;
+    held = "none";
+    pointer = null;
+    pressed = false;
+    caption = label = "";
+    render();
+    if (host.open(scene.art, art[scene.art]) === undefined) fail(host.notice());
+    if (!fast) history.replaceState(null, "", location.pathname + location.search + "#" + scene.name);
+    if ((await play(scene.setup, mine, 1, 10)) && demo) await play(scene.demo, mine, 22, 450);
+    if (run !== mine) return;
+    playing = false;
+    ghost();
+    host.sync();
+  }
+  function stop() {
+    run++;
+    if (playing) host.cancel();
+    playing = false;
+    pressed = false;
+    ghost();
+  }
+  function leave() {
+    stop();
+    at = -1;
+    history.replaceState(null, "", location.pathname + location.search);
+    render();
+  }
+  card.onclick = (e) => {
+    const op = e.target.closest("button")?.dataset.step;
+    if (!op) return;
+    e.stopPropagation();
+    const turn = (d) => begin((at + d + scenes.length) % scenes.length);
+    if (op === "start") host.discard(() => begin(0));
+    else if (op === "prev") turn(-1);
+    else if (op === "next") turn(1);
+    else if (op === "leave") host.leave();
+    else if (op === "feedback") host.feedback();
+    else begin(at, op === "demo");
+  };
+  card.onchange = (e) => {
+    e.stopPropagation();
+    begin(+e.target.value);
+  };
+  const place = () => scenes.findIndex((s) => s.name === decodeURIComponent(location.hash.slice(1)));
+  window.onhashchange = () => {
+    if (place() >= 0 && place() !== at) host.discard(() => begin(place()));
+  };
+  return {
+    get playing() {
+      return playing;
+    },
+    get fast() {
+      return fast;
+    },
+    get active() {
+      return at >= 0;
+    },
+    get scene() {
+      return scenes[at] && { name: scenes[at].name, title: scenes[at].title };
+    },
+    /** 再生中は本物のマウスとキーボードを受け付けない。 */
+    blocks: (e) => playing && !e.script,
+    reset: () => begin(at),
+    ghost,
+    leave,
+    stop,
+    async load() {
+      const response = await fetch("./scenes.json");
+      if (!response.ok) throw Error(response.status);
+      const data = await response.json();
+      art = data.art;
+      scenes = data.scenes.map(([name, text]) => parse(name, text));
+      render();
+      const check = new URLSearchParams(location.search).get("check");
+      if (check !== null) return this.check(check);
+      if (place() >= 0) await begin(place());
+    },
+    /** 全場面を待ち時間なしで再生し、expect を確かめる。web/check.mjs から使う。 */
+    async check(name) {
+      fast = true;
+      for (let k = 0; k < scenes.length; k++) {
+        if (name && scenes[k].name !== name) continue;
+        await begin(k);
+        playing = true;
+        await play(scenes[k].demo, run, 0, 0);
+        playing = false;
+      }
+      window.reviewDone?.(failures);
+    },
+  };
+}

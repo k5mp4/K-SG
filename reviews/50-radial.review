@@ -1,0 +1,32 @@
+title 放射状の対称
+open lopsided.svg
+try オレンジの形を選び、Symmetry で Radial を押します。
+try ポインターの向きにある1枚が全体に広がります。クリックで決まります。
+try A で、どの1枚の点を動かしても、全部が同じように変わります。
+try Count を左右にドラッグすると、枚数が変わります。
+click 910 380
+demo
+symmetry radial
+move 950 160
+shot 1-plan
+move 1080 440
+shot 2-other-part
+move 950 160
+click 950 160
+shot 3-radial
+petals 9
+shot 4-count
+petals 5
+key a
+shot 5-points
+move 860 90
+click 860 90
+down 886 130
+drag 910 80
+shot 6-all-parts
+up
+key ctrl-z
+key ctrl-z
+key ctrl-z
+key ctrl-z
+expect unchanged

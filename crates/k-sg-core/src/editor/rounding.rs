@@ -14,16 +14,15 @@ impl Item {
     }
     /// Take over a path whose corners changed, with the locks that still fit.
     pub(super) fn store_rounded(&mut self, old: &BezPath, mut rounded: BezPath) -> Option<()> {
+        let track = Track::new(old, &rounded);
         if !self.g2_locks.is_empty() {
-            self.g2_locks = smooth::transfer(
-                self.g2_locks
-                    .iter()
-                    .filter_map(|&i| old.elements()[i].end_point()),
-                &rounded,
-            );
+            self.g2_locks = track.locks(&self.g2_locks, &rounded);
             smooth::constrain(&mut rounded, &self.g2_locks);
         }
         let (kind, rect) = normalize_path(&rounded)?;
+        // An arc adds anchors that the numbers of a shape do not know.
+        self.recipe = None;
+        self.anchor_kinds = track.kinds(&self.anchor_kinds, &rounded);
         if old.elements().len() != rounded.elements().len() {
             self.serifs = serif::transfer(&self.serifs, old, &rounded, 1e-7)
         }
@@ -31,6 +30,9 @@ impl Item {
         self.corner_overrides.clear();
         let before = std::mem::replace(&mut self.rect, rect);
         self.carry(before, Affine::IDENTITY);
+        if !self.widths.is_empty() && old.segments().count() != rounded.segments().count() {
+            crate::deform::profile::rebind_all(&mut self.widths, old, before, &rounded, rect);
+        }
         Some(())
     }
     /// Round several corners of a path alike, or all of them. Each one stops
@@ -114,6 +116,10 @@ impl Editor {
         for &id in self.selected() {
             let i = self.item(id);
             if self.hidden(id) || direct && !alone {
+                continue;
+            }
+            // From the outside, a copy only changes its place and colors.
+            if !direct && self.unsealed(&[id]).is_err() {
                 continue;
             }
             let e = self.eval(id);

@@ -11,6 +11,31 @@ const BEYOND: f64 = 0.6;
 /// A blend does not follow a shape around more than this.
 const FOLLOW: f64 = 1.3;
 
+/// Integrated turn of a linear curvature ramp, shared with Curl.
+fn ramp_turn(a: f64, b: f64, length: f64, s: f64) -> f64 {
+    s * (a + (b - a) * s / (2. * length))
+}
+
+/// Displacement and slope for a straight-to-curved entrance. The three
+/// linear ramps cancel the initial curvature, with zero net displacement
+/// and slope at the far end so the rest of the spiral stays fixed.
+pub(crate) fn curl_ramp(angle: f64, length: f64) -> (f64, f64) {
+    if angle >= length {
+        return (0., 0.);
+    }
+    let h = length / 3.;
+    let (mut offset, mut slope) = (0., 0.);
+    for (i, (a, b)) in [(-1., 5. / 6.), (5. / 6., -1. / 3.), (-1. / 3., 0.)]
+        .into_iter()
+        .enumerate()
+    {
+        let s = (angle - i as f64 * h).clamp(0., h);
+        offset += s * slope + s * s * (a * 0.5 + (b - a) * s / (6. * h));
+        slope += ramp_turn(a, b, h, s);
+    }
+    (offset, slope)
+}
+
 /// Position, direction and curvature.
 #[derive(Clone, Copy, Debug)]
 struct Pose {
@@ -126,8 +151,7 @@ impl Join {
             if length <= 0. {
                 continue;
             }
-            let direction =
-                |s: f64| Vec2::from_angle(angle + s * (a + (b - a) * s / (2. * length)));
+            let direction = |s: f64| Vec2::from_angle(angle + ramp_turn(a, b, length, s));
             let h = length / steps as f64;
             for k in 0..steps {
                 let s = k as f64 * h;

@@ -84,8 +84,16 @@ fn tips_of_endings_become_blunt_and_the_side_stays_straight() {
             sharp.y0 - blunt.y0,
             sharp.y1 - blunt.y1,
         ];
+        // Curl holds the inner radius fixed and grows outward by the
+        // difference between Min width and the preset width.
+        let expected = if style == SerifStyle::Curl {
+            let growth = 8. - 40. * 0.095;
+            [0., -growth, growth, 0.]
+        } else {
+            [0.; 4]
+        };
         assert!(
-            far.iter().all(|v| v.abs() < limit),
+            far.iter().zip(expected).all(|(v, w)| (v - w).abs() < limit),
             "{} {far:?}",
             style.name()
         );
