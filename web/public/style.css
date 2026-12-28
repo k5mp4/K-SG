@@ -663,6 +663,27 @@ nav {
 #review li + li {
   margin-top: 5px;
 }
+/* 左の番号まで塗る。大きさは変えず、文の位置を動かさない。 */
+#review li[aria-current] {
+  color: white;
+  background: var(--accent);
+  border-radius: 4px;
+  box-shadow: -19px 0 0 var(--accent);
+}
+#review kbd {
+  padding: 0 4px 1px;
+  border-radius: 4px;
+  font: inherit;
+  font-weight: 700;
+  white-space: nowrap;
+  color: var(--link);
+  background: var(--bg);
+  box-shadow: 0 0 0 1px var(--line);
+}
+#review [aria-current] kbd {
+  color: #4147eb;
+  background: white;
+}
 #review select {
   width: 100%;
   margin-top: 6px;
@@ -706,6 +727,9 @@ main > #review:not([hidden]) {
   text-align: center;
   z-index: 1;
 }
+#script.demo {
+  box-shadow: inset 0 0 0 3px #d92632;
+}
 #script p {
   width: fit-content;
   max-width: 92%;
@@ -715,6 +739,16 @@ main > #review:not([hidden]) {
   font-size: 15px;
   color: white;
   background: #24262e;
+}
+#script .badge {
+  margin-top: 0;
+  padding: 3px 12px 5px;
+  border-radius: 0 0 7px 7px;
+  font-size: 12px;
+  background: #d92632;
+}
+#script .badge b {
+  margin-right: 8px;
 }
 #script .key {
   margin-top: 6px;

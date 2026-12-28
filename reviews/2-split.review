@@ -1,23 +1,28 @@
 title 交点で分割
 open lobes.svg
+try 図形をクリックで選び、`Shift+M` で Shape builder に切り替えます。
 try 上側をクリックして切り離します。
-try Alt を押しながら片側をクリックして消します。
-try Ctrl+Z で戻し、Enter ですべて分割します。
+try `Alt` を押しながら片側をクリックして消します。
+try `Ctrl+Z` で戻し、`Enter` ですべて分割します。
+demo
+step 1
 click 660 570
 key shift-m
-demo
+step 2
 move 260 350
 shot 1-hover
 click 260 350
 expect shapes 2
 move 660 570
 shot 2-split
+step 4
 key ctrl-z
 expect unchanged
 key enter
 expect shapes 2
 key ctrl-z
 expect unchanged
+step 3
 hold alt
 move 260 350
 shot 3-erase-preview
@@ -25,5 +30,6 @@ click 260 350
 expect shapes 1
 hold none
 shot 4-erased
+step 4
 key ctrl-z
 expect unchanged

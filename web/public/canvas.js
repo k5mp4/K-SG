@@ -70,6 +70,10 @@ export function renderCanvas(canvas, state, view) {
   const ctx = canvas.getContext("2d"),
     s = state.studio;
   const dpr = devicePixelRatio;
+  // 別のモニターに移ると、大きさはそのままで倍率だけが変わることがある。
+  const pixels = [width, height].map((v) => Math.max(1, Math.round(v * dpr)));
+  if (canvas.width !== pixels[0] || canvas.height !== pixels[1])
+    [canvas.width, canvas.height] = pixels;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, width, height);
   if (grid && !preview) {

@@ -1,15 +1,16 @@
 title 等幅と等間隔
 open stems.svg
-try 青い3本を選び、右の Relations で Equal width と Equal spacing を押します。
+try 青い3本を `Shift`＋クリックで選び、右の Relations で Equal width と Equal spacing を押します。
 try 1本の幅を変えると、ほかの2本も線の中心を保ったまま同じ太さになります。
 try キャンバスの「=」を押すと、その線だけ連動から外れます。
-try H は A で点をすべて選んで Equal width を押すと、縦の2本がそろいます。
+try H の形をクリックで選び、`A` を2回押してすべての点を選びます。Equal width を押すと、縦の2本がそろいます。
+demo
+step 1
 click 520 350
 hold shift
 click 640 350
 click 830 350
 hold none
-demo
 shot 1-chosen
 relate equal width
 expect relations 1
@@ -17,17 +18,21 @@ shot 2-equal-width
 relate equal spacing
 expect relations 2
 shot 3-equal-spacing
+step 3
 move 640 650
 click 640 650
+step 2
 click 675 450
 down 695 580
 drag 725 580
 shot 4-one-changes-all
 up
+step 0
 key ctrl-z
 key ctrl-z
 key ctrl-z
 expect unchanged
+step 4
 click 160 350
 key a
 key a
@@ -39,6 +44,7 @@ down 200 200
 drag 230 200
 shot 6-inner-side
 up
+step 0
 key ctrl-z
 key ctrl-z
 expect unchanged

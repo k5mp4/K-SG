@@ -1,16 +1,20 @@
 title 先端に点を追加
 open blade.svg
-try 丸い端にポインターを重ねて E を押します。
-try 新しい点をドラッグし、L で G2 を固定します。
-try Ctrl+Z で元に戻します。
+try 図形をクリックで選び、`A` で Direct selection に切り替えます。
+try 丸い端にポインターを重ねて `E` を押します。
+try 新しい点をドラッグし、`L` で G2 を固定します。
+try `Ctrl+Z` で元に戻します。
+demo
+step 1
 click 380 420
 key a
-demo
+step 2
 # On the rounded curve, above the tip.
 move 158 153
 shot 1-before
 key e
 expect points 1
 shot 2-added
+step 4
 key ctrl-z
 expect unchanged

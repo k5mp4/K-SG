@@ -1,15 +1,14 @@
 title 2つの図形を Blend で補間する
 open blend.svg
-try 上の2つのアーチを選んで Ctrl+Alt+B（または右の Blend）でつなぎ、Weight を左右にドラッグする
-try Expand で1つのパスに、Spread 5 で5段階を並べて展開できる
-try 下の2本の曲線を選んで Blend すると、中間で折れる箇所に Kink の警告が出る
-
+try 上の2つのアーチを `Shift`＋クリックで選び、`Ctrl+Alt+B` か右の Blend でつなぎます。Weight を左右にドラッグします。
+try Expand で1つのパスに、Spread 5 で5段階を並べて展開できます。
+try 下の2本の曲線を選んで Blend すると、中間で折れる箇所に Kink の警告が出ます。
+demo
+step 1
 click 46 90
 hold shift
 click 174 90
 hold none
-
-demo
 say 2つの図形を Blend でつなぎます（向きが逆でも自動でそろえます）
 blend
 shot blended
@@ -20,6 +19,7 @@ shot weight-25
 weight 0.75
 shot weight-75
 
+step 2
 say Spread 5 で 0〜100% の5段階を横に並べて展開します
 blend spread
 expect shapes 7
@@ -29,6 +29,7 @@ say Ctrl+Z で元の Blend に戻します
 key ctrl-z
 expect shapes 4
 
+step 3
 say 下の2本の曲線で Blend すると、中間での折れ（Kink）を警告します
 click 140 220
 hold shift

@@ -2,7 +2,10 @@
 //! Run with `--review [scene]` to try them by hand or `--review-capture [scene]`
 //! to save pictures. Normal editing never reads the scripts.
 use super::*;
-use gpui::{AsyncWindowContext, Keystroke, PlatformInput, WeakEntity, div, point, rgb};
+use gpui::{
+    AsyncWindowContext, HighlightStyle, Keystroke, PlatformInput, StyledText, WeakEntity, div,
+    point, rgb,
+};
 use std::{path::Path, time::Duration};
 
 const FOLDER: &str = "reviews";
@@ -21,6 +24,8 @@ enum Step {
     Wheel(f64),
     /// Explain the next steps while a demo plays.
     Say(String),
+    /// Light up this hint while a demo plays. 0 lights none.
+    Hint(usize),
     /// Press twice, as in a double click.
     Twice(Point),
     Shot(String),
@@ -151,6 +156,13 @@ impl Scene {
                 "wheel" => steps.push(Step::Wheel(rest.parse().map_err(|_| fail("notches"))?)),
                 "up" => steps.push(Step::Up),
                 "say" => steps.push(Step::Say(rest.into())),
+                "step" => {
+                    let k = rest.parse().map_err(|_| fail("place"))?;
+                    if k > scene.hints.len() {
+                        return Err(fail("no such hint"));
+                    }
+                    steps.push(Step::Hint(k))
+                }
                 "double" => steps.push(Step::Twice(at()?)),
                 "click" => steps.extend([Step::Down(at()?), Step::Up]),
                 "shot" if !rest.is_empty() => steps.push(Step::Shot(rest.replace(' ', "-"))),
@@ -405,6 +417,18 @@ impl Scene {
         Ok(scene)
     }
 }
+/// The text of a hint and the ranges of its keys, which are written in backticks.
+fn marked(hint: &str) -> (String, Vec<std::ops::Range<usize>>) {
+    let (mut text, mut keys) = (String::new(), vec![]);
+    for (i, part) in hint.split('`').enumerate() {
+        let start = text.len();
+        text.push_str(part);
+        if i % 2 == 1 {
+            keys.push(start..text.len())
+        }
+    }
+    (text, keys)
+}
 /// Key names as in the rest of the app, such as Ctrl+Shift+G.
 fn shown_key(key: &str) -> String {
     let part = |s: &str| {
@@ -467,6 +491,8 @@ pub struct Review {
     /// Replay one scene at a readable pace and quit.
     demo: bool,
     caption: String,
+    /// The hint being shown by a demo, from 1.
+    hint: usize,
     /// The last key, until the next caption.
     pressed: String,
     /// Real input is ignored while a script runs.
@@ -509,6 +535,7 @@ impl Review {
             capture,
             demo: args[i] == "--review-demo",
             caption: String::new(),
+            hint: 0,
             pressed: String::new(),
             playing: false,
             injecting: false,
@@ -682,6 +709,9 @@ impl Player<'_> {
                     self.button(true, 1)
                 }
                 Step::Up => self.button(false, 1),
+                Step::Hint(k) => {
+                    self.with(|r| r.hint = k);
+                }
                 Step::Say(text) => {
                     let pause = 1200 + 40 * text.chars().count() as u64;
                     self.with(|r| {
@@ -985,6 +1015,7 @@ impl Studio {
         r.held = Modifiers::default();
         r.pointer = None;
         r.caption.clear();
+        r.hint = 0;
         r.pressed.clear();
         let run = r.run;
         match art {
@@ -1029,6 +1060,7 @@ impl Studio {
             player.with(|r| {
                 if r.run == run {
                     r.playing = false;
+                    r.hint = 0;
                     r.pointer = None
                 }
             });
@@ -1169,7 +1201,32 @@ impl Studio {
                     r.at + 1,
                     scene.title
                 )))
-                .children(hints.map(|(i, hint)| div().child(format!("{}.  {hint}", i + 1))))
+                .children(hints.map(|(i, hint)| {
+                    let (text, keys) = marked(&format!("{}.  {hint}", i + 1));
+                    let (ink, back) = if r.hint == i + 1 {
+                        (t.accent, 0xffffff)
+                    } else {
+                        (t.accent, t.surface)
+                    };
+                    div()
+                        .mx(px(-6.))
+                        .px(px(6.))
+                        .rounded(px(5.))
+                        .when(r.hint == i + 1, |s| {
+                            s.bg(rgb(t.accent)).text_color(rgb(0xffffff))
+                        })
+                        .child(StyledText::new(text).with_highlights(keys.into_iter().map(
+                            move |range| {
+                                let key = HighlightStyle {
+                                    color: Some(rgb(ink).into()),
+                                    background_color: Some(rgb(back).into()),
+                                    font_weight: Some(gpui::FontWeight::BOLD),
+                                    ..Default::default()
+                                };
+                                (range, key)
+                            },
+                        )))
+                }))
                 .child(buttons),
         )
     }
@@ -1187,13 +1244,25 @@ mod tests {
             assert!(doc.items().next().is_some(), "{}", scene.name);
             assert!(!scene.hints.is_empty(), "{}", scene.name);
             assert!(scene.demo.iter().any(|s| matches!(s, Step::Shot(_))));
+            // Someone who follows the hints has to be told about every tool and selection.
+            assert!(scene.setup.is_empty(), "{}", scene.name);
+            assert!(matches!(scene.demo[0], Step::Hint(1)), "{}", scene.name);
+            for hint in &scene.hints {
+                assert!(hint.matches('`').count() % 2 == 0, "{hint}");
+            }
         }
     }
     #[test]
     fn mistakes_name_the_line() {
         let parse = |line: &str| Scene::parse("x", &format!("title T\nopen a.svg\n{line}"));
         assert_eq!(parse("click 1 2").unwrap().setup.len(), 2);
-        for bad in ["clik 1 2", "move 1", "expect shapes many", "hold hyper"] {
+        for bad in [
+            "clik 1 2",
+            "move 1",
+            "expect shapes many",
+            "hold hyper",
+            "step 1",
+        ] {
             assert!(parse(bad).unwrap_err().contains("line 3"), "{bad}");
         }
     }

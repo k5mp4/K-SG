@@ -834,6 +834,30 @@ function showGrid(data, mask = 0) {
   };
 }
 
+// Demo の再生中に利用者が操作したら、止めてからその操作をそのまま受け付ける。
+// 台本の入力は処理を直接呼ぶので、ここには届かない。案内のカードのボタンは自分で再生を切り替える。
+let mouse = null;
+function takeOver(e) {
+  if (!e.isTrusted || $("review").contains(e.target) || !review.interrupt()) return false;
+  over = mouse?.target === canvas;
+  if (over) pointer = point(mouse);
+  return true;
+}
+window.addEventListener("pointermove", (e) => (mouse = e), true);
+window.addEventListener("pointerdown", takeOver, true);
+window.addEventListener("wheel", (e) => e.target === canvas && takeOver(e), true);
+window.addEventListener(
+  "keydown",
+  (e) => {
+    if (["Shift", "Control", "Alt", "Meta", "Tab"].includes(e.key)) return;
+    // Escape は Demo を止めるだけにし、選択やツールは変えない。
+    if (takeOver(e) && e.key === "Escape") {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    }
+  },
+  true,
+);
 window.onkeydown = (e) => {
   if (review.blocks(e) || $("feedback").open) return;
   const key = e.key.toLowerCase(),
@@ -1043,8 +1067,6 @@ function resize() {
   if (card.parentElement !== home) home.prepend(card);
   width = canvas.clientWidth;
   height = canvas.clientHeight;
-  canvas.width = Math.max(1, Math.round(width * devicePixelRatio));
-  canvas.height = Math.max(1, Math.round(height * devicePixelRatio));
   fit();
 }
 /** 台本の入力を、本物と同じ処理に渡す。 */
@@ -1086,8 +1108,12 @@ const review = createReview({
   cancel() {
     end(false);
     endModal(false);
-    symmetry = plan = null;
+    symmetry = plan = lastClick = null;
     sync();
+  },
+  tell(text) {
+    notice = text;
+    draw();
   },
   leave: () => loadScene("Symbol studies"),
   pointer: (type, at, more) => canvas["onpointer" + type](scripted(at, more)),

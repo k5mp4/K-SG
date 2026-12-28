@@ -1,14 +1,15 @@
 title Serif: 辺に とめ・はね・はらい を付ける
 open serif.svg
-try Shift S で Serif ツールにして、線の端の辺をクリックします。右パネルで選んだ形がすぐに付きます。
+try `Shift+S` で Serif ツールにして、線の端の辺をクリックします。右パネルで選んだ形がすぐに付きます。
 try 辺を選んだまま、右パネルの Serif、Brush、Tome、Hane、Harai を押し比べます。
 try 丸い点 A と B をドラッグすると先端が自由に動きます。小さい四角は曲線の始まり、小さい丸は曲線のふくらみです。
-try Alt を押しながらドラッグすると両端が対称に、Shift を押すと水平か垂直に動きます。
-try Shift＋クリックで複数の辺を選び、Length などの数値をまとめて変えます。Flip ends で左右を入れ替えます。
-try V か A に切り替えて元の図形を動かしたり変形したりしても、端の形は付いてきます。
-try Expand を押すとふつうのパスになり、A で点を1つずつ編集できます。
-key shift-s
+try `Alt` を押しながらドラッグすると両端が対称に、`Shift` を押すと水平か垂直に動きます。
+try `Shift`＋クリックで複数の辺を選び、Length などの数値をまとめて変えます。Flip ends で左右を入れ替えます。
+try `V` か `A` に切り替えて元の図形を動かしたり変形したりしても、端の形は付いてきます。
+try Expand を押すとふつうのパスになり、`A` で点を1つずつ編集できます。
 demo
+step 1
+key shift-s
 say Shift S で Serif ツールにします。辺に重ねると、付けられる辺が光ります
 move 204 252
 shot 1-hover
@@ -16,6 +17,7 @@ say クリックすると、右パネルで選んだ形が付きます
 click 204 250
 shot 2-serif
 expect serifs 1
+step 2
 say 形はあとから何度でも選び直せます
 serif brush
 shot 3-brush
@@ -33,22 +35,26 @@ say はねは横線の右端に付けます
 click 820 128
 serif hane
 shot 8-flick
+step 3
 say 先端の点は、好きな場所までドラッグできます
 down 823 55
 drag 856 36
 shot 9-dragging
 up
 shot 9-pulled
+step 0
 say 右パネルの数値でも調整できます
 flare a reach 1.6
 flare a curve 0.5
 shot 9-numbers
+step 2
 say 払いの先は1点に集まります
 click 319 545
 serif harai
 shot 10-sweep
 click 73 346
 shot 11-sweep-left
+step 5
 say 複数の辺をまとめて変えられます
 click 540 296
 serif serif
@@ -64,6 +70,7 @@ serif flip
 key escape
 shot 14-idle
 expect serifs 8
+step 6
 say 元の図形を編集しても、端の形は残ります
 key a
 click 800 128
@@ -71,6 +78,7 @@ shot 15-direct
 key v
 click 660 430
 shot 16-select
+step 7
 say Expand すると、ふつうのパスとして自由に編集できます
 effect expand
 key a

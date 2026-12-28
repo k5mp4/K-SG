@@ -1,27 +1,33 @@
 title 線の位置とシェイプ化
 open lines.svg
+try 図形をクリックで選びます。
 try 右の Stroke で Align を Inside、Center、Outside に切り替えます。
-try Width を変え、Ctrl Shift O で線をシェイプに変換します。
-try V を押し、新しい図形をドラッグして塗りから離します。
-click 170 200
+try Width を変え、`Ctrl+Shift+O` で線をシェイプに変換します。
+try `V` で Select に切り替え、新しい図形をドラッグして塗りから離します。
 demo
+step 1
+click 170 200
 shot 1-center
+step 2
 align inside
 shot 2-inside
 align outside
 shot 3-outside
+step 3
 width 36
 shot 4-wide
 key ctrl-shift-o
 expect shapes 4
 expect selected 1
 shot 5-shape
+step 4
 hold ctrl
 down 170 42
 drag 190 82
 up
 hold none
 shot 6-moved
+step 0
 key ctrl-z
 key ctrl-z
 expect shapes 3
@@ -29,21 +35,26 @@ key ctrl-z
 key ctrl-z
 key ctrl-z
 expect unchanged
+step 2
 click 540 130
 align inside
+step 3
 width 60
 shot 7-oval-inside
 key ctrl-shift-o
 expect shapes 4
+step 0
 key a
 shot 8-oval-points
 key ctrl-z
 key ctrl-z
 key ctrl-z
 key v
+step 3
 click 480 271
 key ctrl-shift-o
 expect shapes 3
+step 0
 key a
 shot 9-wave
 key ctrl-z

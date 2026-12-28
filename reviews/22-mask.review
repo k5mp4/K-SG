@@ -1,10 +1,11 @@
 title 手前の図形で切り抜く
 open landscape.svg
-try 全体をドラッグで囲んで Ctrl+M。一番手前の円の形で、残りの図形が切り抜かれます。
+try 全体をドラッグで囲んで `Ctrl+M`。一番手前の円の形で、残りの図形が切り抜かれます。
 try 山や太陽をダブルクリックして動かします。円の形は変わりません。
 try 左の Layers で Mask の付いた行を選ぶと、円のほうを動かしたり変形したりできます。
-try Ctrl+Shift+M で元に戻します。円も再び表示されます。
+try `Ctrl+Shift+M` で元に戻します。円も再び表示されます。
 demo
+step 1
 say 一番手前の図形（ピンクの円）が、切り抜く形になります
 down 60 60
 drag 800 600
@@ -15,6 +16,7 @@ say Ctrl + M でマスクします
 key ctrl-m
 expect selected 6
 shot 2-mask
+step 0
 say 切り抜いた全体を、1つの絵として動かせます
 down 450 400
 drag 500 400
@@ -23,6 +25,7 @@ up
 key ctrl-z
 click 60 600
 expect selected 1
+step 2
 say ダブルクリックすると、中の図形だけを動かせます
 double 540 230
 expect selected 1
@@ -30,6 +33,7 @@ down 540 230
 drag 340 210
 shot 4-content
 up
+step 4
 say Esc で外側に戻り、Ctrl + Shift + M でマスクを外します
 key escape
 expect selected 6

@@ -1,25 +1,28 @@
 title 関係の強さと競合
 open links.svg
-try 緑と紫の四角を選んで Distance、紫だけを選んで Fixed を付けます。
+try 緑と紫の四角を `Shift`＋クリックで選んで Distance、紫だけを選んで Fixed を付けます。
 try 緑を動かそうとしても動かず、ぶつかった関係が赤くなります。
 try 赤い関係を Soft にすると、緑を動かせます。Guide は見せるだけ、Off は一時停止です。
+demo
+step 1
 click 770 210
 hold shift
 click 770 500
 hold none
-demo
 relate distance
 click 640 660
 click 770 500
 relate fixed
 expect relations 2
 click 640 660
+step 2
 click 770 210
 shot 1-hard
 down 770 210
 drag 770 120
 shot 2-clash
 up
+step 3
 relation 1 soft
 shot 3-soft
 down 770 210
@@ -30,6 +33,7 @@ relation 1 guide
 shot 5-guide
 relation 1 off
 shot 6-off
+step 0
 key ctrl-z
 key ctrl-z
 key ctrl-z

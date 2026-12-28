@@ -1,17 +1,19 @@
 title Serif の範囲選択・反転・平行への吸着
 open serif.svg
-try Shift S で横線の両端に Serif を付けます。
-try 何もない所からドラッグして囲みます。辺ごと囲むと辺が、先端だけを囲むとその点が選ばれます。Shift で追加します。
-try 辺を選んで O を押すと、その端の向きが反転します。Shift O は傾きを残して両端の形だけを入れ替えます。
-try 片方の端を R で傾けて確定し、反対側の端も R で回します。同じ角度に近づくと、平行に吸着して相手の辺が光ります。
-try Ctrl を押している間と、Smart guides が off のときは吸着しません。
-key shift-s
+try `Shift+S` で Serif ツールにして、横線の両端をクリックします。両端に Serif が付きます。
+try 何もない所からドラッグして囲みます。辺ごと囲むと辺が、先端だけを囲むとその点が選ばれます。`Shift` で追加します。
+try 辺を選んで `O` を押すと、その端の向きが反転します。`Shift+O` は傾きを残して両端の形だけを入れ替えます。
+try 片方の端を `R` で傾けて確定し、反対側の端も `R` で回します。同じ角度に近づくと、平行に吸着して相手の辺が光ります。
+try `Ctrl` を押している間と、Smart guides が off のときは吸着しません。
 demo
+step 1
+key shift-s
 say 横線の両端に Serif を付けます
 click 540 296
 click 780 296
 expect serifs 2
 key escape
+step 2
 say 何もない所からドラッグすると、囲んだ Serif をまとめて選べます
 down 505 215
 drag 830 370
@@ -30,6 +32,7 @@ shot 4-stretched
 key escape
 key escape
 key escape
+step 4
 say 端を R で傾けて Brush にします
 click 540 296
 serif brush
@@ -39,11 +42,13 @@ move 595 215
 click 595 215
 key escape
 shot 5-slanted
+step 3
 say O で向きを反転します
 click 540 290
 key o
 shot 6-flipped
 key ctrl-z
+step 4
 say 反対側の端は、平行に近づくと吸着します
 click 780 290
 move 780 196

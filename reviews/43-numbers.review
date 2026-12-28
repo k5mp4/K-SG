@@ -1,33 +1,38 @@
 title 点を動かしても残る数値
 open numbers.ksg
-try 星をクリックして A を押し、先端を1つドラッグします。
-try 右の Inner や Count を変えます。動かした先端はそのまま残ります。
+try 星をクリックで選び、`A` で Direct selection に切り替えて、先端を1つドラッグします。
+try `V` で Select に戻り、右の Inner や Count を変えます。動かした先端はそのまま残ります。
 try Count を 3 まで減らすと、角がなくなった編集は保留になります。8 に戻すと復活します。
 try Reset edits で元の形に、Make path で通常のパスになります。
+demo
+step 1
 click 260 260
 key a
-demo
 down 260 60
 drag 300 -20
 up
 expect edits 1
 shot 1-moved
+step 2
 key v
 inner 0.3
 expect edits 1
 shot 2-inner
+step 1
 # Symmetry moves the tip on the other side too.
 key a
 down 60 260
 drag 20 300
 up
 expect edits 3
+step 3
 key v
 count 4
 shot 3-count-four
 count 8
 expect edits 3
 shot 4-count-eight
+step 4
 edits reset
 shot 5-reset
 key ctrl-z
@@ -40,6 +45,7 @@ key ctrl-z
 key ctrl-z
 key ctrl-z
 expect unchanged
+step 0
 key v
 click 700 260
 key a
