@@ -1,23 +1,28 @@
 title 共有する点を中心に回転
 open overlap.svg
+try オレンジの四角をクリックし、円を `Shift`＋クリックで加えます。`Shift+R` で Pivot に切り替えます。
 try 最後に選んだ図形が回ります。どこからドラッグしても、輪の付いた点が中心になります。
 try もう一方のピンクの点をクリックして、中心を変えます。
 try オレンジの四角をクリックして、回す図形を替えます。
-try Shift で15°単位になります。Esc か Ctrl+Z で元に戻します。
+try `Shift` で15°単位になります。`Esc` か `Ctrl+Z` で元に戻します。
+demo
+step 1
 click 120 140
 hold shift
 click 480 260
 hold none
 key shift-r
-demo
+step 2
 move 560 200
 shot 1-ready
 down 560 200
 drag 540 420
 shot 2-turning
+step 5
 key escape
 expect unchanged
 up
+step 3
 click 300 380
 shot 3-other-center
 down 560 300
@@ -27,8 +32,10 @@ expect shapes 2
 expect selected 2
 move 620 120
 shot 4-turned
+step 5
 key ctrl-z
 expect unchanged
+step 4
 # The square becomes the turning shape.
 click 120 140
 move 150 200

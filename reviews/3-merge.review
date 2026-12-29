@@ -1,14 +1,17 @@
 title 領域の合体
 open overlap.svg
+try 図形をクリックし、もう1つを `Shift`＋クリックで加えます。`Shift+M` で Shape builder に切り替えます。
 try 重なりをクリックして、別の図形にします。
 try 領域をドラッグでなぞって合体します。
-try ドラッグ中に Esc を押すと取り消します。
+try ドラッグ中に `Esc` を押すと取り消します。
+demo
+step 1
 click 120 140
 hold shift
 click 480 260
 hold none
 key shift-m
-demo
+step 2
 move 300 250
 shot 1-hover
 click 300 250
@@ -16,6 +19,7 @@ expect shapes 3
 shot 2-overlap-split
 key ctrl-z
 expect unchanged
+step 3
 down 120 250
 drag 480 250
 shot 3-dragging

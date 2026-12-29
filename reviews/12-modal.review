@@ -1,19 +1,24 @@
 title ハンドルの伸縮と移動
 open arch.svg
-try 丸いハンドルをクリックし、S を押してポインターを動かします。角度は変わりません。
-try Shift＋クリックか範囲選択でハンドルを増やし、S か G を押します。
-try G のあとに X か Y を押すと軸を固定します。同じキーで解除します。
-try クリックか Enter で確定し、Esc か右クリックで取り消します。
+try 図形をクリックで選び、`A` で Direct selection に切り替えます。
+try 丸いハンドルをクリックし、`S` を押してポインターを動かします。角度は変わりません。
+try `Shift`＋クリックか範囲選択でハンドルを増やし、`S` か `G` を押します。
+try `G` のあとに `X` か `Y` を押すと軸を固定します。同じキーで解除します。
+try クリックか `Enter` で確定し、`Esc` か右クリックで取り消します。
+demo
+step 1
 click 300 120
 key a
-demo
+step 2
 click 200 120
 expect handles 1
 key s
 move 120 90
 shot 1-stretch
+step 5
 key escape
 expect unchanged
+step 2
 move 200 120
 key s
 # Pressing the button and dragging also works, and applies on release.
@@ -25,6 +30,7 @@ shot 2-stretched
 key ctrl-z
 expect unchanged
 expect handles 1
+step 3
 down 60 90
 drag 220 215
 shot 3-box
@@ -34,8 +40,10 @@ move 200 260
 key s
 move 150 340
 shot 4-two
+step 5
 key escape
 expect unchanged
+step 4
 move 200 260
 key g
 move 260 220
@@ -44,6 +52,7 @@ key x
 shot 6-x-axis
 key y
 shot 7-y-axis
+step 5
 click 260 220
 move 60 60
 expect handles 2

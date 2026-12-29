@@ -1,9 +1,10 @@
 title ペンで描いて範囲選択
 open wave.svg
-try P でクリックやドラッグを繰り返し、Enter で線を確定します。
-try A で点を囲んで移動します。V で複数のパスを囲んで移動します。
-key p
+try `P` で Pen に切り替え、クリックやドラッグを繰り返して、`Enter` で線を確定します。
+try `A` で点を囲んで移動します。`V` で複数のパスを囲んで移動します。
 demo
+step 1
+key p
 down 160 440
 drag 200 440
 up
@@ -18,6 +19,7 @@ click 410 460
 key enter
 expect shapes 2
 shot 1-pen
+step 2
 down 100 280
 drag 320 490
 shot 2-points

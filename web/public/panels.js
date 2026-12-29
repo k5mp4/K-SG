@@ -1,4 +1,5 @@
 import { families, family } from "./fonts.js";
+import { t } from "./lang.js";
 const $ = (id) => document.getElementById(id);
 const escape = (s) =>
   String(s).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll('"', "&quot;");
@@ -59,7 +60,7 @@ function tree(paths, groups) {
         <b style="color:${frame ? "inherit" : p.fill || p.stroke || "inherit"};font-size:17px">${icon}</b>
         <span>${escape(p.name)}</span>${p.mask ? "<em>Mask</em>" : ""}
       </button>
-      <button data-action="visible" data-arg="${p.id}" title="表示を切り替える" class="eye ${p.hidden ? "off" : ""}">${p.hidden ? "○" : "●"}</button>
+      <button data-action="visible" data-arg="${p.id}" title="${t("表示を切り替える")}" class="eye ${p.hidden ? "off" : ""}">${p.hidden ? "○" : "●"}</button>
     </div>${frame && expand ? branch(p.id, depth + 1) : ""}`
         );
       })
@@ -77,47 +78,47 @@ export function updateFields(fields) {
     if (f && input !== document.activeElement) input.value = fmt(f[2], f[3]);
   });
 }
-/** 書体と組み方。s.text.open は一覧に出す種類、busy は読み込み中か。 */
-function textPanel(t, numbers) {
-  const face = family(t.family);
-  let html = `<button class="font" data-action="fonts" aria-expanded="${!!t.open}" title="Google Fonts の書体を選ぶ">
-    <span style="font-family:'${escape(t.family)}'">${escape(t.family || "Font")}</span>${t.open ? "⌃" : "⌄"}</button>`;
-  if (t.open) {
-    const list = families.filter((f) => f.kind === t.open);
+/** 書体と組み方。text.open は一覧に出す種類、busy は読み込み中か。 */
+function textPanel(text, numbers) {
+  const face = family(text.family);
+  let html = `<button class="font" data-action="fonts" aria-expanded="${!!text.open}" title="${t("Google Fonts の書体を選ぶ")}">
+    <span style="font-family:'${escape(text.family)}'">${escape(text.family || "Font")}</span>${text.open ? "⌃" : "⌄"}</button>`;
+  if (text.open) {
+    const list = families.filter((f) => f.kind === text.open);
     html +=
-      choices("fontKind", ["Gothic", "Mincho"], t.open) +
+      choices("fontKind", ["Gothic", "Mincho"], text.open) +
       `<div class="fonts">${list
         .map(
           ({ name }) =>
-            `<button data-action="fontFamily" data-arg="${name}" class="${name === t.family ? "active" : ""}" ` +
+            `<button data-action="fontFamily" data-arg="${name}" class="${name === text.family ? "active" : ""}" ` +
             `style="font-family:'${name}'">${name}</button>`,
         )
         .join("")}</div>`;
   }
   const styles = Object.keys(face?.styles ?? {});
   if (styles.length > 1)
-    html += `<div class="row styles">${styles.map((name) => button(name, "fontStyle", name, name === t.style)).join("")}</div>`;
+    html += `<div class="row styles">${styles.map((name) => button(name, "fontStyle", name, name === text.style)).join("")}</div>`;
   const toggle = (name, on, title) =>
-    button(name, "letters", name, on).replace("<button", `<button title="${title}"`);
+    button(name, "letters", name, on).replace("<button", `<button title="${t(title)}"`);
   html +=
     numbers +
-    choices("letters", ["Left", "Center", "Right"], t.align) +
+    choices("letters", ["Left", "Center", "Right"], text.align) +
     row(
-      toggle("Kerning", t.kerning, "文字の組み合わせごとに、書体が持つ詰め幅を使います"),
-      toggle("Tight kana", t.proportional, "仮名や約物を、文字の形に合わせて詰めます (palt)"),
+      toggle("Kerning", text.kerning, "文字の組み合わせごとに、書体が持つ詰め幅を使います"),
+      toggle("Tight kana", text.proportional, "仮名や約物を、文字の形に合わせて詰めます (palt)"),
     ) +
     row(
       toggle(
         "Ligatures",
-        t.ligatures,
+        text.ligatures,
         "fi などをつながった形にします。Tracking が 0 のときだけ働きます",
       ),
     );
-  if (t.busy) html += "<p>書体を読み込んでいます。</p>";
-  else if (t.family && !t.ready && t.gone)
-    html += `<p class="warn">${escape(t.family)} ${escape(t.style)} を読み込めません。形はそのまま使えます。文字を変えるには、別の書体を選んでください。</p>`;
-  if (t.missing) html += `<p class="warn">この書体にない文字: ${escape(t.missing)}</p>`;
-  if (t.chosen && !t.typing) {
+  if (text.busy) html += `<p>${t("書体を読み込んでいます。")}</p>`;
+  else if (text.family && !text.ready && text.gone)
+    html += `<p class="warn">${escape(t(`${text.family} ${text.style} を読み込めません。形はそのまま使えます。文字を変えるには、別の書体を選んでください。`))}</p>`;
+  if (text.missing) html += `<p class="warn">${escape(t(`この書体にない文字: ${text.missing}`))}</p>`;
+  if (text.chosen && !text.typing) {
     html +=
       pair("Skeleton", "skeleton", "Separate uroko", "separate") +
       pair("Make path", "textToPath", "Split letters", "splitText");
@@ -129,7 +130,7 @@ function contents(s, tool, p, count, options) {
     const entries = s.fields
       .map(([group, label, v, step, fx], k) =>
         group === section && fx === index
-          ? `<label class="field" title="横ドラッグで調整、ダブルクリックで入力">${escape(label)}
+          ? `<label class="field" title="${t("横ドラッグで調整、ダブルクリックで入力")}">${escape(label)}
       <input data-field="${k}" aria-label="${escape(section + " " + label)}" value="${fmt(v, step)}"></label>`
           : "",
       )
@@ -193,7 +194,7 @@ function contents(s, tool, p, count, options) {
       html += section(
         "Check",
         pair("Next", "nextProblem", "Close", "dismiss") +
-          (s.problems.length ? "" : "<p>問題は見つかりませんでした。</p>") +
+          (s.problems.length ? "" : `<p>${t("問題は見つかりませんでした。")}</p>`) +
           s.problems
             .map(
               ([name, , kept], k) =>
@@ -247,7 +248,7 @@ function contents(s, tool, p, count, options) {
                   button("Corner", "smoothTurn", 0, !s.smoothTurn),
                   button("Smooth", "smoothTurn", 1, s.smoothTurn),
                 ))
-        : "<p>接している図形を2つ選択してください。</p>",
+        : `<p>${t("接している図形を2つ選択してください。")}</p>`,
     );
   if (count > 1 || p.group) {
     html += section(
@@ -311,7 +312,7 @@ function contents(s, tool, p, count, options) {
   if (s.edits)
     html += section(
       "Edits",
-      `<p>点の編集 ${s.edits[0]}か所${s.edits[1] ? `、保留 ${s.edits[1]}か所。角の数を戻すと復活します。` : ""}</p>` +
+      `<p>${t(`点の編集 ${s.edits[0]}か所`)}${s.edits[1] ? t(`、保留 ${s.edits[1]}か所。角の数を戻すと復活します。`) : ""}</p>` +
         (s.edits[1] ? row(button("Discard waiting", "discardEdits")) : "") +
         pair("Reset edits", "resetEdits", "Make path", "makePath"),
     );
@@ -362,7 +363,7 @@ function contents(s, tool, p, count, options) {
       html += section("Path", pair("Make path", "makePath", "Separate uroko", "separate"));
     html += section(
       "Parts",
-      (s.copy?.[0] > 1 ? `<p>コピー ${s.copy[0]}個が連動</p>` : "") +
+      (s.copy?.[0] > 1 ? `<p>${t(`コピー ${s.copy[0]}個が連動`)}</p>` : "") +
         pair("Make part", "part", "Detach", "detach") +
         row(
           button("Make unique", "unique"),
@@ -386,7 +387,7 @@ export function renderPanels(state, tool, options) {
   const p = paths.find((p) => p.id === s.primary);
   const heading =
     count > 1
-      ? count + " 件を選択中"
+      ? t(`${count} 件を選択中`)
       : p
         ? `<span class="swatch" style="background:${p.fill || p.stroke || "transparent"}"></span><input id="rename" aria-label="Name" value="${escape(p.name)}">`
         : "Properties";

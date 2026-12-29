@@ -1,9 +1,10 @@
 title Symbol studies で図形を編集する
 open ../examples/symbol-studies.ksg
-try Bloom の金色の点を動かし、内径を変えます。外の青い点で回転します。
-try R で矩形を描き、Shift を押しながら選択を追加します。
-click 420 164
+try Bloom をクリックで選び、金色の点を動かして内径を変えます。外の青い点で回転します。
+try `R` で矩形を描き、`Shift` を押しながら選択を追加します。
 demo
+step 1
+click 420 164
 expect selected 1
 shot 1-bloom
 down 441 113
@@ -17,6 +18,7 @@ up
 shot 2-inner
 key ctrl-z
 expect unchanged
+step 2
 key r
 down 298 275
 drag 504 314

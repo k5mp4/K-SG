@@ -1,11 +1,14 @@
 title ハンドルを消す
 open arch.svg
-try A を2回押します。2回目ですべての点を選択します。
-try 選択した点を Alt＋クリックして、すべてのハンドルを消します。
-try 1点だけを Alt＋クリックすると、その点のハンドルが消えます。Alt＋ドラッグで引き出せます。
+try 図形をクリックで選び、`A` で Direct selection に切り替えます。
+try もう一度 `A` を押すと、すべての点を選択します。
+try 選択した点を `Alt`＋クリックして、すべてのハンドルを消します。
+try 1点だけを `Alt`＋クリックすると、その点のハンドルが消えます。`Alt`＋ドラッグで引き出せます。
+demo
+step 1
 click 300 120
 key a
-demo
+step 4
 hold alt
 move 300 120
 down 300 120
@@ -15,9 +18,11 @@ expect points 1
 shot 1-one
 key ctrl-z
 expect unchanged
+step 2
 key a
 expect points 3
 shot 2-all
+step 3
 hold alt
 down 300 120
 up

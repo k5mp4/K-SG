@@ -1,32 +1,43 @@
 title 必要なときだけ調べる
 open checks.svg
-try A を押してパスをクリックし、N を押します。押すまでは何も調べません。
+try 図形をクリックで選び、`A` で Direct selection に切り替えます。
+try `N` を押します。押すまでは何も調べません。
 try 右の一覧の行をクリックすると、その場所へ移動します。Next で順に見られます。
 try Fix はその場所だけを直します。わざと作った形なら Keep を押します。
-try 点を動かすと印が消えます。N でもう一度調べます。Esc で閉じます。
+try 点を動かすと印が消えます。`N` でもう一度調べます。`Esc` で閉じます。
+demo
+step 1
 click 300 300
 key a
-demo
 shot 1-idle
+step 2
 key n
 expect problems 3
 shot 2-report
+step 3
 problem show 1
 shot 3-crossing
+step 4
 problem fix 1
 shot 4-fixed
+step 3
 problem next
 shot 5-next
+step 4
 problem fix 1
 shot 5b-loosened
+step 0
 key ctrl-z
 key ctrl-z
+step 2
 key n
+step 4
 problem keep 3
 shot 6-kept
 expect problems 2
 key ctrl-z
 expect unchanged
+step 5
 click 160 480
 key right
 shot 7-changed

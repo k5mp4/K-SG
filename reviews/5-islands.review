@@ -1,25 +1,30 @@
 title 離れた部分の分割
 open star.ksg
-try Alt を押しながら中央をクリックします。Layers に4つの図形が残ります。
-try Ctrl+Z で戻し、Alt なしで中央をクリックします。
-try V を押して、1つを動かします。
+try 図形をクリックし、もう1つを `Shift`＋クリックで加えます。`Shift+M` で Shape builder に切り替えます。
+try `Alt` を押しながら中央をクリックします。Layers に4つの図形が残ります。
+try `Ctrl+Z` で戻し、`Alt` なしで中央をクリックします。
+try `V` で Select に切り替えて、1つを動かします。
+demo
+step 1
 click 20 250
 hold shift
 click 300 100
 hold none
 key shift-m
-demo
+step 2
 hold alt
 move 300 250
 shot 1-erase-preview
 click 300 250
 hold none
 expect shapes 4
+step 0
 move 300 100
 shot 2-four-parts
 key a
 # Leaves the shapes alone and shows the points of the left part.
 click 20 250
 shot 3-points
+step 3
 key ctrl-z
 expect unchanged

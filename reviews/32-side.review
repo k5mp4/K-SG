@@ -1,16 +1,18 @@
 title Serif の角度を保つ辺移動と面移動
 open serif.svg
-try Shift+S で青い横線の左端をクリックし、R で傾けます。
+try `Shift+S` で Serif ツールにして、青い横線の左端をクリックし、`R` で傾けます。
 try 上辺を上下にドラッグし、左端の角度が保たれるか確認します。面をつかむと図形全体が動きます。
-try A でも辺と面を動かせます。Alt＋ドラッグで辺を曲げ、Shift＋ドラッグで面から範囲選択します。
-key shift-s
+try `A` で Direct selection に切り替えても、辺と面を動かせます。`Alt`＋ドラッグで辺を曲げ、`Shift`＋ドラッグで面から範囲選択します。
 demo
+step 1
+key shift-s
 click 540 296
 move 540 196
 key r
 move 595 215
 click 595 215
 shot 1-angle
+step 2
 say 上辺を動かしても左端の角度は変わりません
 down 650 270
 drag 680 235
@@ -22,6 +24,7 @@ down 650 280
 drag 510 280
 up
 shot 3-face
+step 3
 key a
 say A でも辺を動かせます
 down 520 235

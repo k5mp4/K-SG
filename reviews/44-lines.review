@@ -1,25 +1,31 @@
 title 線を交点まで消す
 open grid.svg
-try Alt を押しながら線に重ねると、消える部分が赤くなります。
-try Alt＋クリックで消し、Alt＋ドラッグでなぞった部分をまとめて消します。
+try すべての線をドラッグで囲んで選び、`Shift+M` で Shape builder に切り替えます。
+try `Alt` を押しながら線に重ねると、消える部分が赤くなります。
+try `Alt`＋クリックで消し、`Alt`＋ドラッグでなぞった部分をまとめて消します。
 try 右の輪も同じように、交点までの一部だけを消せます。
+demo
+step 1
 key v
 down 60 80
 drag 860 560
 up
 key shift-m
 expect selected 6
-demo
+step 2
 hold alt
 move 460 200
 shot 1-hover
+step 3
 click 460 200
 click 140 440
 down 420 160
 drag 160 160
 shot 2-dragging
 up
+step 4
 click 680 200
+step 0
 hold none
 move 860 600
 shot 3-erased

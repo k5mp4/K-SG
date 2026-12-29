@@ -117,6 +117,12 @@ i {
   background: var(--line);
   margin: 0 6px;
 }
+header > * {
+  flex-shrink: 0;
+}
+header > .space {
+  flex-shrink: 1;
+}
 header,
 footer {
   padding: 0 16px;
@@ -338,7 +344,7 @@ main {
   background: var(--stage);
   overflow: hidden;
 }
-canvas {
+main > canvas {
   position: absolute;
   width: 100%;
   height: 100%;
@@ -677,6 +683,28 @@ nav {
 #review li + li {
   margin-top: 5px;
 }
+/* 左の番号まで塗る。大きさは変えず、文の位置を動かさない。 */
+#review li[aria-current] {
+  color: white;
+  background: var(--accent);
+  border-radius: 4px;
+  box-shadow: -19px 0 0 var(--accent);
+}
+#review kbd {
+  margin: 0 2px;
+  padding: 0 4px 1px;
+  border-radius: 4px;
+  font: inherit;
+  font-weight: 700;
+  white-space: nowrap;
+  color: var(--link);
+  background: var(--bg);
+  box-shadow: 0 0 0 1px var(--line);
+}
+#review [aria-current] kbd {
+  color: #4147eb;
+  background: white;
+}
 #review select {
   width: 100%;
   margin-top: 6px;
@@ -720,6 +748,9 @@ main > #review:not([hidden]) {
   text-align: center;
   z-index: 1;
 }
+#script.demo {
+  box-shadow: inset 0 0 0 3px #d92632;
+}
 #script p {
   width: fit-content;
   max-width: 92%;
@@ -729,6 +760,16 @@ main > #review:not([hidden]) {
   font-size: 15px;
   color: white;
   background: #24262e;
+}
+#script .badge {
+  margin-top: 0;
+  padding: 3px 12px 5px;
+  border-radius: 0 0 7px 7px;
+  font-size: 12px;
+  background: #d92632;
+}
+#script .badge b {
+  margin-right: 8px;
 }
 #script .key {
   margin-top: 6px;
@@ -763,8 +804,152 @@ main > #review:not([hidden]) {
 #panel .row.problem button {
   padding: 0 4px;
 }
+#welcome {
+  width: 440px;
+}
+#welcome svg {
+  display: block;
+  width: 100%;
+  border-radius: 7px;
+  background: var(--stage);
+}
+#welcome .shape,
+#welcome .handle {
+  fill: #4147eb;
+  stroke: #8a90ff;
+}
+#welcome :is(circle, g rect) {
+  fill: white;
+  stroke: #4147eb;
+  stroke-width: 1.6;
+}
+#welcome .arrow {
+  fill: #17191f;
+  stroke: white;
+  stroke-width: 1.6;
+}
+#welcome .frame {
+  fill: none;
+  stroke: #d92632;
+  stroke-width: 3;
+}
+#welcome .tab {
+  fill: #d92632;
+}
+#welcome text {
+  fill: white;
+  font-size: 11px;
+  font-weight: 700;
+  text-anchor: middle;
+}
+#welcome h2 {
+  margin-top: 14px;
+  padding: 0;
+  min-height: 0;
+  border: 0;
+  font-size: 18px;
+}
+#welcome p {
+  margin: 8px 0 0;
+  line-height: 1.7;
+}
+#welcome form {
+  margin-top: 16px;
+}
+#review.nudge {
+  animation: nudge 1.1s ease-in-out 3;
+}
+@keyframes nudge {
+  50% {
+    box-shadow: inset 0 0 0 3px var(--accent);
+  }
+}
+#review [data-step="start"] {
+  color: white;
+  background: var(--accent);
+}
+#review [data-step="start"]:hover {
+  color: white;
+  filter: brightness(1.14);
+}
+/* 感想を送れることに気づけるように、上の中央で目立たせる。 */
+[data-action="feedback"] {
+  gap: 7px;
+  height: 38px;
+  padding: 0 20px;
+  border-radius: 19px;
+  font-size: 15px;
+  font-weight: 700;
+  color: #1b1c25;
+  background: #ffc53d;
+  box-shadow: 0 1px 5px #0003;
+}
+[data-action="feedback"]:hover {
+  background: #ffd469;
+}
+main > [data-action="feedback"] {
+  position: absolute;
+  z-index: 1;
+  top: 5px;
+  left: 50%;
+  translate: -50%;
+}
+@media (min-width: 1240px) {
+  header > [data-action="feedback"] {
+    position: absolute;
+    left: 50%;
+    translate: -50%;
+  }
+}
+@media (max-width: 1080px) {
+  /* 倍率はホイールと数字のボタンで変えられる。 */
+  #minus,
+  #plus {
+    display: none;
+  }
+}
+@media (max-width: 860px) {
+  /* 空のキャンバスは Blank から選べる。 */
+  #new,
+  #preview {
+    display: none;
+  }
+}
+@media (max-width: 750px) {
+  header > [data-action="feedback"] {
+    display: none;
+  }
+  main > [data-action="feedback"] {
+    display: flex !important;
+  }
+  /* Demo の間は上の中央に Demo の表示が出る。感想は案内のカードから送れる。 */
+  main:has(#script.demo:not([hidden])) > [data-action="feedback"] {
+    display: none !important;
+  }
+}
+/* 撮った画像が縮んで入力欄に収まる動き。 */
+.taken {
+  position: fixed;
+  z-index: 1;
+  margin: 0;
+  transform-origin: 0 0;
+  pointer-events: none;
+  border-radius: 6px;
+  box-shadow: 0 10px 40px #0005;
+}
+i.taken {
+  inset: 0;
+  width: auto;
+  height: auto;
+  border-radius: 0;
+  background: white;
+}
 #feedback {
   width: 480px;
+}
+#feedback:has(#feedbackForm:not([hidden])) {
+  width: 1120px;
+  max-width: 96vw;
 }
 #feedback h2 {
   padding: 0;
@@ -783,7 +968,35 @@ main > #review:not([hidden]) {
   gap: 9px;
   margin-top: 10px;
 }
+#feedback #feedbackForm {
+  grid-template-columns: minmax(0, 1fr) 290px;
+  align-items: stretch;
+  gap: 18px;
+}
+#feedback section {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+#marks {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+#marks svg {
+  width: 16px;
+  height: 16px;
+  margin-right: 5px;
+}
+#marks button[aria-pressed="true"] {
+  color: white;
+  background: var(--accent);
+}
 #feedback textarea {
+  flex: 1;
+  min-height: 120px;
   resize: vertical;
   padding: 9px 11px;
   line-height: 1.6;
@@ -804,28 +1017,78 @@ main > #review:not([hidden]) {
 #attach {
   accent-color: var(--accent);
 }
-#shot {
-  width: 100%;
-  max-height: 38vh;
-  object-fit: contain;
-  background: var(--stage);
-  border: 1px solid var(--line);
+#frame {
+  --tall: 60vh;
+  align-self: center;
+  width: min(100%, calc(var(--tall) * var(--ratio, 1.6)));
+  aspect-ratio: var(--ratio, 1.6);
+  overflow: hidden;
   border-radius: 6px;
+  outline: 1px solid var(--line);
+}
+#shot {
+  display: block;
+  width: 100%;
+  height: 100%;
+  transform-origin: 0 0;
+  cursor: crosshair;
+  touch-action: none;
+}
+#marks .zoom {
+  display: flex;
+}
+#marks .zoom button {
+  border-radius: 0;
+}
+#marks .zoom button:first-child {
+  border-radius: 5px 0 0 5px;
+}
+#marks .zoom button:last-child {
+  border-radius: 0 5px 5px 0;
+}
+#marks [data-mark="fit"] {
+  width: 48px;
+}
+/* Screenshot を外したら、画像と印を薄くして操作も止める。 */
+#marks:has(#attach:not(:checked)) button,
+#marks:has(#attach:not(:checked)) ~ * {
+  opacity: 0.2;
+  pointer-events: none;
 }
 #feedback #sendStatus:not(:empty) {
   color: var(--ink);
 }
-#feedback form > div {
+#feedback form[hidden] {
+  display: none;
+}
+#receiptId {
+  color: var(--ink);
+  font-size: 14px;
+  user-select: all;
+}
+#feedback a {
+  color: var(--link);
+}
+#feedback form div:not(#marks) {
   display: flex;
   justify-content: end;
   gap: 6px;
 }
-@media (max-width: 480px) {
-  /* 空のキャンバスは Blank から選べる。Feedback は案内のカードにもある。 */
-  #new,
-  header [data-action="feedback"] {
+@media (max-width: 750px) {
+  #feedback #feedbackForm {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  #frame {
+    --tall: 50vh;
+  }
+  #marks label {
+    width: 100%;
+  }
+  #marks > .space {
     display: none;
   }
+}
+@media (max-width: 480px) {
   #sample {
     max-width: 96px;
   }

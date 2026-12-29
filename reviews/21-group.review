@@ -1,10 +1,11 @@
 title グループにまとめる
 open flowers.svg
-try 花をドラッグで囲んで Ctrl+G。どこをドラッグしても全体が動きます。
-try ダブルクリックで中の図形を選びます。Esc で外側のグループに戻ります。
-try 花と葉を Shift＋クリックで選んで Ctrl+G。グループを入れ子にできます。
+try 花をドラッグで囲んで `Ctrl+G`。どこをドラッグしても全体が動きます。
+try ダブルクリックで中の図形を選びます。`Esc` で外側のグループに戻ります。
+try 花と葉を `Shift`＋クリックで選んで `Ctrl+G`。グループを入れ子にできます。
 try 左の Layers で、グループの開閉、表示、名前の変更を試します。
 demo
+step 1
 say 複数の図形を選び、Ctrl + G でグループにします
 down 110 100
 drag 400 390
@@ -19,6 +20,7 @@ up
 shot 2-move
 click 480 600
 expect selected 1
+step 2
 say ダブルクリックで、中の図形を1つだけ選べます
 double 290 215
 expect selected 1
@@ -29,6 +31,7 @@ up
 say Esc で外側のグループに戻ります
 key escape
 expect selected 5
+step 3
 say グループ同士もまとめられます
 hold shift
 click 640 480
@@ -36,6 +39,7 @@ hold none
 expect selected 8
 key ctrl-g
 shot 4-nested
+step 0
 say まとめたまま反転や回転もできます
 move 780 330
 key o

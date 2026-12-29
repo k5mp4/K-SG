@@ -1,34 +1,41 @@
 title 複製と移動
 open overlap.svg
-try 図形を Alt＋ドラッグして複製します。
-try フレームの余白をクリックしてから Alt＋ドラッグすると、フレームごと複製します。
-try 矢印キーで1ずつ動かします。Shift 併用で10ずつ動きます。
-try ドラッグ中は Esc、確定後は Ctrl+Z で元に戻します。
+try 図形を `Alt`＋ドラッグして複製します。
+try フレームの余白をクリックしてから `Alt`＋ドラッグすると、フレームごと複製します。
+try 矢印キーで1ずつ動かします。`Shift` 併用で10ずつ動きます。
+try ドラッグ中は `Esc`、確定後は `Ctrl+Z` で元に戻します。
 demo
+step 1
 hold alt
 down 110 140
 drag 190 330
 shot 1-copying
+step 4
 key escape
 expect unchanged
 up
+step 1
 down 110 140
 drag 190 330
 up
 hold none
 expect shapes 3
 shot 2-copied
+step 4
 key ctrl-z
 expect unchanged
+step 3
 click 110 140
 key right
 key shift-down
 key shift-down
 shot 3-arrows
+step 4
 key ctrl-z
 key ctrl-z
 key ctrl-z
 expect unchanged
+step 2
 click 660 460
 key 1
 hold alt
@@ -40,5 +47,6 @@ expect shapes 4
 key 1
 move 660 990
 shot 4-frame
+step 4
 key ctrl-z
 expect unchanged

@@ -36,7 +36,7 @@ const failures = await withBrowser(
         await send("Runtime.addBinding", { name: "sendShot" });
         await send("Runtime.addBinding", { name: "sendDone" });
         await send("Page.addScriptToEvaluateOnNewDocument", { source: setup });
-        await send("Page.navigate", { url: `${url}?check=${encodeURIComponent(scene)}` });
+        await send("Page.navigate", { url: `${url}?lang=ja&check=${encodeURIComponent(scene)}` });
       })().catch(fail);
     }),
 );

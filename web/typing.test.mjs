@@ -20,14 +20,15 @@ test("文字の入力、変換、取り消し", { timeout: 60_000 }, () =>
     await send("Page.enable");
     // 最初の書体の読み込みを止め、確定済みと変換中の両方を待たせる。
     await send("Page.addScriptToEvaluateOnNewDocument", {
-      source: `const fetchNow = window.fetch.bind(window);
+      source: `try { localStorage.setItem("k-sg-guide", "started"); } catch {}
+        const fetchNow = window.fetch.bind(window);
         const fontGate = new Promise(resolve => window.releaseFont = resolve);
         window.fetch = async (...args) => {
           if (String(args[0]).endsWith(".ttf")) await fontGate;
           return fetchNow(...args);
         };`,
     });
-    await send("Page.navigate", { url });
+    await send("Page.navigate", { url: url + "?lang=ja" });
     const ask = async (expression) =>
       (await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true })).result
         .value;
@@ -152,5 +153,30 @@ test("文字の入力、変換、取り消し", { timeout: 60_000 }, () =>
     await click(300, 700);
     assert.equal(await layer(), "tx");
     assert.deepEqual(crashed, []);
+  }),
+);
+
+test("Demo の入力中に打つと、止まって続きを入力できる", { timeout: 60_000 }, () =>
+  withBrowser(async ({ send, url }) => {
+    const ask = async (expression) =>
+      (await send("Runtime.evaluate", { expression, returnByValue: true })).result.value;
+    const until = async (expression, what) => {
+      for (let k = 0; k < 600; k++) {
+        if (await ask(expression)) return;
+        await new Promise((done) => setTimeout(done, 50));
+      }
+      assert.fail(what);
+    };
+    const value = `document.getElementById("letters").value`;
+    await send("Page.enable");
+    await send("Page.navigate", { url: url + "?lang=ja#55-text" });
+    await until(`${value} === "夜のとん"`, "Demo の入力");
+    for (const key of ["a", "b"]) {
+      const common = { key, windowsVirtualKeyCode: key.toUpperCase().charCodeAt(0) };
+      await send("Input.dispatchKeyEvent", { type: "keyDown", ...common, text: key });
+      await send("Input.dispatchKeyEvent", { type: "keyUp", ...common });
+    }
+    assert.equal(await ask(value), "夜のとんab");
+    await until(`document.getElementById("script").hidden`, "Demo の停止");
   }),
 );

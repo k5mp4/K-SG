@@ -1,21 +1,28 @@
 title 回した交点を滑らかにする
 open eight.svg
+try 図形をクリックで選び、`Shift+R` で Pivot に切り替えます。
 try 下の輪をドラッグして回します。
 try 右の Smooth を押すと、交点の折れがなくなります。Corner で戻ります。
 try Angle をドラッグするか、ダブルクリックで数値を入力します。角度は元の形から数えます。
+demo
+step 1
 click 450 100
 key shift-r
-demo
+step 2
 down 450 640
 drag 330 610
 up
 shot 1-corner
+step 3
 turn smooth
 shot 2-smooth
+step 4
 turn 45
 shot 3-angle
+step 3
 turn corner
 shot 4-corner
+step 0
 key ctrl-z
 key ctrl-z
 key ctrl-z

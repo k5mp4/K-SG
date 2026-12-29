@@ -4,7 +4,7 @@ import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createPlayground } from "./server.mjs";
+import { createTestHarness } from "wrangler";
 
 const programs = [
   process.env.BROWSER,
@@ -24,8 +24,11 @@ export async function withBrowser(use) {
   if (!program)
     throw Error("Chrome か Edge が見つかりません。環境変数 BROWSER に実行ファイルを指定してください。");
   const profile = await mkdtemp(join(tmpdir(), "k-sg-check-"));
-  const server = createPlayground({ store: join(profile, "feedback") });
-  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  const server = createTestHarness({
+    root: import.meta.dirname,
+    workers: [{ configPath: "wrangler.jsonc" }],
+  });
+  const { url: home } = await server.listen();
   const flags = [
     "--headless=new",
     "--remote-debugging-port=0",
@@ -73,14 +76,13 @@ export async function withBrowser(use) {
     return await use({
       send,
       listen: (f) => (hear = f),
-      url: `http://127.0.0.1:${server.address().port}/`,
+      url: `${home.origin}/`,
     });
   } finally {
     socket?.close();
     browser.kill();
     await closed;
-    server.closeAllConnections();
-    server.close();
+    await server.close();
     await rm(profile, { recursive: true, force: true, maxRetries: 20, retryDelay: 200 });
   }
 }

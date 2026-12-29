@@ -1,18 +1,20 @@
 title Serif の傾斜と S・G・R
 open serif.svg
-try Shift S で青い横線の左端の辺をクリックします。Serif が付きます。
-try R を押してポインターを回します。上下の辺は水平のまま、端だけが傾きます。もう一度 R を押すと、辺をそのまま回す動きに切り替わります。
-try A か B の丸い点をクリックし、T を押します。点を選んだままでも、R と違って辺が傾きます。
-try A か B の丸い点をクリックし、S を押してポインターを離すと、その先端だけが伸びます。
-try Shift＋クリックで点を追加すると、まとめて伸縮、移動、回転できます。点を選ばずに S を押すと、両端が伸びます。
-try A に切り替えて端の2点を選び、R を押したときも、端だけが傾きます。
-try クリックか Enter で確定し、Esc か右クリックで取り消します。
-key shift-s
+try `Shift+S` で Serif ツールにして、青い横線の左端の辺をクリックします。Serif が付きます。
+try `R` を押してポインターを回します。上下の辺は水平のまま、端だけが傾きます。もう一度 `R` を押すと、辺をそのまま回す動きに切り替わります。
+try A か B の丸い点をクリックし、`T` を押します。点を選んだままでも、`R` と違って辺が傾きます。
+try A か B の丸い点をクリックし、`S` を押してポインターを離すと、その先端だけが伸びます。
+try `Shift`＋クリックで点を追加すると、まとめて伸縮、移動、回転できます。点を選ばずに `S` を押すと、両端が伸びます。
+try `A` で Direct selection に切り替えて端の2点を選び、`R` を押したときも、端だけが傾きます。
+try クリックか `Enter` で確定し、`Esc` か右クリックで取り消します。
 demo
+step 1
+key shift-s
 say 横線の左端に Serif を付けます
 click 540 296
 expect serifs 1
 shot 1-serif
+step 2
 say R で回すと、上下の辺は水平のまま端だけが傾きます
 move 540 196
 key r
@@ -26,6 +28,7 @@ key r
 click 624 226
 shot 4-done
 key ctrl-z
+step 3
 say 点を選んでいるとき、R は点を回します。T なら辺が傾きます
 click 540 250
 expect serifs 1
@@ -38,6 +41,7 @@ move 624 226
 shot 6-tilted
 key escape
 key escape
+step 4
 say 先端の点を選んで S を押すと、片方だけ伸びます
 click 540 250
 shot 7-chosen
@@ -45,6 +49,7 @@ key s
 move 540 200
 shot 8-one
 click 540 200
+step 5
 say 点を選ばずに S を押すと、両方が伸びます
 key escape
 move 640 296
@@ -55,6 +60,7 @@ click 700 296
 say 曲線の点も G で動かせます
 key escape
 expect serifs 1
+step 2
 say 曲がった線の端も、線の向きを保って傾きます
 click 319 545
 serif serif
@@ -64,6 +70,7 @@ move 262 540
 shot 10-curved
 key escape
 key escape
+step 6
 say A で端の2点を選んだときも同じです
 key a
 click 660 300

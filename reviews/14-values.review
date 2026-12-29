@@ -1,24 +1,29 @@
 title ハンドルの角度と長さを入力
 open arch.svg
-try 右の Angle をダブルクリックし、45 と入力して Enter を押します。
-try Angle か Length を左右にドラッグします。Esc で取り消し、Ctrl Z で元に戻します。
-try Shift＋クリックでハンドルを増やします。入力した値は全体に適用されます。
-try R を押して回します。ラベルには実際の角度も出ます。
+try 図形をクリックで選び、`A` で Direct selection に切り替えて、丸いハンドルをクリックします。
+try 右の Angle をダブルクリックし、45 と入力して `Enter` を押します。
+try Angle か Length を左右にドラッグします。`Esc` で取り消し、`Ctrl+Z` で元に戻します。
+try `Shift`＋クリックでハンドルを増やします。入力した値は全体に適用されます。
+try `R` を押して回します。ラベルには実際の角度も出ます。
+demo
+step 1
 click 300 120
 key a
 click 200 120
-demo
 expect angle 180
 shot 1-start
+step 2
 angle -135
 expect angle -135
 shot 2-angle
+step 3
 length 160
 shot 3-length
 key ctrl-z
 key ctrl-z
 expect unchanged
 expect handles 1
+step 4
 hold shift
 click 500 200
 hold none
@@ -26,12 +31,14 @@ angle -90
 shot 4-both
 key ctrl-z
 expect unchanged
+step 5
 click 200 120
 key r
 move 215 60
 shot 5-rotate
 key escape
 expect unchanged
+step 0
 key s
 move 150 120
 shot 6-stretch

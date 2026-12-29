@@ -1,13 +1,16 @@
 title 隣の点も一緒に動かす
 open ridge.svg
-try 上の図形の点をドラッグすると、隣の点も一緒に動きます。青い円が大きい点ほど大きく動きます。
-try ドラッグしたままホイールを回すか [ と ] を押して、連動する範囲を変えます。
-try 下の図形は左右対称なので、反対側にも同じ変形が付きます。
-try D で連動を切ります。もう一度 D で戻ります。
+try 上の図形をクリックで選び、`A` で Direct selection に切り替えて、`D` で連動をオンにします。
+try 点をドラッグすると、隣の点も一緒に動きます。青い円が大きい点ほど大きく動きます。
+try ドラッグしたままホイールを回すか `[` と `]` を押して、連動する範囲を変えます。
+try 下の図形は左右対称なので、反対側にも同じ変形が付きます。`V` で選び、`A` に切り替えて試します。
+try `D` で連動を切ります。もう一度 `D` で戻ります。
+demo
+step 1
 click 420 260
 key a
 key d
-demo
+step 2
 say D で連動をオンにした状態です。青い円が大きい点ほど大きく動きます
 move 400 205
 shot 1-hover
@@ -15,6 +18,7 @@ say 点をドラッグすると、隣の点も一緒に動きます
 down 400 205
 drag 400 100
 shot 2-drag
+step 3
 say ドラッグしたままホイールを回すと、連動する範囲が変わります
 wheel 5
 shot 3-wide
@@ -24,6 +28,7 @@ wheel 6
 up
 expect points 1
 shot 5-released
+step 2
 say G でつかむ移動でも連動します。Esc で元に戻ります
 key g
 move 460 320
@@ -31,6 +36,7 @@ shot 6-grab
 key escape
 key ctrl-z
 expect unchanged
+step 4
 say 左右対称の図形では、反対側にも同じ変形が付きます
 key v
 click 400 480
@@ -41,6 +47,7 @@ shot 7-symmetric
 key escape
 up
 expect unchanged
+step 5
 say D で連動を切ると、隣の点は動きません。対称の連動は残ります
 key d
 down 550 380
