@@ -6,6 +6,9 @@ const keys = { left: "arrowleft", right: "arrowright", up: "arrowup", down: "arr
 // 右パネルの数値。台本の語から、項目のセクションと名前を引く。
 const fields = {
   width: ["Stroke", "Width"],
+  size: ["Text", "Size"],
+  tracking: ["Text", "Tracking"],
+  leading: ["Text", "Leading"],
   minimum: ["Effects", "Min width"],
   anchors: ["Points", "Count"],
   angle: ["Handle", "Angle"],
@@ -150,7 +153,14 @@ export function createReview(host) {
         all.findIndex((n) => (what === "pin" ? n === "Corner pin" : plain(n.split(" ")[0]) === what)),
       );
   }
-  async function expect(what, value) {
+  async function expect(what, value, rest) {
+    if (what === "text") {
+      // 改行は \n と書く。
+      const wanted = rest.slice(5).replaceAll("\\n", "\n");
+      const found = host.call("content");
+      if (found !== wanted) fail(`文字は ${wanted} のはずが ${found}`);
+      return;
+    }
     const found = host.call("count", what);
     const wanted = what === "unchanged" ? 1 : +value;
     if (found === null || Math.abs(found - wanted) > 0.01)
@@ -211,7 +221,19 @@ export function createReview(host) {
       case "shot":
         return fast ? window.reviewShot?.(scenes[at].name, rest) : undefined;
       case "expect":
-        return expect(a, b);
+        return expect(a, b, rest);
+      case "type":
+      case "compose":
+        return host.type(rest, word === "compose");
+      case "font":
+        if (!(await host.font(name, b ?? "Regular"))) fail(`${rest} を読み込めません`);
+        return;
+      case "letters": {
+        const op = { fonts: "fonts", path: "textToPath", split: "splitText" }[a];
+        if (op) return host.action(op);
+        if (a === "tight" || a === "loose") return command("letters", "Tight kana", a === "tight");
+        return command("letters", name);
+      }
       case "tension":
         return set(["Curve", "Tension " + a], b);
       case "radius":

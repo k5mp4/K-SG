@@ -5,4 +5,5 @@ edition = "2024"
 
 [dependencies]
 gpui = "=0.2.2"
+fontdb = "0.23.0"
 k-sg-core = { path = "../k-sg-core" }

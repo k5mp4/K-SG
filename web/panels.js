@@ -1,3 +1,4 @@
+import { families, family } from "./fonts.js";
 const $ = (id) => document.getElementById(id);
 const escape = (s) =>
   String(s).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll('"', "&quot;");
@@ -45,9 +46,11 @@ function tree(paths, groups) {
         const expand = !folded.has(p.id);
         const icon = frame
           ? "⌗"
-          : p.group
-            ? "❖"
-            : { Ellipse: "◯", Rectangle: "□", Radial: "✳", Superellipse: "▢", Path: "∿" }[p.kind];
+          : p.text
+            ? "T"
+            : p.group
+              ? "❖"
+              : { Ellipse: "◯", Rectangle: "□", Radial: "✳", Superellipse: "▢", Path: "∿" }[p.kind];
         return (
           prefix +
           `<div class="layer ${p.selected ? "active" : ""}" style="padding-left:${level * 20}px">
@@ -73,6 +76,49 @@ export function updateFields(fields) {
     const f = fields[input.dataset.field];
     if (f && input !== document.activeElement) input.value = fmt(f[2], f[3]);
   });
+}
+/** 書体と組み方。s.text.open は一覧に出す種類、busy は読み込み中か。 */
+function textPanel(t, numbers) {
+  const face = family(t.family);
+  let html = `<button class="font" data-action="fonts" aria-expanded="${!!t.open}" title="Google Fonts の書体を選ぶ">
+    <span style="font-family:'${escape(t.family)}'">${escape(t.family || "Font")}</span>${t.open ? "⌃" : "⌄"}</button>`;
+  if (t.open) {
+    const list = families.filter((f) => f.kind === t.open);
+    html +=
+      choices("fontKind", ["Gothic", "Mincho"], t.open) +
+      `<div class="fonts">${list
+        .map(
+          ({ name }) =>
+            `<button data-action="fontFamily" data-arg="${name}" class="${name === t.family ? "active" : ""}" ` +
+            `style="font-family:'${name}'">${name}</button>`,
+        )
+        .join("")}</div>`;
+  }
+  const styles = Object.keys(face?.styles ?? {});
+  if (styles.length > 1)
+    html += `<div class="row styles">${styles.map((name) => button(name, "fontStyle", name, name === t.style)).join("")}</div>`;
+  const toggle = (name, on, title) =>
+    button(name, "letters", name, on).replace("<button", `<button title="${title}"`);
+  html +=
+    numbers +
+    choices("letters", ["Left", "Center", "Right"], t.align) +
+    row(
+      toggle("Kerning", t.kerning, "文字の組み合わせごとに、書体が持つ詰め幅を使います"),
+      toggle("Tight kana", t.proportional, "仮名や約物を、文字の形に合わせて詰めます (palt)"),
+    ) +
+    row(
+      toggle(
+        "Ligatures",
+        t.ligatures,
+        "fi などをつながった形にします。Tracking が 0 のときだけ働きます",
+      ),
+    );
+  if (t.busy) html += "<p>書体を読み込んでいます。</p>";
+  else if (t.family && !t.ready && t.gone)
+    html += `<p class="warn">${escape(t.family)} ${escape(t.style)} を読み込めません。形はそのまま使えます。文字を変えるには、別の書体を選んでください。</p>`;
+  if (t.missing) html += `<p class="warn">この書体にない文字: ${escape(t.missing)}</p>`;
+  if (t.chosen && !t.typing) html += pair("Make path", "textToPath", "Split letters", "splitText");
+  return html;
 }
 function contents(s, tool, p, count, options) {
   const fields = (section, index = null) => {
@@ -108,14 +154,17 @@ function contents(s, tool, p, count, options) {
         row(button("Outline stroke", "outline"));
     return section(label, html);
   };
+  const lettered = tool === "text" || s.text.chosen;
+  const letters = lettered ? section("Text", textPanel(s.text, fields("Text"))) : "";
+  if (tool === "text" && !p) return letters;
   if (!p)
     return section(
       "Create",
       pair("Rectangle", "Rectangle", "Ellipse", "Ellipse") + pair("Frame", "Frame", "Pen", "pen"),
     );
   const frame = p.kind === "Frame";
-  let html = "";
-  if (count === 1 && !frame)
+  let html = letters;
+  if (count === 1 && !frame && tool !== "text")
     html += '<button class="variation" data-action="variants">Variation Grid　⇧ G</button>';
   if (tool === "edit") {
     html += section(

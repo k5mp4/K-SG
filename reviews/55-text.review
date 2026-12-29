@@ -1,0 +1,73 @@
+title 文字を入力して形にする
+open text.ksg
+try 半角／全角で日本語入力をオンにし、V → T を押してキャンバスをクリックする。「か」を確定し、半角／全角で英数に戻して A を押す。「かa」になることを確認する。
+try 書体名のボタンで一覧を開き、ゴシック体や明朝体を選ぶ。
+try 文字の間に文字カーソルを置き、Alt ← → で字間を調整する。Enter で改行する。
+try Text の Size や Tracking をドラッグし、Tight kana を切り替える。
+try Esc で確定し、ダブルクリックでもう一度編集する。確定した文字は Ctrl Z 1回で戻る。
+try A で点を編集すると普通のパスになる。Split letters で1文字ずつに分ける。
+font gothic
+size 92
+key t
+demo
+say 変換中の文字も、選んだ書体の形で表示されます
+click 60 160
+type 夜の
+compose とん
+expect text 夜のとん
+compose とんねる
+expect text 夜のとんねる
+shot 1-composing
+type トンネル
+expect text 夜のトンネル
+key enter
+key shift-t
+key y
+key p
+key e
+key space
+type AV
+expect text 夜のトンネル\nType AV
+expect shapes 1
+shot 2-typing
+key escape
+expect selected 1
+shot 3-gothic
+say 入力した文字は、1回の Undo で戻ります
+key ctrl-z
+expect unchanged
+key ctrl-shift-z
+say 書体、大きさ、字間を変えても、文字のままです
+font mincho
+letters tight
+tracking -40
+leading 1.25
+shot 4-mincho
+letters fonts
+type go
+shot 5-fonts
+key escape
+say ダブルクリックで続きを編集します
+double 100 130
+key end
+key shift-left
+shot 6-select
+type ル!
+key left
+key alt-right
+key alt-right
+key alt-right
+expect text 夜のトンネル!\nType AV
+key escape
+say Effects は文字を変えても残ります
+effect bend
+shot 7-bend
+effect remove
+letters split
+expect shapes 13
+shot 8-split
+key ctrl-z
+expect shapes 1
+letters path
+key a
+shot 9-path

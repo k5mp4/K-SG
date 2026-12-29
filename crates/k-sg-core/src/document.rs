@@ -28,6 +28,9 @@ pub struct Item {
     /// The generated shape under a path whose points were edited.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) recipe: Option<Box<recipe::Recipe>>,
+    /// What a path of letters was typed as. Edited points make it a plain path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) text: Option<Box<Text>>,
     /// Lasting numbers of the anchors by element, once they differ from the
     /// numbers of the elements.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -79,6 +82,7 @@ impl Item {
             g2_locks: BTreeSet::new(),
             anchor_kinds: BTreeMap::new(),
             recipe: None,
+            text: None,
             point_ids: vec![],
             symmetry: None,
             kept: vec![],
@@ -123,6 +127,10 @@ impl Item {
                 .recipe
                 .as_ref()
                 .is_none_or(|r| matches!(self.kind, Kind::Path(_)) && r.valid())
+            && self
+                .text
+                .as_ref()
+                .is_none_or(|t| matches!(self.kind, Kind::Path(_)) && t.valid())
             && self.valid_point_ids()
             && self
                 .symmetry

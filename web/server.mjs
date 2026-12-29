@@ -26,6 +26,8 @@ const served = {
   "panels.js": script,
   "review.js": script,
   "feedback.js": script,
+  "fonts.js": script,
+  "typing.js": script,
   "scenes.json": "application/json; charset=utf-8",
   "playground.wasm": "application/wasm",
 };

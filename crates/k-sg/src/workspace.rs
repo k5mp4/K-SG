@@ -19,7 +19,7 @@ impl Layers {
         self.generation = None
     }
     fn sync(&mut self, ed: &Editor) {
-        let generation = (ed.revision(), ed.roots().len());
+        let generation = (ed.revision(), ed.doc().items().count());
         if self.generation == Some(generation) {
             return;
         }
@@ -182,6 +182,7 @@ impl Studio {
         };
         let frame = i.kind.frame();
         let symbol = match *i.made_from().0 {
+            _ if i.text().is_some() => TEXT,
             Kind::Frame { .. } => FRAME,
             Kind::Ellipse => ELLIPSE,
             Kind::Rectangle { .. } => RECT,
@@ -427,6 +428,7 @@ impl Studio {
             (Tool::Width, WIDTH, "W"),
             (Tool::Pan, HAND, "H"),
             (Tool::Pen, PEN, "P"),
+            (Tool::Text, TEXT, "T"),
             (Tool::Frame, FRAME, "F"),
             (Tool::Radial, RADIAL, "S"),
         ] {

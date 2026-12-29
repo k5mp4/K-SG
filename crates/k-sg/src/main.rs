@@ -1,8 +1,15 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 mod files;
 mod icons;
+#[cfg(windows)]
+mod ime;
+#[cfg(not(windows))]
+mod ime {
+    pub fn cancel() {}
+}
 #[cfg(test)]
 mod interaction_tests;
+mod letters;
 mod measure;
 mod paint;
 mod parts;
@@ -51,6 +58,7 @@ enum Tool {
     Pivot,
     Serif,
     Width,
+    Text,
 }
 impl Tool {
     fn name(self) -> &'static str {
@@ -72,6 +80,7 @@ impl Tool {
             Self::Pivot => "Pivot rotate",
             Self::Serif => "Serif",
             Self::Width => "Width",
+            Self::Text => "Text",
         }
     }
     fn shape(self) -> Option<Kind> {
@@ -205,6 +214,7 @@ enum Action {
     Unrelate(Id),
     /// Select what a relation connects.
     RelationShapes(Id),
+    Letters(letters::LetterStep),
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum ProblemStep {
@@ -278,7 +288,7 @@ struct Studio {
     note: String,
     file: Option<PathBuf>,
     title: String,
-    rename: Option<String>,
+    rename: Option<letters::Entry>,
     number: Option<NumberInput>,
     hex: Option<(Channel, String)>,
     comb: bool,
@@ -304,6 +314,7 @@ struct Studio {
     shaping: Option<SymmetryKind>,
     /// Crossing that the pivot tool turns artwork around.
     center: Option<Point>,
+    letters: letters::Letters,
     cache: paint::Cache,
     close_ok: bool,
     initial: bool,
@@ -325,9 +336,22 @@ impl Studio {
         editor.smart = true;
         editor.mirror = true;
         editor.select(Some(3), false);
+        #[cfg(windows)]
+        if w.is_window_active() {
+            ime::install();
+        }
         cx.observe_window_activation(w, |s, w, cx| {
+            #[cfg(windows)]
+            if w.is_window_active() {
+                ime::install();
+            }
             if !w.is_window_active() && !s.scripted() {
                 s.space = false;
+                s.letters.selecting = false;
+                // Come back to the same place, for example with a copied text.
+                if s.editor.typing().is_some() {
+                    return;
+                }
                 s.pen.release();
                 s.abort();
                 cx.notify()
@@ -374,12 +398,14 @@ impl Studio {
             pairing: None,
             shaping: None,
             center: None,
+            letters: Default::default(),
             cache: Default::default(),
             close_ok: false,
             initial: true,
         }
     }
     fn abort(&mut self) {
+        self.letters.selecting = false;
         self.editor.cancel();
         self.carried = None;
         self.pairing = None;
@@ -651,6 +677,7 @@ impl Studio {
                     | Action::Strength(..)
                     | Action::Unrelate(_)
                     | Action::RelationShapes(_)
+                    | Action::Letters(_)
             ) {
                 if self.pen.nodes().len() >= 2 && !self.finish_pen(false) {
                     cx.notify();
@@ -659,8 +686,14 @@ impl Studio {
                 self.pen = Pen::default()
             }
         }
+        if self.typing_undo(&a) {
+            cx.notify();
+            return;
+        }
         let shaping = self.shaping;
-        self.abort();
+        if !self.goes_on_typing(&a) {
+            self.abort()
+        }
         if !matches!(
             a,
             Action::Zoom(_)
@@ -1113,6 +1146,11 @@ impl Studio {
                 }
             }
             Action::Part(a) => self.part_action(a),
+            Action::Letters(step) => {
+                if let Err(msg) = self.letter_step(step) {
+                    self.note = msg.into()
+                }
+            }
             Action::Collapse(id) => self.layers.toggle(id),
             Action::Visibility(id) => self.editor.toggle_visible(id),
             Action::Palette => self.palette = !self.palette,
@@ -1143,7 +1181,7 @@ impl Studio {
 
             Action::Rename => {
                 if self.editor.primary().is_some() {
-                    self.rename = Some(String::new())
+                    self.rename = Some(Default::default())
                 }
             }
         }
@@ -1173,6 +1211,11 @@ impl Studio {
         }
         if self.tool != Tool::Width {
             self.editor.clear_width_selection();
+        }
+        if self.tool == Tool::Text {
+            self.prepare_letters()
+        } else if self.editor.typing().is_some() {
+            self.editor.finish_typing();
         }
     }
     /// Recompute crossings when needed, and keep one of them as the center.
@@ -1250,6 +1293,11 @@ impl Studio {
             .filter(|&id| !self.editor.item(id).kind.frame())
     }
     fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        // On Windows GPUI translates unhandled keys into IME input. Keep
+        // shortcuts out of the composition without disabling the IME toggle.
+        if cfg!(windows) && !self.accepts_text() && e.keystroke.key.len() == 1 {
+            cx.stop_propagation();
+        }
         if self.scripted() {
             return;
         }
@@ -1319,25 +1367,22 @@ impl Studio {
         if let Some(name) = &mut self.rename {
             match key {
                 "enter" => {
-                    self.editor.command(Command::Rename(name.clone()));
+                    self.editor.command(Command::Rename(name.text.clone()));
                     self.rename = None
                 }
                 "escape" => self.rename = None,
                 "backspace" => {
                     name.pop();
                 }
-                "space" => name.push(' '),
-                _ => {
-                    if !ctrl && name.len() < 100 {
-                        if let Some(s) = &e.keystroke.key_char {
-                            name.push_str(s)
-                        } else if key.len() == 1 {
-                            name.push_str(key)
-                        }
-                    }
-                }
+                // Characters go on to the input method.
+                _ if !ctrl => return,
+                _ => (),
             }
+            cx.stop_propagation();
             cx.notify();
+            return;
+        }
+        if self.letter_key(e, w, cx) {
             return;
         }
         if key == "escape" {
@@ -1598,6 +1643,18 @@ impl Studio {
                     Action::Range(Some(if key == "]" { RANGE } else { 1. / RANGE }))
                 }
                 "enter" if self.tool == Tool::Build => Action::Divide,
+                "enter" if self.tool == Tool::Select => {
+                    let Some(id) = self.editor.curve_id() else {
+                        return;
+                    };
+                    if self.editor.item(id).text().is_none() {
+                        return;
+                    }
+                    self.type_in(id, None);
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
                 "m" if m.shift => Action::Tool(Tool::Build),
                 "r" if m.shift => Action::Tool(Tool::Pivot),
                 "s" if m.shift => Action::Tool(Tool::Serif),
@@ -1609,6 +1666,7 @@ impl Studio {
                 "v" => Action::Tool(Tool::Select),
                 "a" => Action::Tool(Tool::Direct),
                 "p" => Action::Tool(Tool::Pen),
+                "t" => Action::Tool(Tool::Text),
                 "f" => Action::Tool(Tool::Frame),
                 "r" => Action::Tool(Tool::Rect),
                 "e" => Action::Tool(Tool::Ellipse),
@@ -1666,6 +1724,8 @@ impl Studio {
             if let Err(msg) = self.editor.press_mark(id, sign) {
                 self.note = msg.into()
             }
+        } else if self.tool == Tool::Text {
+            self.press_letters(q, e, cx)
         } else if matches!(self.tool, Tool::Select | Tool::Direct)
             && !(e.modifiers.alt || e.modifiers.shift)
             && self.editor.press_axis(q, self.camera.zoom)
@@ -1719,6 +1779,12 @@ impl Studio {
         {
             // Each double click goes one group deeper, and then to the points.
             self.hover = None
+        } else if self.tool == Tool::Select
+            && e.click_count >= 2
+            && !(e.modifiers.alt || e.modifiers.shift)
+            && let Some(id) = self.editor.text_at(q, self.camera.zoom)
+        {
+            self.type_in(id, Some(q))
         } else if self.tool == Tool::Direct
             || (self.tool == Tool::Select
                 && e.modifiers.alt
@@ -1808,6 +1874,12 @@ impl Studio {
             cx.notify();
             return;
         }
+        if self.letters.selecting {
+            self.cursor = self.world(p);
+            self.editor.type_press(self.cursor, true);
+            cx.notify();
+            return;
+        }
         if !self.view.contains(p) && self.pan.is_none() && !self.editor.dragging() {
             let crossings = matches!(self.tool, Tool::Build | Tool::Pivot | Tool::Serif);
             // The highlighted part and the direction of O follow the pointer, so
@@ -1888,6 +1960,11 @@ impl Studio {
             let busy = self.editor.width_handle_at(q, radius).is_some()
                 || self.editor.width_spine_at(q, radius).is_some();
             self.hover = if busy { None } else { self.shape_at(q) };
+        } else if self.tool == Tool::Text {
+            self.hover = self
+                .editor
+                .text_at(self.cursor, self.camera.zoom)
+                .filter(|_| self.editor.typing().is_none());
         } else if self.tool == Tool::Select {
             self.hot = self.editor.handle_at(self.cursor, self.camera.zoom);
             self.hover = if self.hot.is_none()
@@ -1919,6 +1996,7 @@ impl Studio {
                 0.,
             );
         }
+        self.letters.selecting = false;
         self.pen.release();
         if let Some((handle, _)) = self.pairing.take() {
             // Canceling the press brings the previous selection back.
@@ -1956,7 +2034,7 @@ impl Studio {
             self.scrub = None;
             if !matches!(
                 self.tool,
-                Tool::Direct | Tool::Build | Tool::Pivot | Tool::Serif | Tool::Width
+                Tool::Direct | Tool::Build | Tool::Pivot | Tool::Serif | Tool::Width | Tool::Text
             ) {
                 self.tool = Tool::Select;
             }
@@ -2046,6 +2124,7 @@ fn main() {
         eprintln!("{e}");
         std::process::exit(2)
     });
+    letters::read_ahead();
     // Taking pictures must not interrupt typing in another window.
     let quiet = review.as_ref().is_some_and(|r| r.capture);
     Application::new()
@@ -2090,7 +2169,8 @@ fn main() {
                             return true;
                         };
                         let s = view.read(cx);
-                        if (!s.editor.dirty() && !s.pen.active()) || s.close_ok {
+                        let typed = s.editor.typing().is_some_and(|t| t.count() > 0);
+                        if (!s.editor.dirty() && !s.pen.active() && !typed) || s.close_ok {
                             return true;
                         }
                         let answer = w.prompt(

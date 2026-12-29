@@ -1,5 +1,7 @@
 //! The host reads the UTF-8 snapshot before the next call.
 use k_sg_core::*;
+#[path = "playground/letters.rs"]
+mod letters;
 #[path = "playground/studio.rs"]
 mod studio;
 use serde_json::{Value, json};

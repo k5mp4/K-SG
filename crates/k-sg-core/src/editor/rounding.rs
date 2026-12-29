@@ -22,6 +22,7 @@ impl Item {
         let (kind, rect) = normalize_path(&rounded)?;
         // An arc adds anchors that the numbers of a shape do not know.
         self.recipe = None;
+        self.text = None;
         self.anchor_kinds = track.kinds(&self.anchor_kinds, &rounded);
         if old.elements().len() != rounded.elements().len() {
             self.serifs = serif::transfer(&self.serifs, old, &rounded, 1e-7)
@@ -116,6 +117,10 @@ impl Editor {
         for &id in self.selected() {
             let i = self.item(id);
             if self.hidden(id) || direct && !alone {
+                continue;
+            }
+            // Letters stay letters until their points are edited on purpose.
+            if !direct && i.text.is_some() {
                 continue;
             }
             // From the outside, a copy only changes its place and colors.

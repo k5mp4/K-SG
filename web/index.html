@@ -61,6 +61,14 @@
     </aside>
     <main>
       <canvas aria-label="図形とベジェ曲線の編集"></canvas>
+      <textarea
+        id="letters"
+        aria-label="文字の入力"
+        autocapitalize="off"
+        autocomplete="off"
+        spellcheck="false"
+        tabindex="-1"
+      ></textarea>
       <div id="script" hidden>
         <p></p>
         <p class="key"></p>
@@ -89,6 +97,9 @@
               <path d="m3 3 14 4 2 7-5 5-7-2Z M3 3l7 7m4 9 2 2 5-5-2-2" />
               <circle cx="11.5" cy="11.5" r="2" />
             </svg>
+          </button>
+          <button id="text" title="Text (T)">
+            <svg viewBox="0 0 24 24"><path d="M5 8V4h14v4M12 4v16M9 20h6" /></svg>
           </button>
           <button id="pan" title="Pan (Space)">
             <svg viewBox="0 0 24 24">

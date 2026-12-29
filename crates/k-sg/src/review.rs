@@ -57,6 +57,12 @@ enum Step {
     Handles(usize),
     Unchanged,
     Fill(u32),
+    /// Hand over letters like an input method. True leaves them marked.
+    Type(String, bool),
+    /// A sans serif or serif font with Japanese letters, and its style.
+    Font(bool, String),
+    Letters(letters::LetterStep),
+    Content(String),
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum BlendStep {
@@ -340,6 +346,39 @@ impl Scene {
                     steps.push(Step::SetField(Field::Serif(end, param), value))
                 }
                 "effects" => steps.push(Step::AddEffect),
+                "type" | "compose" => steps.push(Step::Type(rest.into(), word == "compose")),
+                "font" => {
+                    let (name, style) = rest.split_once(' ').unwrap_or((rest, "Regular"));
+                    let serif = match name {
+                        "gothic" => false,
+                        "mincho" => true,
+                        _ => return Err(fail("gothic or mincho")),
+                    };
+                    steps.push(Step::Font(serif, style.into()))
+                }
+                "size" | "tracking" | "leading" => {
+                    let value = rest.parse().map_err(|_| fail("value"))?;
+                    let field = match word {
+                        "size" => Field::FontSize,
+                        "tracking" => Field::Tracking,
+                        _ => Field::Leading,
+                    };
+                    steps.push(Step::SetField(field, value))
+                }
+                "letters" => {
+                    use letters::LetterStep::*;
+                    steps.push(Step::Letters(match rest {
+                        "fonts" => Pick,
+                        "left" => Set(TextEdit::Align(TextAlign::Left)),
+                        "center" => Set(TextEdit::Align(TextAlign::Center)),
+                        "right" => Set(TextEdit::Align(TextAlign::Right)),
+                        "tight" => Set(TextEdit::Proportional(true)),
+                        "loose" => Set(TextEdit::Proportional(false)),
+                        "path" => MakePath,
+                        "split" => Split,
+                        _ => return Err(fail("unknown letters step")),
+                    }))
+                }
                 "effect" => {
                     let (what, k) = rest.split_once(' ').unwrap_or((rest, "0"));
                     let k: usize = k.parse().map_err(|_| fail("place"))?;
@@ -381,6 +420,8 @@ impl Scene {
                 }
                 "expect" => steps.push(match rest.split_once(' ') {
                     None if rest == "unchanged" => Step::Unchanged,
+                    // Line breaks are written as \n.
+                    Some(("text", v)) => Step::Content(v.replace("\\n", "\n")),
                     Some(("relations", n)) => {
                         Step::Relations(n.parse().map_err(|_| fail("count"))?)
                     }
@@ -901,6 +942,23 @@ impl Player<'_> {
                     found
                         .is_none_or(|v| (v - n).abs() > 0.01)
                         .then(|| format!("expected a handle at {n}°, found {found:?}"))
+                }),
+                Step::Type(text, marked) => {
+                    self.read(|s| s.type_scripted(&text, marked));
+                }
+                Step::Font(serif, style) => {
+                    if let Some(Err(why)) = self.read(|s| s.script_font(serif, &style)) {
+                        self.check(|_| Some(why.into()))
+                    }
+                }
+                Step::Letters(step) => {
+                    if let Some(Err(why)) = self.read(|s| s.letter_step(step)) {
+                        self.check(|_| Some(why.into()))
+                    }
+                }
+                Step::Content(text) => self.check(|s| {
+                    let found = s.editor.letters().0.content;
+                    (found != text).then(|| format!("expected the text {text}, found {found}"))
                 }),
                 Step::Unchanged => self.check(|s| {
                     let r = s.review.as_ref()?;

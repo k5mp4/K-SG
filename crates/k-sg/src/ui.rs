@@ -1479,6 +1479,7 @@ impl Studio {
                 ("Select", "V"),
                 ("Direct selection", "A"),
                 ("Pen", "P"),
+                ("Text", "T"),
                 ("Shape builder", "Shift M"),
                 ("Pivot rotate", "Shift R"),
                 ("Serif", "Shift S"),
@@ -1516,7 +1517,7 @@ impl Studio {
         let group = self.editor.selected_group();
         let one = count == 1 || group.is_some();
         let name = if let Some(name) = &self.rename {
-            format!("{name}│")
+            format!("{}│", name.text)
         } else if let Some(g) = group {
             self.editor.doc().groups()[&g].name.clone()
         } else if one {
@@ -1580,8 +1581,11 @@ impl Studio {
             },
             _ => panel,
         };
+        if self.shows_letters() {
+            panel = panel.child(self.letters_panel(cx))
+        }
         let Some(item) = item else {
-            return panel.child(self.shortcuts());
+            return panel.when(self.tool != Tool::Text, |b| b.child(self.shortcuts()));
         };
         let count = self.editor.selected().len();
         if count == 1 && !item.kind.frame() && item.group.is_none() {
@@ -1785,6 +1789,7 @@ impl Render for Studio {
             self.shaping = None
         }
         self.sync_crossings();
+        self.load_fonts();
         if self.tool == Tool::Direct {
             self.editor.refresh_symmetry()
         }
@@ -1872,6 +1877,8 @@ impl Render for Studio {
             } else {
                 CursorStyle::Crosshair
             }
+        } else if self.tool == Tool::Text {
+            CursorStyle::IBeam
         } else if self.tool != Tool::Select {
             CursorStyle::Crosshair
         } else if self.turn_cursor(w).is_some() {
@@ -1906,6 +1913,7 @@ impl Render for Studio {
                     }
                 });
                 entity.update(cx, |s, cx| {
+                    s.listen(b, w, cx);
                     s.draw(w, cx, b);
                     s.draw_turn_cursor(w);
                     s.draw_script_pointer(w, cx)
@@ -2058,6 +2066,8 @@ impl Render for Studio {
             "Alt で中心から作成   ·   Shift で縦横同寸   ·   Esc で取り消し"
         } else if self.editor.dragging() {
             "離すと確定   ·   Esc で取り消し"
+        } else if self.tool == Tool::Text {
+            self.letters_hint()
         } else if self.tool == Tool::Serif {
             if self.editor.serif_edges().is_empty() {
                 "辺をクリックして端の形を付ける   ·   辺や面をドラッグで移動   ·   余白から囲んで選択   ·   Esc で終了"
@@ -2129,6 +2139,13 @@ impl Render for Studio {
             } else {
                 "金色の点をドラッグして変形   ·   数値はダブルクリックで入力"
             }
+        } else if self.tool == Tool::Select
+            && self
+                .editor
+                .curve_id()
+                .is_some_and(|id| self.editor.item(id).text().is_some())
+        {
+            "ダブルクリックか Enter で文字を編集   ·   A で点を編集   ·   Alt＋ドラッグで複製"
         } else if self.tool == Tool::Select && self.editor.primary().is_some() {
             // The direction follows the pointer, so tell it before the key.
             if self.flips_vertically() {

@@ -169,7 +169,21 @@ export function renderCanvas(canvas, state, view) {
     stroke(d, "#9a4dff44", 7);
     stroke(d, "#9a4dff", 1.75);
   }
-  if (tool === "pen") {
+  if (tool === "text") {
+    stroke(look.text, accent, 1.35);
+    const t = s.text.typing;
+    if (!t) for (const p of state.paths) if (p.selected && p.text) stroke(p.d, accent, 1.35);
+    ctx.fillStyle = accent + "3c";
+    for (const corners of t?.selected ?? []) {
+      ctx.beginPath();
+      for (const p of corners) ctx.lineTo(...p);
+      ctx.fill();
+    }
+    const bar = ([a, b], size) => stroke(`M${a}L${b}`, accent, size);
+    // 変換中の文字には下線を引く。
+    for (const mark of t?.marked ?? []) bar(mark, 2);
+    if (t) bar(t.caret, 1.75);
+  } else if (tool === "pen") {
     stroke(state.draft, accent, 2);
     for (const [x, y, u, v, a, b] of state.nodes) {
       if (x === u && y === v) continue;

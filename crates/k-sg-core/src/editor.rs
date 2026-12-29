@@ -27,12 +27,14 @@ pub use serif::{SerifEdge, SerifHandle};
 mod axis;
 mod shape;
 mod symmetry;
+mod text;
 use crate::symmetry::Lead;
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
 };
 pub use symmetry::Mirroring;
+pub use text::{TextEdit, TextKey, Typing, TypingView};
 
 #[derive(Clone, Default)]
 struct State {
@@ -104,6 +106,14 @@ pub enum Field {
     /// Of the symmetry that a shape keeps.
     AxisAngle,
     SymmetryCount,
+    /// Height of one em of a text.
+    FontSize,
+    /// Space behind every letter, in thousandths of the size.
+    Tracking,
+    /// Distance of the baselines, in units of the size.
+    Leading,
+    /// A place on an axis of a variable font, counted from the first.
+    FontAxis(usize),
 }
 #[derive(Clone, Debug)]
 pub enum Command {
@@ -198,6 +208,10 @@ impl Item {
         use Field::*;
         if self.recipe.as_ref().is_some_and(|r| r.owns(f)) {
             self.remake(|i| i.change(f, v));
+            return;
+        }
+        if f.letters() {
+            self.change_letters(f, v);
             return;
         }
         match (f, &mut self.kind) {
@@ -400,6 +414,10 @@ pub struct Editor {
     /// The rotation of the current edit.
     turned: Option<shape::Turned>,
     ties: relations::Ties,
+    typing: Option<Box<Typing>>,
+    /// How the next text is set.
+    letters: Text,
+    letter_size: Option<f64>,
 }
 impl Editor {
     pub fn new(doc: Document) -> Self {
@@ -678,6 +696,7 @@ impl Editor {
         let before = std::mem::replace(&mut i.rect, r - offset);
         i.carry(before, Affine::IDENTITY);
         i.recipe = recipe;
+        i.text = None;
         if let Some(old_path) = old_world_path
             && old_path.segments().count() != data.segments().count()
         {
@@ -1432,6 +1451,7 @@ impl Editor {
         }
     }
     pub fn begin_scrub(&mut self, f: Field, v: f64) {
+        self.finish_typing();
         if f == Field::Points {
             self.begin_points()
         }
@@ -2158,6 +2178,7 @@ impl Editor {
         self.drag = Some(d);
     }
     pub fn cancel(&mut self) {
+        self.finish_typing();
         self.detail = None;
         self.turned = None;
         self.forget_ties();
@@ -2426,6 +2447,13 @@ impl Editor {
         }
     }
     pub fn command(&mut self, cmd: Command) {
+        if let Command::Set(f, v) = cmd
+            && f.letters()
+            && (self.typing.is_some() || self.selected().is_empty())
+        {
+            self.set_letter_number(f, v);
+            return;
+        }
         self.cancel();
         if let Command::Set(f @ (Field::HandleAngle | Field::HandleLength), v) = cmd {
             self.set_handles(f, v);

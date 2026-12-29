@@ -42,6 +42,11 @@ cargo run --locked -p k-sg -- --review-capture
 | `wheel N` | ポインターの位置でホイールを N 目盛り回す。正の値で拡大 |
 | `shot 名前` | 画像を保存 |
 | `expect shapes N` | フレームを除く図形数 |
+| `type 文` / `compose 文` | 日本語入力の代わりに文字を渡す。`compose` は変換中のままにし、次の `type` か `compose` で置き換わる |
+| `font gothic` / `font mincho Bold` | 書体を変える。GPUI 版は游ゴシックと游明朝（なければ BIZ UD など）、ブラウザ版は Noto Sans JP と Noto Serif JP |
+| `size N` / `tracking N` / `leading N` | 文字の Size、Tracking、Leading を設定。右パネルと同じ処理を直接呼ぶ |
+| `letters 操作` | 右パネルの Text のボタン。`fonts`（一覧の開閉）、`left`、`center`、`right`、`tight`、`loose`、`path`、`split` |
+| `expect text 文` | 入力中か選択中の文字。改行は `\n` と書く |
 | `anchors N` | 選択中のパスの頂点数を変更。右パネルの Count と同じ処理を直接呼ぶ |
 | `angle N` / `length N` | 選択中のハンドルの角度 / 長さを設定。右パネルの Angle、Length と同じ処理を直接呼ぶ |
 | `width N` / `align inside` | 選択中の線の太さ / 位置（`inside`、`center`、`outside`）を設定。右パネルと同じ処理を直接呼ぶ |
@@ -85,9 +90,12 @@ cargo run --locked -p k-sg -- --review-capture
 node web/check.mjs            # 全場面
 node web/check.mjs 4-pivot    # 1場面
 node --test web/server.test.mjs
+node --test web/typing.test.mjs   # 文字の入力
 ```
 
 check.mjs は画面を出さずに Chrome か Edge を起動し、demo を待ち時間なしで再生して `expect` を確かめる。`shot` の画像は `target/web-review/` に保存する。ほかのブラウザを使うときは環境変数 `BROWSER` に実行ファイルを指定する。合成した入力なので、実機でのマウスやタッチの確認の代わりにはならない。
+
+typing.test.mjs は、キー、クリック、日本語変換のイベントを Chrome に送り、文字の入力を確かめる。台本の `type` はブラウザの入力欄を通らないため、分けている。文字の場面とこのテストは Google Fonts から書体を読むので、通信が必要。
 
 `effects` は GPUI 版の一覧を開閉する行で、ブラウザ版では何もしない。
 

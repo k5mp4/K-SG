@@ -22,7 +22,7 @@ pub extern "C" fn input(len: usize) -> *mut u8 {
 fn color(c: u32) -> String {
     format!("#{c:06x}")
 }
-fn point(p: Point) -> [f64; 2] {
+pub fn point(p: Point) -> [f64; 2] {
     [p.x, p.y]
 }
 
@@ -33,7 +33,7 @@ pub fn paths(e: &Editor) -> Vec<Value> {
         let a=i.appearance;
         let sides:Vec<_>=ev.sides().iter().map(|s|json!([s.area.to_svg(),color(s.color(i.fill.unwrap_or_default()))])).collect();
         json!({
-            "id":id,"name":i.name,"kind":i.kind.name(),"parent":i.parent,"group":i.group,
+            "id":id,"name":i.name,"kind":i.kind.name(),"text":i.text().is_some(),"parent":i.parent,"group":i.group,
             "hidden":e.hidden(id),"selected":e.selected().contains(&id),
             "rect":rect(ev.rect),"clip":e.clip(id).map(rect),"mask":e.is_mask(id),
             "d":ev.outline().to_svg(),"source":ev.is_deformed().then(||ev.path.to_svg()),
@@ -47,9 +47,11 @@ pub fn paths(e: &Editor) -> Vec<Value> {
 }
 
 // Numeric inputs and scrubbing use the same field definitions.
-type Number = (Field, &'static str, &'static str, f64, f64);
-fn numbers(e: &Editor) -> Vec<Number> {
-    let Some(id) = e.primary() else { return vec![] };
+pub type Number = (Field, &'static str, &'static str, f64, f64);
+pub fn numbers(e: &Editor) -> Vec<Number> {
+    let Some(id) = e.primary() else {
+        return letters::numbers(e);
+    };
     let i = e.item(id);
     let mut out = Vec::new();
     let mut add = |section, label, f, value, step| out.push((f, section, label, value, step));
@@ -238,6 +240,7 @@ fn numbers(e: &Editor) -> Vec<Number> {
         i.appearance.stroke_alpha,
         0.01,
     );
+    out.extend(letters::numbers(e));
     out
 }
 
@@ -352,7 +355,7 @@ pub fn panel(e: &Editor, z: f64, cursor: Point) -> Value {
         "edits":item.and_then(|i|i.point_edits()),"kind":e.selected_kind().flatten().map(|k|k.name()),
         "order":e.visible(Rect::new(-1e10,-1e10,1e10,1e10)),
         "widths":widths,"widthPreview":e.width_preview().map(|w|w.spine.to_svg()),
-        "serif":serif,"edges":edges,"style":e.serif_style().name(),"problems":problems
+        "text":letters::panel(e),"serif":serif,"edges":edges,"style":e.serif_style().name(),"problems":problems
     });
     if cursor.is_finite() {
         result["edge"] = json!(e.serif_edge_at(cursor, z).map(|s| s.line.to_svg()));
@@ -505,6 +508,10 @@ fn overlay(e: &Editor, tool: &str, at: Point, z: f64, shift: bool, alt: bool) ->
                 let all = std::iter::once(base).chain(others);
                 out["pair"] = json!(all.filter_map(place).collect::<Vec<_>>());
             }
+        }
+        "text" if e.typing().is_none() => {
+            let hover = e.text_at(at, z);
+            out["text"] = json!(hover.map(|id| e.eval(id).outline().to_svg()));
         }
         "select" => {
             let near = idle && !alt && !shift && e.turn_at(at, z);
@@ -682,8 +689,11 @@ fn variants(e: &mut Editor, op: &str, n: usize, v: f64) -> Result<Value, String>
     })
 }
 
-fn run(e: &mut Editor, args: &Value) -> Result<Value, String> {
+pub fn run(e: &mut Editor, args: &Value) -> Result<Value, String> {
     let op = args[0].as_str().unwrap_or_default();
+    if let Some(result) = letters::run(e, op, args) {
+        return result;
+    }
     let label = args[1].as_str().unwrap_or_default();
     let n = args[1].as_u64().unwrap_or_default() as usize;
     let v = args[2].as_f64().unwrap_or_default();

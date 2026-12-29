@@ -292,7 +292,8 @@ impl Item {
         self.anchor_kinds.clear();
         self.kept.clear();
         self.symmetry = None;
-        self.recipe = None
+        self.recipe = None;
+        self.text = None
     }
     /// The recipe after an edit of the outline, which is in the coordinates of
     /// the item. None if the anchors are no longer the generated ones.

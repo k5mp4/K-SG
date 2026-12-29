@@ -632,6 +632,9 @@ impl Item {
         if let Some(r) = &mut self.recipe {
             r.frame = by * r.frame
         }
+        if let Some(t) = &mut self.text {
+            t.frame = by * t.frame
+        }
         self.symmetry = self.symmetry.map(|a| a.moved(by).turned(motion));
         for k in &mut self.kept {
             k.at = by * k.at

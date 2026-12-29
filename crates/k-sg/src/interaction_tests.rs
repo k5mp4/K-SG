@@ -1081,6 +1081,130 @@ fn relation_events(view: &gpui::Entity<Studio>, w: &mut Window, cx: &mut App) {
     assert_eq!(doc(cx), before);
 }
 
+/// Typing the way an input method on Windows calls the window.
+fn letter_events(view: &gpui::Entity<Studio>, w: &mut Window, cx: &mut App) {
+    use gpui::EntityInputHandler;
+    let mut e = Editor::default();
+    e.create(Point::ZERO, Kind::Ellipse, INK);
+    e.drag_to(Point::new(400., 200.), false, 0.);
+    e.finish();
+    e.select(None, false);
+    let before = e.doc().clone();
+    view.update(cx, |s, _| {
+        s.editor = e;
+        s.tool = Tool::Select;
+        s.fit(false);
+    });
+    let key = |k: &str, w: &mut Window, cx: &mut App| {
+        w.dispatch_keystroke(gpui::Keystroke::parse(k).unwrap(), cx);
+    };
+    let click = |p: Point, count: usize, w: &mut Window, cx: &mut App| {
+        let position = view.update(cx, |s, _| {
+            let p = s.view.center() + s.camera.screen(p).to_vec2();
+            point(px(p.x as f32), px(p.y as f32))
+        });
+        let down = MouseDownEvent {
+            button: MouseButton::Left,
+            position,
+            click_count: count,
+            ..Default::default()
+        };
+        let up = MouseUpEvent {
+            button: MouseButton::Left,
+            position,
+            click_count: count,
+            modifiers: Default::default(),
+        };
+        view.update(cx, |s, cx| {
+            s.down(&down, w, cx);
+            s.up(&up, w, cx)
+        })
+    };
+    let content = |cx: &App| {
+        let typing = view.read(cx).editor.typing();
+        typing.map(|t| t.content().to_owned())
+    };
+    key("t", w, cx);
+    assert!(view.read(cx).tool == Tool::Text);
+    // A click without letters changes nothing.
+    click(Point::new(20., 230.), 1, w, cx);
+    assert_eq!(content(cx).as_deref(), Some(""));
+    key("escape", w, cx);
+    assert!(view.read(cx).tool == Tool::Select);
+    assert_eq!(*view.read(cx).editor.doc(), before);
+    assert!(!view.read(cx).editor.can_redo());
+
+    key("t", w, cx);
+    click(Point::new(20., 230.), 1, w, cx);
+    view.update(cx, |s, cx| {
+        s.replace_and_mark_text_in_range(None, "か𠮷", Some(3..3), w, cx);
+        assert_eq!(s.marked_text_range(w, cx), Some(0..3));
+        let selected = s.selected_text_range(false, w, cx).unwrap();
+        assert_eq!(selected.range, 3..3);
+        // The candidates appear at the caret, on the canvas.
+        let area = Bounds::default();
+        let a = s.bounds_for_range(0..0, area, w, cx).unwrap();
+        let b = s.bounds_for_range(3..3, area, w, cx).unwrap();
+        assert!(s.view.contains(pt(a.origin)) && a.origin.x < b.origin.x);
+        s.replace_text_in_range(None, "家", w, cx);
+        assert_eq!(s.marked_text_range(w, cx), None);
+        // A canceled composition leaves nothing.
+        s.replace_and_mark_text_in_range(None, "ぞく", None, w, cx);
+        s.replace_text_in_range(None, "", w, cx);
+        assert_eq!(s.text_for_range(0..9, &mut None, w, cx).unwrap(), "家");
+    });
+    // Keys of other tools do not act on typed letters.
+    key("enter", w, cx);
+    view.update(cx, |s, cx| s.replace_text_in_range(None, "AB", w, cx));
+    key("left", w, cx);
+    key("backspace", w, cx);
+    assert_eq!(content(cx).as_deref(), Some("家\nB"));
+    key("ctrl-z", w, cx);
+    assert_eq!(content(cx).as_deref(), Some("家\nAB"));
+    key("ctrl-shift-z", w, cx);
+    key("ctrl-a", w, cx);
+    key("delete", w, cx);
+    assert_eq!(content(cx).as_deref(), Some(""));
+    key("ctrl-z", w, cx);
+    key("escape", w, cx);
+    assert_eq!(content(cx), None);
+    assert_ne!(*view.read(cx).editor.doc(), before);
+    key("ctrl-z", w, cx);
+    assert_eq!(*view.read(cx).editor.doc(), before);
+    key("ctrl-shift-z", w, cx);
+    // Two clicks go back into the letters, and outside ends typing.
+    let at = |cx: &App| {
+        let ed = &view.read(cx).editor;
+        let item = ed.doc().items().find(|i| i.text().is_some()).unwrap();
+        ed.eval(item.id).rect.center()
+    };
+    let p = at(cx);
+    click(p, 1, w, cx);
+    click(p, 2, w, cx);
+    assert_eq!(content(cx).as_deref(), Some("家\nB"));
+    click(Point::new(390., 10.), 1, w, cx);
+    assert_eq!(content(cx), None);
+    key("f2", w, cx);
+    view.update(cx, |s, cx| {
+        s.replace_and_mark_text_in_range(None, "なまえ", None, w, cx);
+        assert_eq!(s.marked_text_range(w, cx), Some(0..3));
+        s.replace_text_in_range(None, "名前", w, cx);
+        assert_eq!(s.rename.as_ref().unwrap().text, "名前");
+    });
+    key("escape", w, cx);
+    // The search of the list takes the letters while it is open.
+    view.update(cx, |s, cx| {
+        s.act(Action::Letters(letters::LetterStep::Pick), w, cx);
+        s.replace_and_mark_text_in_range(None, "ご", None, w, cx);
+        s.replace_text_in_range(None, "ゴシ", w, cx);
+        assert_eq!(s.marked_text_range(w, cx), None);
+        assert_eq!(s.selected_text_range(false, w, cx).unwrap().range, 2..2)
+    });
+    key("escape", w, cx);
+    key("escape", w, cx);
+    assert!(view.read(cx).tool == Tool::Select)
+}
+
 #[test]
 #[ignore = "opens a GPUI test window on a graphical desktop"]
 fn captured_motion_outside_window() {
@@ -1121,6 +1245,7 @@ fn captured_motion_outside_window() {
                     serif_events(&test, w, cx);
                     tension_events(&test, w, cx);
                     relation_events(&test, w, cx);
+                    letter_events(&test, w, cx);
                     passed.store(true, Ordering::Relaxed);
                     cx.quit()
                 })

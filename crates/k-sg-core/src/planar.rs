@@ -370,6 +370,30 @@ pub(crate) fn union(pieces: &[BezPath], limit: Option<(&BezPath, bool)>) -> Opti
     Some(planar.outline(|r| chosen[r]))
 }
 
+/// The outline of areas that each follow the nonzero rule, for painting with the
+/// even-odd rule. None if they already look the same, or are too complex.
+pub(crate) fn even(pieces: &[&BezPath]) -> Option<BezPath> {
+    let sources: Vec<_> = pieces
+        .iter()
+        .map(|path| Source { path, filled: true })
+        .collect();
+    let planar = Planar::new(&sources)?;
+    let mut differs = false;
+    let chosen: Vec<_> = planar
+        .regions
+        .iter()
+        .map(|r| {
+            r.probe.is_some_and(|p| {
+                let turns = || pieces.iter().map(|path| winding(path, p));
+                let inside = turns().any(|t| t != 0);
+                differs |= inside != (turns().sum::<i32>() % 2 != 0);
+                inside
+            })
+        })
+        .collect();
+    differs.then(|| planar.outline(|r| chosen[r]))
+}
+
 impl Planar {
     pub fn new(sources: &[Source]) -> Option<Self> {
         let count: usize = sources.iter().map(|s| s.path.elements().len()).sum();

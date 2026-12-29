@@ -36,6 +36,7 @@ pub const PIVOT: &str =
 pub const SERIF: &str = "M2 6C6 6 8 7 8 12V21H16V12C16 7 18 6 22 6L20 3H4Z";
 pub const WIDTH: &str =
     "M3 12C6 4 10 4 12 10C14 16 18 16 21 12M3 12C6 20 10 20 12 14C14 8 18 8 21 12M9 4V20M15 8V16";
+pub const TEXT: &str = "M4 7V4H20V7M12 4V20M8.5 20H15.5";
 pub const LOGO: &str = "M2 2H8V22H2ZM9 12L16 2H23L16 12L23 22H16Z";
 /// GPUI rasterizes these static glyphs once per size and DPI into its sprite atlas.
 pub struct Icons;

@@ -82,7 +82,7 @@ rustup target add wasm32-unknown-unknown
 node web/server.mjs
 ```
 
-[ブラウザで開く](http://127.0.0.1:7812/)。Rust、`reviews/` の台本や図形を変更したら `web/build.ps1` で再ビルドします。配信に必要なのは web 内の index.html、style.css、app.js、canvas.js、panels.js、review.js、feedback.js と、生成した playground.wasm、scenes.json です。プロジェクトの読み書きはありません。再読み込みで初期状態に戻ります。
+[ブラウザで開く](http://127.0.0.1:7812/)。Rust、`reviews/` の台本や図形を変更したら `web/build.ps1` で再ビルドします。配信に必要なのは web 内の index.html、style.css、app.js、canvas.js、panels.js、review.js、feedback.js、fonts.js、typing.js と、生成した playground.wasm、scenes.json です。プロジェクトの読み書きはありません。再読み込みで初期状態に戻ります。文字を使うと、選んだ書体のファイルを利用者のブラウザが Google Fonts から直接読み込みます。
 
 起動時は GPUI 版と同じ Symbol studies が開きます。左上のメニューで Bézier に切り替えると波形を編集できます。New で空のキャンバスから始めます。右上の Start tutorial から、操作レビューと同じ場面を順に試せます。http://127.0.0.1:7812/#51-variations のように場面の名前を付けると、その場面から始まります。
 

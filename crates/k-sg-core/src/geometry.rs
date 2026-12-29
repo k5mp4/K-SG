@@ -172,6 +172,8 @@ impl Kind {
             Self::Path(_) => "Path",
         }
     }
+    /// The most elements of one path.
+    pub(crate) const ELEMENTS: usize = 20_000;
     pub fn frame(&self) -> bool {
         matches!(self, Self::Frame { .. })
     }
@@ -182,7 +184,7 @@ impl Kind {
             Self::Superellipse(n) => (1.0..=12.).contains(n),
             Self::Path(p) => {
                 p.is_finite()
-                    && p.elements().len() <= 20_000
+                    && p.elements().len() <= Self::ELEMENTS
                     && matches!(p.elements().first(), Some(kurbo::PathEl::MoveTo(_)))
                     && p.elements().iter().all(|e| {
                         use kurbo::PathEl::*;

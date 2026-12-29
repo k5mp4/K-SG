@@ -432,6 +432,10 @@ impl Studio {
                 self.draw_pen(w, map, theme.accent);
                 return;
             }
+            if self.tool == Tool::Text {
+                self.draw_letters(w, map);
+                return;
+            }
             if matches!(
                 self.tool,
                 Tool::Build | Tool::Pivot | Tool::Serif | Tool::Width

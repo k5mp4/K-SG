@@ -344,6 +344,20 @@ canvas {
   height: 100%;
   touch-action: none;
 }
+/* 見えないが、日本語入力の候補はこの位置に出る。 */
+#letters {
+  position: absolute;
+  width: 2px;
+  padding: 0;
+  font-size: 16px;
+  white-space: pre;
+  overflow: hidden;
+  resize: none;
+  outline: none;
+  opacity: 0;
+  pointer-events: none;
+  user-select: text;
+}
 #dock {
   position: absolute;
   bottom: 15px;
@@ -815,4 +829,37 @@ main > #review:not([hidden]) {
   #sample {
     max-width: 96px;
   }
+}
+#panel .font {
+  width: 100%;
+  justify-content: space-between;
+  font-size: 13px;
+  height: 33px;
+  margin-bottom: 6px;
+}
+.font span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.fonts {
+  margin: 6px 0 8px;
+  border-radius: 5px;
+  background: var(--panel);
+}
+#panel .fonts button {
+  width: 100%;
+  justify-content: start;
+  font-size: 14px;
+  height: 32px;
+}
+#panel .row.styles {
+  grid-template-columns: repeat(auto-fill, minmax(72px, 1fr));
+  margin-bottom: 6px;
+}
+#panel section p.warn {
+  margin: 7px 0 0;
+  color: #d5304f;
+}
+.dark #panel section p.warn {
+  color: #ff8a9c;
 }
