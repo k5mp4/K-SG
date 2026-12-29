@@ -45,7 +45,7 @@ cargo run --locked -p k-sg -- --review-capture
 | `type 文` / `compose 文` | 日本語入力の代わりに文字を渡す。`compose` は変換中のままにし、次の `type` か `compose` で置き換わる |
 | `font gothic` / `font mincho Bold` | 書体を変える。GPUI 版は游ゴシックと游明朝（なければ BIZ UD など）、ブラウザ版は Noto Sans JP と Noto Serif JP |
 | `size N` / `tracking N` / `leading N` | 文字の Size、Tracking、Leading を設定。右パネルと同じ処理を直接呼ぶ |
-| `letters 操作` | 右パネルの Text のボタン。`fonts`（一覧の開閉）、`left`、`center`、`right`、`tight`、`loose`、`path`、`split` |
+| `letters 操作` | 右パネルの Text のボタン。`fonts`（一覧の開閉）、`left`、`center`、`right`、`tight`、`loose`、`path`、`split`、`skeleton`、`separate`。`separate` はパスを選んでいても使える |
 | `expect text 文` | 入力中か選択中の文字。改行は `\n` と書く |
 | `anchors N` | 選択中のパスの頂点数を変更。右パネルの Count と同じ処理を直接呼ぶ |
 | `angle N` / `length N` | 選択中のハンドルの角度 / 長さを設定。右パネルの Angle、Length と同じ処理を直接呼ぶ |

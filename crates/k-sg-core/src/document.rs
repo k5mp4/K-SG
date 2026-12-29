@@ -31,6 +31,9 @@ pub struct Item {
     /// What a path of letters was typed as. Edited points make it a plain path.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) text: Option<Box<Text>>,
+    /// Letters around this path, which holds their centerlines.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) skeleton: Option<Box<Skeleton>>,
     /// Lasting numbers of the anchors by element, once they differ from the
     /// numbers of the elements.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -83,6 +86,7 @@ impl Item {
             anchor_kinds: BTreeMap::new(),
             recipe: None,
             text: None,
+            skeleton: None,
             point_ids: vec![],
             symmetry: None,
             kept: vec![],
@@ -131,6 +135,10 @@ impl Item {
                 .text
                 .as_ref()
                 .is_none_or(|t| matches!(self.kind, Kind::Path(_)) && t.valid())
+            && self
+                .skeleton
+                .as_ref()
+                .is_none_or(|s| matches!(&self.kind, Kind::Path(p) if s.valid(p)))
             && self.valid_point_ids()
             && self
                 .symmetry

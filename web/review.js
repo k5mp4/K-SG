@@ -6,6 +6,11 @@ const keys = { left: "arrowleft", right: "arrowright", up: "arrowup", down: "arr
 // 右パネルの数値。台本の語から、項目のセクションと名前を引く。
 const fields = {
   width: ["Stroke", "Width"],
+  vertical: ["Skeleton", "Vertical"],
+  horizontal: ["Skeleton", "Horizontal"],
+  harai: ["Skeleton", "Harai"],
+  hane: ["Skeleton", "Hane"],
+  uroko: ["Skeleton", "Uroko"],
   size: ["Text", "Size"],
   tracking: ["Text", "Tracking"],
   leading: ["Text", "Leading"],
@@ -229,7 +234,13 @@ export function createReview(host) {
         if (!(await host.font(name, b ?? "Regular"))) fail(`${rest} を読み込めません`);
         return;
       case "letters": {
-        const op = { fonts: "fonts", path: "textToPath", split: "splitText" }[a];
+        const op = {
+          fonts: "fonts",
+          path: "textToPath",
+          split: "splitText",
+          skeleton: "skeleton",
+          separate: "separate",
+        }[a];
         if (op) return host.action(op);
         if (a === "tight" || a === "loose") return command("letters", "Tight kana", a === "tight");
         return command("letters", name);

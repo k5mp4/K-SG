@@ -117,7 +117,11 @@ function textPanel(t, numbers) {
   else if (t.family && !t.ready && t.gone)
     html += `<p class="warn">${escape(t.family)} ${escape(t.style)} を読み込めません。形はそのまま使えます。文字を変えるには、別の書体を選んでください。</p>`;
   if (t.missing) html += `<p class="warn">この書体にない文字: ${escape(t.missing)}</p>`;
-  if (t.chosen && !t.typing) html += pair("Make path", "textToPath", "Split letters", "splitText");
+  if (t.chosen && !t.typing) {
+    html +=
+      pair("Skeleton", "skeleton", "Separate uroko", "separate") +
+      pair("Make path", "textToPath", "Split letters", "splitText");
+  }
   return html;
 }
 function contents(s, tool, p, count, options) {
@@ -282,6 +286,8 @@ function contents(s, tool, p, count, options) {
         )
         .join(""),
     );
+  if (fields("Skeleton"))
+    html += section("Skeleton", fields("Skeleton") + row(button("Expand", "expand")));
   html += section("Transform", fields("Transform"));
   if (frame)
     html += section(
@@ -352,7 +358,8 @@ function contents(s, tool, p, count, options) {
         `<div class="row"><select id="addFx"><option value="">+ Add effect</option>${options.effects.map((name, k) => `<option value="${k}">${name}</option>`).join("")}</select></div>` +
         pair("Corner pin", "pins", "Expand", "expand"),
     );
-    if (count === 1) html += section("Path", row(button("Make path", "makePath")));
+    if (count === 1)
+      html += section("Path", pair("Make path", "makePath", "Separate uroko", "separate"));
     html += section(
       "Parts",
       (s.copy?.[0] > 1 ? `<p>コピー ${s.copy[0]}個が連動</p>` : "") +

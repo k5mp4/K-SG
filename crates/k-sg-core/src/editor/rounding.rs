@@ -27,6 +27,7 @@ impl Item {
         if old.elements().len() != rounded.elements().len() {
             self.serifs = serif::transfer(&self.serifs, old, &rounded, 1e-7)
         }
+        self.rebase_skeleton(old, &rounded);
         self.kind = kind;
         self.corner_overrides.clear();
         let before = std::mem::replace(&mut self.rect, rect);

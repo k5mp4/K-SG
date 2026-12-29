@@ -33,6 +33,8 @@ pub enum LetterStep {
     Set(TextEdit),
     MakePath,
     Split,
+    Skeleton,
+    Separate,
 }
 pub struct Family {
     /// How texts and the system call it.
@@ -251,6 +253,8 @@ impl Studio {
             LetterStep::Set(edit) => self.editor.set_letters(&edit),
             LetterStep::MakePath => self.editor.text_to_path(),
             LetterStep::Split => self.editor.split_text(),
+            LetterStep::Skeleton => self.editor.skeleton(),
+            LetterStep::Separate => self.editor.separate_uroko(),
         }
     }
     /// Whether a command leaves the caret where it is.
@@ -825,6 +829,16 @@ impl Studio {
                     line()
                         .child(self.tile(
                             cx,
+                            "Skeleton",
+                            "見た目を変えずに、文字を変形できる骨格を付けます",
+                            step(LetterStep::Skeleton),
+                        ))
+                        .child(self.separate_tile(cx)),
+                )
+                .child(
+                    line()
+                        .child(self.tile(
+                            cx,
                             "Make path",
                             "形はそのままで、普通のパスに変換します",
                             step(LetterStep::MakePath),
@@ -837,6 +851,14 @@ impl Studio {
                         )),
                 )
             })
+    }
+    pub(crate) fn separate_tile(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        self.tile(
+            cx,
+            "Separate uroko",
+            "明朝体のうろこを画から切り離し、同じ形どうしが連動する Part にします",
+            Action::Letters(LetterStep::Separate),
+        )
     }
     fn font_list(&self, search: &Entry, now: &str, cx: &mut Context<Self>) -> Div {
         let t = self.theme();

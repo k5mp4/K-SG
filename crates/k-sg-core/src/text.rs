@@ -283,37 +283,50 @@ pub(crate) struct Layout {
     pub lines: Vec<Line>,
     pub missing: Vec<char>,
 }
+/// Whether letters whose boxes meet really share an area.
+fn overlap(letters: &[&BezPath]) -> bool {
+    let inside = |k: usize| {
+        let start = letters[k].elements().first().and_then(|e| e.end_point());
+        let mut others = letters.iter().enumerate().filter(|o| o.0 != k);
+        start.is_some_and(|p| others.any(|o| o.1.winding(p) != 0))
+    };
+    letters.len() > 1 && (planar::touches(letters, 1e-3) || (0..letters.len()).any(inside))
+}
+/// Letters as one outline for the even-odd rule, also where they overlap.
+pub(crate) fn join(letters: &[&BezPath]) -> BezPath {
+    let boxes: Vec<_> = letters.iter().map(|p| p.bounding_box()).collect();
+    let mut done = vec![false; boxes.len()];
+    let mut all = BezPath::new();
+    for first in 0..boxes.len() {
+        if std::mem::replace(&mut done[first], true) {
+            continue;
+        }
+        let mut cluster = vec![first];
+        let mut at = 0;
+        while let Some(&k) = cluster.get(at) {
+            at += 1;
+            for j in first + 1..boxes.len() {
+                if !done[j] && boxes[j].overlaps(boxes[k]) {
+                    done[j] = true;
+                    cluster.push(j)
+                }
+            }
+        }
+        cluster.sort_unstable();
+        let pieces: Vec<_> = cluster.iter().map(|&k| letters[k]).collect();
+        match overlap(&pieces).then(|| planar::even(&pieces)).flatten() {
+            Some(joined) => all.extend(joined),
+            None => pieces.into_iter().for_each(|p| all.extend(p)),
+        }
+    }
+    all
+}
 impl Layout {
     /// Top and bottom of a line around its baseline.
     pub const BODY: [f64; 2] = [-0.88, 0.12];
     /// All letters as one outline for the even-odd rule.
     pub fn outline(&self) -> BezPath {
-        let boxes: Vec<_> = self.glyphs.iter().map(|g| g.path.bounding_box()).collect();
-        let mut done = vec![false; boxes.len()];
-        let mut all = BezPath::new();
-        for first in 0..boxes.len() {
-            if std::mem::replace(&mut done[first], true) {
-                continue;
-            }
-            let mut cluster = vec![first];
-            let mut at = 0;
-            while let Some(&k) = cluster.get(at) {
-                at += 1;
-                for j in first + 1..boxes.len() {
-                    if !done[j] && boxes[j].overlaps(boxes[k]) {
-                        done[j] = true;
-                        cluster.push(j)
-                    }
-                }
-            }
-            cluster.sort_unstable();
-            let pieces: Vec<_> = cluster.iter().map(|&k| &self.glyphs[k].path).collect();
-            match (pieces.len() > 1).then(|| planar::even(&pieces)).flatten() {
-                Some(joined) => all.extend(joined),
-                None => pieces.into_iter().for_each(|p| all.extend(p)),
-            }
-        }
-        all
+        join(&self.glyphs.iter().map(|g| &g.path).collect::<Vec<_>>())
     }
     pub fn line_of(&self, index: usize) -> usize {
         self.lines

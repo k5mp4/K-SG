@@ -457,6 +457,7 @@ impl Studio {
             !i.deformers().is_empty()
                 || !i.serifs().is_empty()
                 || !i.widths().is_empty()
+                || i.skeleton().is_some()
                 || i.min_width > 0.
         });
         panel = panel.child(
@@ -774,6 +775,51 @@ impl Studio {
         if let Some(at) = self.center {
             self.editor.prepare_turn(at);
         }
+    }
+    fn skeleton_panel(&self, cx: &mut Context<Self>, sk: SkeletonStyle) -> Stateful<Div> {
+        let line = || div().flex().items_center().gap(px(4.));
+        self.section("Skeleton")
+            .child(
+                line()
+                    .child(
+                        self.field(cx, "Vertical", Field::SkeletonVertical, sk.vertical, 0.2)
+                            .tooltip(tip("縦画の太さを調整します")),
+                    )
+                    .child(
+                        self.field(
+                            cx,
+                            "Horizontal",
+                            Field::SkeletonHorizontal,
+                            sk.horizontal,
+                            0.2,
+                        )
+                        .tooltip(tip("横画の太さを調整します")),
+                    ),
+            )
+            .child(
+                line()
+                    .child(
+                        self.field(cx, "Harai", Field::SkeletonHarai, sk.harai, 0.01)
+                            .tooltip(tip("払いを書体から変えます。0%で元のまま、プラスで長く鋭く、マイナスで太くします")),
+                    )
+                    .child(
+                        self.field(cx, "Hane", Field::SkeletonHane, sk.hane, 0.01)
+                            .tooltip(tip("ハネを書体から変えます。0%で元のまま。プラスで伸ばし、ない縦画には加えます")),
+                    ),
+            )
+            .child(
+                line()
+                    .child(
+                        self.field(cx, "Uroko", Field::SkeletonUroko, sk.uroko, 0.01)
+                            .tooltip(tip("ウロコを書体から変えます。0%で元のまま。プラスで大きくし、ない横画には加えます")),
+                    )
+                    .child(self.tile(
+                        cx,
+                        "Expand",
+                        "今の輪郭を通常のパスに変換します",
+                        Action::Effect(EffectEdit::Expand),
+                    )),
+            )
     }
     /// Text for what the controls cannot show: problems, and what to do next.
     pub(crate) fn hint(&self, text: impl Into<String>) -> Div {
@@ -1454,6 +1500,16 @@ impl Studio {
                 Action::Part(PartAction::Make),
             ))
         }
+        // Texts have the same button in their own panel.
+        let outlined = |&id: &Id| {
+            let i = ed.item(id);
+            matches!(i.kind, Kind::Path(_))
+                && i.text().is_none()
+                && all_closed(ed.eval(id).outline())
+        };
+        if !sealed && ed.selected().iter().all(outlined) {
+            all.push(self.separate_tile(cx))
+        }
         if !frame && ed.selected_metaball().is_none() {
             all.push(self.tile(
                 cx,
@@ -1647,6 +1703,9 @@ impl Studio {
                     .any(|&ch| self.editor.selected_effect(ch).is_some()))
         {
             panel = panel.child(self.pathfinder_panel(cx))
+        }
+        if let Some(sk) = (!sealed).then(|| item.skeleton()).flatten() {
+            panel = panel.child(self.skeleton_panel(cx, sk))
         }
         if count == 1 {
             let r = item.rect;

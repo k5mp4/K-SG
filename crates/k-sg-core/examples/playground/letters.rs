@@ -199,6 +199,8 @@ pub fn run(e: &mut Editor, op: &str, args: &Value) -> Option<Result<Value, Strin
         }
         "textToPath" => e.text_to_path(),
         "splitText" => e.split_text(),
+        "skeleton" => e.skeleton(),
+        "separate" => e.separate_uroko(),
         _ => return None,
     };
     Some(result.map(|()| json!(true)).map_err(Into::into))

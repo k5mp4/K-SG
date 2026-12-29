@@ -13,6 +13,7 @@ mod morph;
 pub use falloff::{Influence, ProportionalMode};
 use groups::Wrap;
 mod modal;
+mod ornament;
 mod outline;
 mod parts;
 pub use parts::LinkedCopy;
@@ -114,6 +115,12 @@ pub enum Field {
     Leading,
     /// A place on an axis of a variable font, counted from the first.
     FontAxis(usize),
+    /// Widths and endings of letters that follow their centerlines.
+    SkeletonVertical,
+    SkeletonHorizontal,
+    SkeletonHarai,
+    SkeletonHane,
+    SkeletonUroko,
 }
 #[derive(Clone, Debug)]
 pub enum Command {
@@ -140,7 +147,15 @@ impl Field {
     fn keeps_points(self) -> bool {
         matches!(
             self,
-            Self::HandleAngle | Self::HandleLength | Self::Tension(_) | Self::Relation(_)
+            Self::HandleAngle
+                | Self::HandleLength
+                | Self::Tension(_)
+                | Self::Relation(_)
+                | Self::SkeletonVertical
+                | Self::SkeletonHorizontal
+                | Self::SkeletonHarai
+                | Self::SkeletonHane
+                | Self::SkeletonUroko
         )
     }
 }
@@ -232,6 +247,11 @@ impl Item {
                 }
             }
             (MinWidth, kind) if !kind.frame() => self.min_width = v.clamp(0., Self::WIDEST),
+            (
+                SkeletonVertical | SkeletonHorizontal | SkeletonHarai | SkeletonHane
+                | SkeletonUroko,
+                _,
+            ) => self.set_skeleton(f, v),
             (Width, _) => self.width = v.clamp(0., 1024.),
             (Radius, Kind::Rectangle { radius }) => {
                 *radius = v.clamp(0., self.rect.width().min(self.rect.height()) / 2.);
@@ -688,6 +708,10 @@ impl Editor {
         {
             let old = i.kind.path(i.rect + offset);
             i.serifs = crate::deform::serif::transfer(&i.serifs, &old, data, 1e-6)
+        }
+        if i.skeleton.is_some() {
+            let old = i.kind.path(i.rect);
+            i.rebase_skeleton(&old, &local)
         }
         i.kind = kind;
         i.g2_locks = locks;

@@ -211,6 +211,25 @@ pub fn numbers(e: &Editor) -> Vec<Number> {
             0.01,
         );
     }
+    if let Some(sk) = i.skeleton() {
+        add(
+            "Skeleton",
+            "Vertical",
+            Field::SkeletonVertical,
+            sk.vertical,
+            0.2,
+        );
+        add(
+            "Skeleton",
+            "Horizontal",
+            Field::SkeletonHorizontal,
+            sk.horizontal,
+            0.2,
+        );
+        add("Skeleton", "Harai", Field::SkeletonHarai, sk.harai, 0.01);
+        add("Skeleton", "Hane", Field::SkeletonHane, sk.hane, 0.01);
+        add("Skeleton", "Uroko", Field::SkeletonUroko, sk.uroko, 0.01);
+    }
     if !i.kind.frame() {
         add("Effects", "Min width", Field::MinWidth, i.min_width, 0.2);
     }

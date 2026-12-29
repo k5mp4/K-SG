@@ -160,12 +160,16 @@ impl Scene {
                 "double" => steps.push(Step::Twice(at()?)),
                 "click" => steps.extend([Step::Down(at()?), Step::Up]),
                 "shot" if !rest.is_empty() => steps.push(Step::Shot(rest.replace(' ', "-"))),
-                "width" | "minimum" => {
+                "width" | "minimum" | "vertical" | "horizontal" | "harai" | "hane" | "uroko" => {
                     let value = rest.parse().map_err(|_| fail("value"))?;
-                    let field = if word == "width" {
-                        Field::Width
-                    } else {
-                        Field::MinWidth
+                    let field = match word {
+                        "width" => Field::Width,
+                        "minimum" => Field::MinWidth,
+                        "vertical" => Field::SkeletonVertical,
+                        "horizontal" => Field::SkeletonHorizontal,
+                        "harai" => Field::SkeletonHarai,
+                        "hane" => Field::SkeletonHane,
+                        _ => Field::SkeletonUroko,
                     };
                     steps.push(Step::SetField(field, value))
                 }
@@ -376,6 +380,8 @@ impl Scene {
                         "loose" => Set(TextEdit::Proportional(false)),
                         "path" => MakePath,
                         "split" => Split,
+                        "skeleton" => Skeleton,
+                        "separate" => Separate,
                         _ => return Err(fail("unknown letters step")),
                     }))
                 }

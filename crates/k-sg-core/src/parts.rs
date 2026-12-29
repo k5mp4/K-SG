@@ -396,6 +396,7 @@ impl Item {
         self.anchor_kinds == other.anchor_kinds
             && self.recipe == other.recipe
             && self.text == other.text
+            && self.skeleton == other.skeleton
             && self.kept == other.kept
     }
     fn same_details(&self, other: &Self) -> bool {
@@ -459,6 +460,7 @@ impl Item {
                 i.anchor_kinds = new_here.anchor_kinds;
                 i.recipe = new_here.recipe;
                 i.text = new_here.text;
+                i.skeleton = new_here.skeleton;
                 i.kept = new_here.kept
             }
             if resized {
@@ -471,6 +473,7 @@ impl Item {
             i.anchor_kinds = new_here.anchor_kinds;
             i.recipe = new_here.recipe;
             i.text = new_here.text;
+            i.skeleton = new_here.skeleton;
             i.kept = new_here.kept;
             i.rect = new_here.rect
         }

@@ -715,8 +715,7 @@ impl Editor {
         self.commit(before);
         Ok(())
     }
-    /// Make every letter a path of its own, together in a group.
-    pub fn split_text(&mut self) -> Result<(), &'static str> {
+    fn single_text(&mut self) -> Result<Id, &'static str> {
         self.cancel();
         let ids = self.chosen_texts();
         let [id] = ids[..] else {
@@ -732,6 +731,40 @@ impl Editor {
         if self.has_effects(id) {
             return Err("先に Effects、Serif、Min width を Expand してください");
         }
+        Ok(id)
+    }
+    /// Put the centerlines of its letters under a text. It looks the same, but
+    /// follows these lines and has numbers for its strokes.
+    pub fn skeleton(&mut self) -> Result<(), &'static str> {
+        let id = self.single_text()?;
+        let source = self.item(id);
+        let layout = source.text().unwrap().layout()?;
+        if !layout.missing.is_empty() {
+            return Err("すべての文字を表示できる書体を選択してください");
+        }
+        if layout.glyphs.len() > 16 {
+            return Err("Skeleton は一度に16字形までです");
+        }
+        let glyphs: Vec<&BezPath> = layout.glyphs.iter().map(|g| &g.path).collect();
+        let place = source.text_place().unwrap();
+        let (mut skeleton, lines) = Skeleton::analyze(&glyphs);
+        let (kind, rect) = normalize_path(&(place * lines)).ok_or("骨格を抽出できませんでした")?;
+        skeleton.frame = crate::deform::unit(rect).inverse() * place;
+        self.clear_anchors();
+        let before = self.state.clone();
+        let item = self.edit(id);
+        item.plain();
+        item.point_ids.clear();
+        item.kind = kind;
+        item.rect = rect;
+        item.skeleton = Some(Box::new(skeleton));
+        self.commit(before);
+        self.rebuild();
+        Ok(())
+    }
+    /// Make every letter a path of its own, together in a group.
+    pub fn split_text(&mut self) -> Result<(), &'static str> {
+        let id = self.single_text()?;
         let source = self.item(id).clone();
         let (text, place) = (source.text().unwrap(), source.text_place().unwrap());
         let layout = text.layout()?;

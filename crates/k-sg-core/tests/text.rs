@@ -1,6 +1,6 @@
 mod font;
 use k_sg_core::*;
-use kurbo::Shape;
+use kurbo::{BezPath, Point, Shape, Vec2};
 
 fn editor() -> Editor {
     font::add();
@@ -229,6 +229,126 @@ fn edited_points_make_a_plain_path() {
     e.finish_typing();
     assert!(e.can_redo(), "looking at a text is no change")
 }
+/// How far the outlines are apart, which must have the same elements.
+fn apart(a: &BezPath, b: &BezPath) -> f64 {
+    assert_eq!(a.elements().len(), b.elements().len());
+    let points = |p: &BezPath| -> Vec<Point> {
+        let all = p.elements().iter();
+        all.filter_map(|e| e.end_point()).collect()
+    };
+    let both = points(a).into_iter().zip(points(b));
+    both.map(|(a, b)| a.distance(b)).fold(0., f64::max)
+}
+#[test]
+fn a_skeleton_looks_like_the_font_until_it_changes() {
+    let (mut e, id) = typed("oxあ");
+    e.command(Command::Set(Field::Width, 3.));
+    let before = e.doc().clone();
+    let font = e.eval(id).outline().clone();
+    let paint = |e: &Editor| {
+        let i = e.item(id);
+        (i.fill, i.stroke, i.width)
+    };
+    let painted = paint(&e);
+    e.skeleton().unwrap();
+    assert!(e.item(id).text().is_none());
+    assert!(apart(e.eval(id).outline(), &font) < 1e-9);
+    assert_eq!(paint(&e), painted);
+    let first = e.item(id).skeleton().unwrap();
+    assert_eq!((first.harai, first.hane, first.uroko), (0., 0., 0.));
+    assert_eq!(
+        Document::decode(&e.doc().encode().unwrap()).unwrap(),
+        *e.doc()
+    );
+    // The whole letter still moves and grows as one, with its strokes.
+    let r = e.item(id).rect;
+    e.command(Command::Set(Field::X, r.x0 + 40.));
+    let mut moved = font.clone();
+    moved.apply_affine(kurbo::Affine::translate((40., 0.)));
+    assert!(apart(e.eval(id).outline(), &moved) < 1e-9);
+    e.command(Command::Set(Field::X, r.x0));
+    e.command(Command::Set(Field::W, r.width() * 2.));
+    let wide = e.item(id).skeleton().unwrap();
+    assert!((wide.vertical - first.vertical * 2.).abs() < 1e-6);
+    assert!((wide.horizontal - first.horizontal).abs() < 1e-6);
+    while *e.doc() != before {
+        assert!(e.can_undo());
+        e.undo()
+    }
+}
+#[test]
+fn skeleton_numbers_and_points_change_the_outline() {
+    let (mut e, id) = typed("oo");
+    e.skeleton().unwrap();
+    let area = |e: &Editor| e.eval(id).outline().area().abs();
+    let (rest, plain) = (e.eval(id).outline().clone(), area(&e));
+    let s = e.item(id).skeleton().unwrap();
+    e.command(Command::Set(Field::SkeletonVertical, s.vertical + 6.));
+    assert!(area(&e) > plain);
+    let now = e.item(id).skeleton().unwrap();
+    assert!((now.vertical - s.vertical - 6.).abs() < 1e-9);
+    assert_eq!(now.horizontal, s.horizontal);
+    e.command(Command::Set(Field::SkeletonVertical, s.vertical));
+    assert!(apart(e.eval(id).outline(), &rest) < 1e-9);
+    // Endings stay within their limits.
+    e.command(Command::Set(Field::SkeletonHarai, -9.));
+    e.command(Command::Set(Field::SkeletonUroko, 9.));
+    let now = e.item(id).skeleton().unwrap();
+    assert_eq!((now.harai, now.uroko), (-1., 2.));
+    e.undo();
+    e.undo();
+    e.select_all_anchors();
+    assert!(e.nudge_points(Vec2::new(2., 0.), false));
+    let mut moved = rest.clone();
+    moved.apply_affine(kurbo::Affine::translate((2., 0.)));
+    assert!(e.item(id).skeleton().is_some());
+    assert!(apart(e.eval(id).outline(), &moved) < 1e-6);
+    let shown = e.eval(id).outline().clone();
+    e.edit_effects(EffectEdit::Expand).unwrap();
+    assert!(e.item(id).skeleton().is_none());
+    assert!(!e.eval(id).is_deformed());
+    assert!(apart(e.eval(id).outline(), &shown) < 1e-9)
+}
+#[test]
+fn dragging_a_skeleton_can_be_cancelled_and_undone() {
+    let (mut e, id) = typed("oo");
+    e.skeleton().unwrap();
+    let before = e.doc().clone();
+    let shown = e.eval(id).outline().clone();
+    let start = e.item(id).skeleton().unwrap().vertical;
+    let at = e.eval(id).path.elements()[1].end_point().unwrap();
+    for number in [true, false] {
+        for keep in [false, true] {
+            if number {
+                e.begin_scrub(Field::SkeletonVertical, start)
+            } else {
+                assert!(e.press_curve(at, 1., false, false).is_some());
+            }
+            let from = if number { Point::ZERO } else { at };
+            e.drag_to(from + Vec2::new(10., 4.), false, 0.);
+            e.drag_to(from + Vec2::new(6., 0.), false, 0.);
+            assert!(e.eval(id).outline() != &shown);
+            if keep {
+                e.finish();
+                assert_ne!(*e.doc(), before);
+                e.undo()
+            } else {
+                e.cancel()
+            }
+            assert_eq!(*e.doc(), before);
+            assert!(apart(e.eval(id).outline(), &shown) < 1e-9)
+        }
+    }
+}
+#[test]
+fn skeleton_rejects_long_text_without_changing_it() {
+    let (mut e, id) = typed(&"A".repeat(17));
+    let before = e.doc().clone();
+    assert!(e.skeleton().is_err());
+    assert_eq!(*e.doc(), before);
+    assert_eq!(e.primary(), Some(id));
+}
+
 #[test]
 fn letters_split_into_a_group() {
     let (mut e, id) = typed("A字\nB");
