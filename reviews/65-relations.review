@@ -5,9 +5,10 @@ try 線を2本とも`Shift`＋クリックで選び、ParallelとDistanceを順�
 try 上の線を選び、`A`で端を動かします。円は上の線に接したまま、下の線は上の線と平行なまま動きます。
 try 緑と青の四角を`Shift`＋クリックで選び、Equal widthを押して幅をそろえます。
 try 青と紫の四角を`Shift`＋クリックで選び、Equal widthの下のAdd selectedを押します。紫の四角があとから加わり、同じ幅になります。
-try Layersには、関係のある図形の行に紫の記号が付きます。「= W」をクリックすると、つながる3つを選べます。続けてEqual spacingを押し、間隔をそろえます。
-try 四角を1つ広げると、ほかの四角も中心を動かさずに同じ幅になります。
+try Layersには、図形の行に関係の記号が付き、下のRelationsと同じ色で対応します。「= W」をクリックすると、つながる3つを選べます。続けてEqual spacingを押し、間隔をそろえます。
+try 四角を1つ広げると、ほかの四角も中心を動かさずに同じ幅になります。右のEqual widthのWidthを横にドラッグするか、数値を入れても、3つの幅がまとめて変わります。
 try 紫の四角だけを選び、Equal widthのTake out selectedを押すと、その四角だけが外れます。Removeでは関係そのものを解除します。
+try 左のRelationsには、関係ごとにつながる図形が並びます。Layersの紫の四角の行をEqual widthへドラッグすると加わり、Relationsの行をキャンバスへドラッグすると外れます。
 try 緑と紫の四角を`Shift`＋クリックで選び、Distanceを押します。次に紫の四角だけを選び、Fixedで固定します。
 try 緑の四角をドラッグしても動きません。両立しない関係が赤く表示されます。
 try 赤い関係をSoftに切り替えると、緑の四角を動かせます。Guideでは関係を表示するだけです。Offで連動を一時停止します。
@@ -72,18 +73,32 @@ down 820 407.5
 drag 850 407.5
 shot wide
 up
+relation 1 160
+shot typed
+relation 1 130
 click 640 660
 step 8
 click 770 500
 shot take-out
 relation 1 join
+step 9
+lift layer 4
+carry relation 10
+shot into-relation
+drop
+shot container
+lift relation 13
+carry canvas
+shot out-of-relation
+drop
+step 0
 click 640 660
 click 770 350
 relation 2 remove
 relation 1 remove
 expect relations 3
 click 640 660
-step 9
+step 10
 click 740 210
 hold shift
 click 740 500
@@ -95,13 +110,13 @@ click 770 500
 relate fixed
 expect relations 5
 click 640 660
-step 10
+step 11
 click 770 210
 down 770 210
 drag 770 120
 shot clash
 up
-step 11
+step 12
 relation 1 soft
 down 770 210
 drag 740 120
@@ -110,7 +125,7 @@ shot soft
 relation 1 guide
 relation 1 off
 shot off
-step 12
+step 13
 click 640 660
 click 960 350
 key a

@@ -11,6 +11,8 @@ pub const DOWN: &str = "M5 9L12 16L19 9";
 pub const UP: &str = "M5 15L12 8L19 15";
 pub const REMOVE: &str = "M6 6L18 18M18 6L6 18";
 pub const NEXT: &str = "M9 5L16 12L9 19";
+/// Two links of a chain.
+pub const LINK: &str = "M9 15L15 9M10 7L13 4C15 2 18 2 20 4C22 6 22 9 20 11L17 14M14 17L11 20C9 22 6 22 4 20C2 18 2 15 4 13L7 10";
 pub const STACK: &str = "M2 8L12 3L22 8L12 13ZM2 12L12 17L22 12M2 16L12 21L22 16";
 pub const MASK: &str = "M3 3H16V16H3ZM21 15A6 6 0 1 1 9 15A6 6 0 1 1 21 15";
 pub const PART: &str =

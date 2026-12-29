@@ -199,6 +199,7 @@ impl Document {
         let mut doc: Self = serde_json::from_str(data).map_err(|e| e.to_string())?;
         doc.name_groups();
         doc.validate()?;
+        crate::relations::straighten_rows(&mut doc);
         Ok(doc)
     }
     pub fn validate(&self) -> Result<(), String> {

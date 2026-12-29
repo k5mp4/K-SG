@@ -1,6 +1,8 @@
 import { t } from "./lang.js";
 const accent = "#4147eb",
   orange = "#f89519";
+// 関係どうしを見分ける色。青は選択、赤は両立しない関係に使う。
+const HUES = ["#9a4dff", "#b85c00", "#0b857a", "#c0339f", "#64780f", "#0a79b5"];
 // 接続の滑らかさ。明るいテーマと暗いテーマの色。
 const GRADES = {
   Smooth: ["#008369", "#47d7b2"],
@@ -301,8 +303,8 @@ export function renderCanvas(canvas, state, view) {
     for (const [a, b] of s.axis) diamond(a, b, 7, "#9a4dff", "white");
   }
   if (tool === "select" || tool === "edit") {
-    for (const [, kind, broken, signs, spans] of s.marks) {
-      const ink = broken ? "#d51b50" : "#9a4dff";
+    for (const [, kind, broken, signs, spans, hue] of s.marks) {
+      const ink = broken ? "#d51b50" : HUES[hue];
       for (const [a, b] of spans) line(...a, ...b, ink);
       for (const [x, y] of signs) flag(x, y, kind, ink, -8 - kind.length * 3.3, -11);
     }

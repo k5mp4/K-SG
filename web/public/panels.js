@@ -36,18 +36,54 @@ const pair = (label, op, other, op2) => row(button(label, op), button(other, op2
 const colors = ["#1b1c21", "#fffefb", "#ff572e", "#ffb228", "#26ac82", "#4147eb", "#a64ae4"];
 const folded = new Set();
 let previous = {};
+
+// 行がなめらかに動くのは、並び順か開閉が変わったとき。台本の確認中や別の図面を開いたときは動かさない。
+const quiet = matchMedia("(prefers-reduced-motion: reduce)");
+let still = false;
+export function calm(on) {
+  still = on;
+}
+/** 行の高さと、字下げの1段。 */
+export const LINE = 31,
+  INDENT = 20;
+/** change で行の位置が変わったら、元の位置から滑らせる。from は、別の場所から来る行の上端。 */
+export function slide(node, change, from = new Map()) {
+  const lines = () => [...node.querySelectorAll("[data-row]")].filter((line) => line.offsetParent);
+  if (still || quiet.matches) return change();
+  const old = new Map(lines().map((line) => [line.dataset.row, line.getBoundingClientRect().top]));
+  for (const [row, top] of from) old.set(row, top);
+  change();
+  const { top, bottom } = node.getBoundingClientRect();
+  const moves = lines().map((line) => {
+    for (const a of line.getAnimations()) a.cancel();
+    const at = line.getBoundingClientRect().top;
+    return [line, at, (old.get(line.dataset.row) ?? at) - at];
+  });
+  for (const [line, at, off] of moves) {
+    if (Math.abs(off) < 0.5 || at < top - LINE || at > bottom) continue;
+    const start = Math.max(-8 * LINE, Math.min(8 * LINE, off));
+    line.animate([{ transform: `translateY(${start}px)` }, { transform: "none" }], {
+      duration: 190,
+      easing: "cubic-bezier(0.2, 0.75, 0.3, 1)",
+    });
+  }
+}
+// 次の描画で、運んだ行がポインターの位置から滑り込む。
+let origin;
+/** 運び終えた一覧を、次の描画で作り直す。 */
+export function redrawTree(from) {
+  origin = from;
+  previous.tree = null;
+}
 /** 最後に一覧を合わせた行の data-row と、上からの順番。 */
 let followed = {};
 // 一覧の行を押したときは、ポインターの下の行を動かさない。
 let pressed = false;
-$("tree").addEventListener(
-  "click",
-  () => {
-    pressed = true;
-    setTimeout(() => (pressed = false));
-  },
-  true,
-);
+export function stay() {
+  pressed = true;
+  setTimeout(() => (pressed = false));
+}
+for (const id of ["tree", "ties"]) $(id).addEventListener("click", stay, true);
 
 /** グループ全体が選ばれているもの。マスクは隠れていても数える。 */
 function filledGroups(paths, parents) {
@@ -94,14 +130,58 @@ function revealLayer() {
 const SIGNS = 3;
 /** 図形に付いた関係の記号。塗りつぶした記号は、選択中の図形ともつながっている。 */
 function tieSigns(ties) {
-  const signs = ties.slice(0, SIGNS).map(([id, symbol, name, members, on, state]) => {
+  const signs = ties.slice(0, SIGNS).map(([id, symbol, name, members, on, state, hue]) => {
     const title = `${name}   ·   ${members}\n${t("クリックで、つながる図形を選択")}`;
-    return `<button class="tie ${on ? "on" : ""} ${state}" data-action="relationShapes" data-arg="${id}" title="${escape(title)}" aria-label="${escape(name)}">${escape(symbol)}</button>`;
+    return `<button class="tie hue${hue} ${on ? "on" : ""} ${state}" data-action="relationShapes" data-arg="${id}" title="${escape(title)}" aria-label="${escape(name)}">${escape(symbol)}</button>`;
   });
   const rest = ties.slice(SIGNS);
   if (rest.length)
     signs.push(`<span class="tie" title="${escape(rest.map((r) => r[2]).join("\n"))}">+${rest.length}</span>`);
   return signs.join("");
+}
+function symbol(p) {
+  const frame = p.kind === "Frame";
+  const icon = frame
+    ? "⌗"
+    : p.group
+      ? "❖"
+      : { Ellipse: "◯", Rectangle: "□", Radial: "✳", Superellipse: "▢", Path: "∿" }[p.kind];
+  return `<b style="color:${frame ? "inherit" : p.fill || p.stroke || "inherit"};font-size:17px">${icon}</b>`;
+}
+/** 関係を、つながる図形の入れ物として並べる。図形は同時に複数の関係に入れる。 */
+function containers(links, paths) {
+  if (!links.length) return "";
+  const shapes = new Map(paths.map((p) => [p.id, p]));
+  const list = links.map(([id, sign, name, strength, clash, count, items, hue]) => {
+    const open = !folded.has("r" + id);
+    const state = `hue${hue} ${clash ? "clash" : strength === "Off" ? "off" : ""}`;
+    const on = items.some(([item]) => shapes.get(item)?.selected) ? "on" : "";
+    const title = [name, t("クリックで、つながる図形を選択"), t("Layers の行をここへドラッグすると加わります")];
+    const head = `<div class="layer head ${state}" data-tie="${id}">${button(open ? "⌄" : "›", "foldTie", id)}
+      <button class="name" data-action="relationShapes" data-arg="${id}" title="${escape(title.join("\n"))}">
+        <em class="tie ${on} ${state}">${escape(sign)}</em><span>${escape(name)}</span></button>
+      <small>${strength === "Hard" ? "" : strength + "　"}${count}</small></div>`;
+    if (!open) return head;
+    const members = items.map(([item, free]) => {
+      const p = shapes.get(item);
+      const out = `<button class="out" data-action="takeOut" data-arg="${id} ${item}" title="${t("この関係から外します")}">×</button>`;
+      return `<div class="layer member ${state} ${p.selected ? "active" : ""}" data-tie="${id}" data-member="${item}">
+        <button class="name" data-action="layer" data-arg="${item}" title="${escape(p.name)}">${symbol(p)}<span>${escape(p.name)}</span></button>
+        ${free ? out : ""}</div>`;
+    });
+    return head + members.join("");
+  });
+  return `<h3>Relations<small>${links.length}</small></h3><div class="list">${list.join("")}</div>`;
+}
+/** 付けたばかりの関係か、選び直した図形が入っている最初の関係を見せる。 */
+function revealTie(links, selected) {
+  const list = document.querySelector("#ties .list");
+  // 付けたばかりの関係は最後にある。
+  const added = links.length === previous.links + 1;
+  if (!added && previous.selected === selected.join()) return;
+  const tie = added ? links.at(-1) : links.find((r) => r[6].some(([item]) => selected.includes(item)));
+  const line = tie && list?.querySelector(`[data-tie="${tie[0]}"]`);
+  if (line) list.scrollTop += line.getBoundingClientRect().top - list.getBoundingClientRect().top;
 }
 function tree(paths, groups) {
   const shown = new Set();
@@ -118,8 +198,8 @@ function tree(paths, groups) {
         for (const [id, name, , hidden] of chain) {
           if (!shown.has(id)) {
             prefix +=
-              `<div class="layer ${filled.has(id) ? "active" : ""}" data-row="g${id}" style="padding-left:` +
-              level * 20 +
+              `<div class="layer ${filled.has(id) ? "active" : ""}" data-row="g${id}" data-depth="${level}" style="padding-left:` +
+              level * INDENT +
               'px">' +
               button(folded.has("g" + id) ? "›" : "⌄", "foldGroup", id) +
               button(name || "Group", "groupLayer", id) +
@@ -133,18 +213,12 @@ function tree(paths, groups) {
         }
         const frame = p.kind === "Frame";
         const expand = !folded.has(p.id);
-        const icon = frame
-          ? "⌗"
-          : p.group
-            ? "❖"
-            : { Ellipse: "◯", Rectangle: "□", Radial: "✳", Superellipse: "▢", Path: "∿" }[p.kind];
         return (
           prefix +
-          `<div class="layer ${p.selected ? "active" : ""}" data-row="${p.id}" style="padding-left:${level * 20}px">
+          `<div class="layer ${p.selected ? "active" : ""}" data-row="${p.id}" data-depth="${level}" style="padding-left:${level * INDENT}px">
       ${frame ? button(expand ? "⌄" : "›", "fold", p.id) : ""}
       <button class="name" data-action="layer" data-arg="${p.id}" title="${escape(p.name)}">
-        <b style="color:${frame ? "inherit" : p.fill || p.stroke || "inherit"};font-size:17px">${icon}</b>
-        <span>${escape(p.name)}</span>${p.mask ? "<em>Mask</em>" : ""}
+        ${symbol(p)}<span>${escape(p.name)}</span>${p.mask ? "<em>Mask</em>" : ""}
       </button>${tieSigns(p.ties)}
       <button data-action="visible" data-arg="${p.id}" title="${t("表示を切り替える")}" class="eye ${p.hidden ? "off" : ""}">${p.hidden ? "○" : "●"}</button>
     </div>${frame && expand ? branch(p.id, depth + 1) : ""}`
@@ -297,9 +371,9 @@ function contents(s, tool, p, count, options) {
   if (tool === "select") html += section("Align", alignment(s.arrange));
   const ties = s.ties
     .map(
-      ([id, label, strength, clash, joining, members]) => `<h4><button data-action="relationShapes" data-arg="${id}" title="${t("クリックで、つながる図形を選択")}
-${t("Shift＋クリックで図形を選び足すと、Add selected で加えられます")}">${clash ? "! " : ""}${escape(label)}<span>${members}</span></button></h4>${joining ? row(join(id, joining)) : ""}<div class="row">
-    <select data-strength="${id}">${["Hard", "Soft", "Guide", "Off"].map((k) => `<option ${k === strength ? "selected" : ""}>${k}</option>`).join("")}</select>${button("Remove", "removeRelation", id)}</div>`,
+      ([id, label, strength, clash, joining, members, hue]) => `<h4><button data-action="relationShapes" data-arg="${id}" title="${t("クリックで、つながる図形を選択")}
+${t("Shift＋クリックで図形を選び足すと、Add selected で加えられます")}"><i class="hue${hue} ${clash ? "clash" : strength === "Off" ? "off" : ""}"></i>${clash ? "! " : ""}${escape(label)}<span>${members}</span></button></h4>${joining ? row(join(id, joining)) : ""}<div class="row">
+    <select data-strength="${id}">${["Hard", "Soft", "Guide", "Off"].map((k) => `<option ${k === strength ? "selected" : ""}>${k}</option>`).join("")}</select>${button("Remove", "removeRelation", id)}</div>${fields("Relations", id)}`,
     )
     .join("");
   const relations =
@@ -307,7 +381,6 @@ ${t("Shift＋クリックで図形を選び足すと、Add selected で加えら
       ? section(
           "Relations",
           ties +
-            fields("Relations") +
             row(...s.relations.map(([k, ok]) => button(k, "relate", k, false, !ok))),
         )
       : "";
@@ -451,6 +524,7 @@ export function renderPanels(state, tool, options) {
   const next = follow(paths, s.groups, s.primary);
   const html = {
     tree: tree(paths, s.groups),
+    ties: containers(s.links, paths),
     parts,
     heading,
     panel: contents(s, tool, p, count, options),
@@ -458,11 +532,20 @@ export function renderPanels(state, tool, options) {
   for (const [id, markup] of Object.entries(html)) {
     if (previous[id] === markup) continue;
     const node = $(id);
-    const scroll = id === "tree" || previous.primary === s.primary ? node.scrollTop : 0;
-    node.innerHTML = markup;
-    node.scrollTop = scroll;
+    const area = () => (id === "ties" && node.querySelector(".list")) || node;
+    const kept = id === "tree" || id === "ties" || previous.primary === s.primary;
+    const scroll = kept ? area().scrollTop : 0;
+    const change = () => {
+      node.innerHTML = markup;
+      area().scrollTop = scroll;
+    };
+    if (id === "tree" && previous.tree !== undefined) slide(node, change, origin);
+    else change();
   }
-  previous = { ...html, primary: s.primary };
+  origin = undefined;
+  const selected = paths.filter((p) => p.selected).map((p) => p.id);
+  if (!pressed) revealTie(s.links, selected);
+  previous = { ...html, primary: s.primary, selected: selected.join(), links: s.links.length };
   next.place = [...$("tree").querySelectorAll("[data-row]")].findIndex((line) => line.dataset.row === next.row);
   const moved = next.row !== followed.row || next.place !== followed.place;
   followed = next;
@@ -476,8 +559,12 @@ export function refollow() {
 /** 別の図面を開いたとき、開閉と位置を最初に戻す。 */
 export function resetLayers() {
   folded.clear();
+  delete previous.tree;
   refollow();
   $("tree").scrollTop = 0;
+}
+export function unfold(id) {
+  folded.delete(id.startsWith("g") ? id : +id);
 }
 export function fold(id) {
   if (folded.has(id)) folded.delete(id);

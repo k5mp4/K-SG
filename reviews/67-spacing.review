@@ -1,0 +1,35 @@
+title 線を回しても等間隔の向きを保つ
+open balance.svg
+try 青い四角を下の線の下へ動かします。円、2本の線、青い四角を`Shift`＋クリックで選び、Equal spacingを押します。
+try 上の線を選び、`A`を2回押してから`R`で回します。間隔は上下の向きのまま変わりません。
+try 右のEqual spacingのSpacingを変えると、すべての間隔がまとめて変わります。
+demo
+step 1
+down 770 350
+drag 380 640
+up
+click 640 660
+click 330 240
+hold shift
+click 200 416
+click 250 570
+click 380 640
+hold none
+expect selected 4
+relate equal spacing
+expect relations 1
+shot row
+click 700 660
+step 2
+click 370 417
+key a
+key a
+key r
+move 460 520
+shot turning
+click 460 520
+shot turned
+key v
+step 3
+relation 1 60
+shot closer

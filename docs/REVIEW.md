@@ -64,6 +64,9 @@ Web 版と同じ順番で全15本を再生し、`target/review/<場面>/` に PN
 | `relation N 操作` | 選択に関わる N 番目（1から）の関係を変更。操作は `hard`、`soft`、`guide`、`off`、`remove`、`join`（選択中の図形を加える、または外す）、または数値 |
 | `symmetry mirror` / `symmetry release` | Symmetry のボタンを押した状態にする（`mirror`、`point`、`radial`）。続く `click` で残す側が決まる / 対称を外す |
 | `axis N` / `petals N` | 保存した対称の Axis angle（度）/ Count を設定 |
+| `lift layer N` / `lift relation N` | 左の Layers / Relations の、上から N 番目（1から）に見えている行をつかむ。Relations では関係の名前の行も数えるが、つかめるのは図形の行だけ |
+| `carry layer N` / `carry relation N` / `carry canvas` | つかんだ行を、N 番目の行の位置 / キャンバスの中央へ運ぶ。後ろに横のずれ（ピクセル）を書くと、入れ物の深さを変えられる（例: `carry layer 5 -20`） |
+| `drop` | 運んだ行を離す。そこに置けないときは失敗にする |
 | `expect relations N` | ドキュメント全体の関係の数 |
 | `turn 45` / `turn smooth` / `turn corner` | 交点の回転の Angle と、交点のつなぎ方 |
 | `expect problems N` / `expect edits N` | Keep を除いた問題の数 / 保持している点の編集の数 |
@@ -85,6 +88,8 @@ Web 版と同じ順番で全15本を再生し、`target/review/<場面>/` に PN
 | `expect unchanged` | 開いた直後と同じドキュメント |
 
 Layers の自動スクロールは `66-layers` で確認する。チュートリアルには載せず、Select の旧台本名の欄に登録した回帰確認用の台本なので、`--review-capture 66-layers` と `npm run check -- 66-layers` で再生する。手で操作するときは、アプリの Open で `reviews/layers.svg` を開く。
+
+線を回したときの Equal spacing の向きは `67-spacing` で確認する。同じくチュートリアルには載せず、Relations の旧台本名の欄に登録している。
 
 ## ブラウザ版で確認する
 

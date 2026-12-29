@@ -30,6 +30,8 @@ mod serif;
 pub use serif::{SerifEdge, SerifHandle};
 mod axis;
 mod shape;
+mod stack;
+pub use stack::Landing;
 mod symmetry;
 use crate::symmetry::Lead;
 use std::{

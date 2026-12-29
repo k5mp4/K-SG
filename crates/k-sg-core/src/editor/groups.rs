@@ -114,7 +114,7 @@ impl Editor {
     }
     /// Whether all of a group is selected. What is chosen inside of a copy never
     /// means the copy itself.
-    fn group_filled(&self, g: Id) -> bool {
+    pub(super) fn group_filled(&self, g: Id) -> bool {
         self.entered_copy() != Some(g)
             && self
                 .members(g)

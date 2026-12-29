@@ -3,6 +3,7 @@ mod files;
 mod icons;
 #[cfg(test)]
 mod interaction_tests;
+mod lift;
 mod measure;
 mod paint;
 mod parts;
@@ -207,6 +208,8 @@ enum Action {
     Unrelate(Id),
     /// Let the selection join a relation, or leave it.
     Join(Id),
+    /// Let one shape leave a relation.
+    TakeOut(Id, Id),
     /// Select what a relation connects.
     RelationShapes(Id),
 }
@@ -292,6 +295,7 @@ struct Studio {
     layers: workspace::Layers,
     pictures: parts::Pictures,
     carried: Option<parts::Carried>,
+    lift: Option<lift::Lift>,
     palette: bool,
     pen: Pen,
     target: Option<CurveTarget>,
@@ -368,6 +372,7 @@ impl Studio {
             layers: Default::default(),
             pictures: Default::default(),
             carried: None,
+            lift: None,
             palette: true,
             pen: Pen::default(),
             target: None,
@@ -386,6 +391,7 @@ impl Studio {
     fn abort(&mut self) {
         self.editor.cancel();
         self.carried = None;
+        self.lift = None;
         self.pairing = None;
         self.shaping = None;
         if let Some((_, camera)) = self.pan.take() {
@@ -657,6 +663,7 @@ impl Studio {
                     | Action::Strength(..)
                     | Action::Unrelate(_)
                     | Action::Join(_)
+                    | Action::TakeOut(..)
                     | Action::RelationShapes(_)
             ) {
                 if self.pen.nodes().len() >= 2 && !self.finish_pen(false) {
@@ -1086,8 +1093,11 @@ impl Studio {
                 }
             }
             Action::Unrelate(id) => self.editor.remove_relation(id),
+            Action::TakeOut(tie, item) => {
+                self.note = self.take_out(tie, item).unwrap_or_else(str::to_owned)
+            }
             Action::Join(id) => {
-                let name = self.editor.relation(id).map_or("", |t| t.kind.name());
+                let name = self.tie_name(id);
                 self.note = match self.editor.join_or_leave(id) {
                     Ok(Joining::Add(n)) => format!("{name} に {n}つ加えました"),
                     Ok(Joining::TakeOut(n)) => format!("{name} から {n}つ外しました"),
@@ -1382,6 +1392,13 @@ impl Studio {
                         }
                     }
                 }
+            }
+            cx.notify();
+            return;
+        }
+        if self.lift.is_some() {
+            if key == "escape" {
+                self.lift = None
             }
             cx.notify();
             return;
@@ -1870,7 +1887,10 @@ impl Studio {
             return;
         }
         let p = pt(e.position);
-        if self.carry(p) {
+        if e.pressed_button.is_none() && !self.scripted() {
+            self.lift = None
+        }
+        if self.lift_to(p) || self.carry(p) {
             cx.notify();
             return;
         }
@@ -1978,7 +1998,7 @@ impl Studio {
         if self.scripted() || (e.button == MouseButton::Middle && self.pan.is_none()) {
             return;
         }
-        if self.drop_carried() {
+        if self.drop_lift() || self.drop_carried() {
             cx.notify();
             return;
         }

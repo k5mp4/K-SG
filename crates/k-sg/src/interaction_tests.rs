@@ -1185,6 +1185,142 @@ fn tie_events(view: &gpui::Entity<Studio>, w: &mut Window, cx: &mut App) {
     })
 }
 
+/// Lines of the left panel are dragged to other places and into relations.
+fn lift_events(view: &gpui::Entity<Studio>, w: &mut Window, cx: &mut App) {
+    let [a, b, c, d] = view.update(cx, |s, _| {
+        let mut e = Editor::default();
+        let ids = [0., 100., 200., 300.].map(|x| {
+            let r = Rect::new(x, 0., x + 40., 100. + x);
+            let bar = Item::new(Kind::Rectangle { radius: 0. }, r, 0x112233);
+            e.insert(vec![bar], Vec2::ZERO);
+            e.primary().unwrap()
+        });
+        e.select(Some(ids[2]), false);
+        e.select(Some(ids[3]), true);
+        e.relate(RelationKind::EqualWidth).unwrap();
+        e.group().unwrap();
+        s.replace(e.doc().clone(), None);
+        ids
+    });
+    let draw = |w: &mut Window, cx: &mut App| {
+        view.update(cx, |_, cx| cx.notify());
+        w.draw(cx).clear()
+    };
+    let doc = |cx: &App| view.read(cx).editor.doc().clone();
+    let shapes = |cx: &App| -> Vec<Id> {
+        let lines = &view.read(cx).layers.order;
+        let item = |l: &(Layer, usize)| match l.0 {
+            Layer::Item(id) => Some(id),
+            Layer::Group(_) => None,
+        };
+        lines.iter().filter_map(item).collect()
+    };
+    let carry = |p: Point, w: &mut Window, cx: &mut App| {
+        let e = MouseMoveEvent {
+            position: point(px(p.x as f32), px(p.y as f32)),
+            pressed_button: Some(MouseButton::Left),
+            modifiers: Default::default(),
+        };
+        view.update(cx, |s, cx| s.motion(&e, w, cx));
+        draw(w, cx)
+    };
+    let drop = |w: &mut Window, cx: &mut App| {
+        let e = MouseUpEvent {
+            button: MouseButton::Left,
+            position: point(px(0.), px(0.)),
+            modifiers: Default::default(),
+            click_count: 1,
+        };
+        view.update(cx, |s, cx| s.up(&e, w, cx));
+        draw(w, cx)
+    };
+    let take = |relations, line, cx: &mut App| {
+        assert!(view.update(cx, |s, _| s.take_line(relations, line)));
+    };
+    let line = |relations, k, cx: &App| view.read(cx).line_point(relations, k);
+    let undo = |w: &mut Window, cx: &mut App| {
+        w.dispatch_keystroke(gpui::Keystroke::parse("ctrl-z").unwrap(), cx);
+        draw(w, cx)
+    };
+    draw(w, cx);
+    // The group with d and c, then b and a.
+    let before = doc(cx);
+    assert_eq!(shapes(cx), [d, c, b, a]);
+    let still = |w: &mut Window, cx: &mut App| {
+        for _ in 0..100 {
+            if !view.read(cx).layers.gliding() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(8));
+            draw(w, cx)
+        }
+        panic!("the lines never come to rest")
+    };
+    still(w, cx);
+
+    // Without a movement it is a click.
+    take(false, 5, cx);
+    drop(w, cx);
+    assert_eq!(view.read(cx).editor.selected(), [a]);
+    assert_eq!(doc(cx), before);
+
+    // To the front. The others make room, and glide there.
+    take(false, 5, cx);
+    let top = line(false, 1, cx) - Vec2::new(0., 14.);
+    carry(top, w, cx);
+    assert!(view.read(cx).layers.gliding());
+    assert_eq!(view.read(cx).layers.lines[0].0, None);
+    assert_eq!(doc(cx), before, "nothing changes before the release");
+    drop(w, cx);
+    assert_eq!(shapes(cx), [a, d, c, b]);
+    still(w, cx);
+    undo(w, cx);
+    assert_eq!(doc(cx), before);
+
+    // Between the lines of the group, and out again further to the left.
+    take(false, 5, cx);
+    carry(line(false, 3, cx), w, cx);
+    drop(w, cx);
+    assert_eq!(shapes(cx), [d, a, c, b]);
+    assert_eq!(view.read(cx).editor.layer_items(Layer::Item(a)), [a]);
+    let inside = doc(cx).groups().keys().copied().next().unwrap();
+    let held = view.read(cx).editor.layer_items(Layer::Group(inside));
+    assert_eq!(held.len(), 3);
+    undo(w, cx);
+    assert_eq!(doc(cx), before);
+
+    // Escape puts everything back, and the release does nothing more.
+    take(false, 5, cx);
+    carry(top, w, cx);
+    w.dispatch_keystroke(gpui::Keystroke::parse("escape").unwrap(), cx);
+    drop(w, cx);
+    assert_eq!(doc(cx), before);
+
+    // Into the relation, and one of its shapes out of it.
+    let tie = before.relations()[0].id;
+    let members = |cx: &App| view.read(cx).editor.relation(tie).unwrap().members();
+    take(false, 5, cx);
+    carry(line(true, 1, cx), w, cx);
+    drop(w, cx);
+    assert_eq!(members(cx), 3);
+    let joined = doc(cx);
+    take(true, 2, cx);
+    let canvas = view.read(cx).view.center();
+    carry(canvas, w, cx);
+    drop(w, cx);
+    assert_eq!(members(cx), 2);
+    undo(w, cx);
+    assert_eq!(doc(cx), joined);
+    undo(w, cx);
+    assert_eq!(doc(cx), before);
+    // Two of them cannot lose one.
+    take(true, 2, cx);
+    carry(canvas, w, cx);
+    drop(w, cx);
+    assert_eq!(doc(cx), before);
+    assert!(!view.read(cx).note.is_empty())
+}
+
 #[test]
 #[ignore = "opens a GPUI test window on a graphical desktop"]
 fn captured_motion_outside_window() {
@@ -1228,6 +1364,7 @@ fn captured_motion_outside_window() {
                     relation_events(&test, w, cx);
                     layer_events(&test, w, cx);
                     tie_events(&test, w, cx);
+                    lift_events(&test, w, cx);
                     passed.store(true, Ordering::Relaxed);
                     cx.quit()
                 })

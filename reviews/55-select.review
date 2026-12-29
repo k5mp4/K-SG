@@ -12,6 +12,7 @@ try `Alt`を押しながら星をカードまでドラッグして複製しま�
 try 複製した星を矢印キーで動かします。1回押すと1、`Shift`と一緒に押すと10ずつ動きます。
 try `R`で矩形、`E`で楕円を描きます。ドラッグ中に`Alt`を押すと、中心から描けます。
 try 円を2つ描き、余白からドラッグして矩形と一緒に囲みます。右パネルのAlignで上下の中央をそろえ、左右の間隔を均等にします。
+try 左のLayersで星の行を下へドラッグし、カードの行の下で放します。ほかの行が場所を空け、キャンバスでは星がカードの後ろに回ります。
 demo
 step 1
 click 260 260
@@ -106,3 +107,9 @@ shot loose
 arrange middle
 arrange horizontal
 shot aligned
+step 13
+lift layer 4
+carry layer 5
+shot carried
+drop
+shot behind

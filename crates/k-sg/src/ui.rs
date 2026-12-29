@@ -1992,8 +1992,11 @@ impl Render for Studio {
                     i.range
                 )
             });
+        let lifted = self.lift_hint();
         let hint = if self.variations.is_some() {
             "軸名で項目を切替   ·   − / + で間隔を調整   ·   クリックで選択   ·   Enter で追加"
+        } else if let Some(text) = &lifted {
+            text
         } else if !self.note.is_empty() {
             self.note.as_str()
         } else if let Some(text) = &range {
@@ -2234,7 +2237,14 @@ impl Render for Studio {
                 self.cursor.x, self.cursor.y
             ));
         let dock = self.variations.is_none().then(|| self.dock(cx));
+        let scrolling = self.scroll_lift();
         let left = self.layer_panel(cx);
+        if scrolling || self.layers.gliding() {
+            let weak = cx.weak_entity();
+            w.on_next_frame(move |_, cx| {
+                let _ = weak.update(cx, |_, cx| cx.notify());
+            });
+        }
         let middle = div()
             .flex()
             .relative()
@@ -2269,6 +2279,7 @@ impl Render for Studio {
                     .child(sidebar),
             )
             .child(footer)
+            .children(self.held_line())
             .children(self.variations.as_ref().map(|grid| grid.render(self, cx)))
     }
 }

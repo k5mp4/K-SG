@@ -188,6 +188,7 @@ h2 {
   flex: 1;
 }
 #tree {
+  min-height: 107px;
   padding: 7px;
 }
 .layer {
@@ -222,6 +223,127 @@ h2 {
 }
 .eye.off {
   color: var(--muted);
+}
+/* 運んでいる行の行き先と、ポインターに付いてくる行。 */
+#tree .gap {
+  height: 31px;
+  padding: 2px 0;
+}
+#tree .gap::before {
+  content: "";
+  display: block;
+  height: 100%;
+  border: 1px solid var(--accent);
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--accent) 11%, transparent);
+}
+#layers .layer.taken {
+  display: none;
+}
+#layers .layer.away {
+  opacity: 0.35;
+}
+#layers .layer.into {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+}
+#ties .layer.into {
+  background: color-mix(in srgb, var(--tie) 19%, transparent);
+}
+#ties .layer.head.into {
+  background: color-mix(in srgb, var(--tie) 32%, transparent);
+}
+#layers.fault .gap::before {
+  border-color: #d51b50;
+  background: #d51b501c;
+}
+#layers.fault .layer.into {
+  background: #d51b5030;
+}
+.layer.held {
+  position: fixed;
+  z-index: 20;
+  margin: 0;
+  background: var(--bg) !important;
+  color: var(--ink) !important;
+  outline: 1px solid var(--accent);
+  box-shadow: 0 5px 16px #0003;
+  pointer-events: none;
+}
+.layer.held.fault {
+  outline-color: #d51b50;
+}
+.held > button:not(.name),
+.held .name em {
+  display: none;
+}
+.held .more {
+  margin-right: 7px;
+  padding: 1px 7px;
+  border-radius: 8px;
+  color: white;
+  background: var(--accent);
+  font-size: 11px;
+}
+body.lifting,
+body.lifting * {
+  cursor: grabbing !important;
+}
+#ties:not(:empty) {
+  display: flex;
+  flex-direction: column;
+  flex: 0 1 auto;
+  min-height: 99px;
+  max-height: 261px;
+  border-top: 1px solid var(--line);
+}
+#ties h3 {
+  margin: 0;
+  padding: 10px 15px 8px;
+  font-size: 13px;
+  font-weight: 600;
+}
+#ties small {
+  flex: none;
+  padding: 0 8px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 400;
+}
+#ties .list {
+  overflow: auto;
+  scrollbar-width: thin;
+  padding: 0 7px 7px;
+}
+#ties .layer {
+  height: 27px;
+  font-size: 12px;
+}
+#ties .name em.tie {
+  margin: 0;
+}
+/* 見出しの色の線を、中の行に通す。 */
+#ties .member {
+  position: relative;
+}
+#ties .member::before {
+  content: "";
+  position: absolute;
+  left: 11px;
+  width: 2px;
+  height: 100%;
+  background: var(--tie);
+  opacity: 0.6;
+}
+#ties .member .name {
+  padding-left: 26px;
+}
+#ties .out {
+  opacity: 0;
+  color: var(--muted);
+}
+#ties .member:hover .out,
+#ties .out:focus-visible {
+  opacity: 1;
 }
 #arrange {
   border-top: 1px solid var(--line);
@@ -794,7 +916,8 @@ main > #review:not([hidden]) {
   margin-top: 6px;
   background: #c81577;
 }
-#script svg {
+#script svg,
+.held > svg {
   position: absolute;
   left: -2px;
   top: -2px;
@@ -802,7 +925,8 @@ main > #review:not([hidden]) {
   stroke: white;
   stroke-width: 1.6;
 }
-#script svg.down {
+#script svg.down,
+.held > svg {
   fill: #e0218a;
 }
 .name em {
@@ -812,6 +936,49 @@ main > #review:not([hidden]) {
   border-radius: 4px;
   padding: 1px 4px;
 }
+/* 関係の色。暗い配色では、文字だけ明るくする。 */
+.hue0 {
+  --tie: #9a4dff;
+  --light: #c9a4ff;
+}
+.hue1 {
+  --tie: #b85c00;
+  --light: #ffb066;
+}
+.hue2 {
+  --tie: #0b857a;
+  --light: #62d6c8;
+}
+.hue3 {
+  --tie: #c0339f;
+  --light: #f59adf;
+}
+.hue4 {
+  --tie: #64780f;
+  --light: #c3d65c;
+}
+.hue5 {
+  --tie: #0a79b5;
+  --light: #7cc8f5;
+}
+.hue0.off,
+.hue1.off,
+.hue2.off,
+.hue3.off,
+.hue4.off,
+.hue5.off {
+  --tie: #8c929c;
+  --light: #8c929c;
+}
+.hue0.clash,
+.hue1.clash,
+.hue2.clash,
+.hue3.clash,
+.hue4.clash,
+.hue5.clash {
+  --tie: #d51b50;
+  --light: #ff7684;
+}
 .layer .tie {
   flex: none;
   height: auto;
@@ -819,35 +986,24 @@ main > #review:not([hidden]) {
   padding: 1px 4px;
   border-radius: 4px;
   font: 10px "Segoe UI";
-  color: #9a4dff;
-  background: #9a4dff26;
+  color: var(--tie, var(--muted));
+  background: color-mix(in srgb, var(--tie, var(--muted)) 15%, transparent);
 }
-.layer .tie.off {
-  color: #8c929c;
-  background: #8c929c26;
-}
-.layer .tie.clash {
-  color: #d51b50;
-  background: #d51b5026;
+:root.dark .layer .tie:not(.on, :hover) {
+  color: var(--light, var(--muted));
 }
 .layer .tie.on,
 .layer button.tie:hover {
   color: white;
-  background: #9a4dff;
+  background: var(--tie);
 }
-.layer .tie.off.on,
-.layer button.tie.off:hover {
-  background: #8c929c;
-}
-.layer .tie.clash.on,
-.layer button.tie.clash:hover {
-  background: #d51b50;
-}
-:root.dark .layer .tie:not(.on, .off, .clash, :hover) {
-  color: #c9a4ff;
-}
-:root.dark .layer .tie.clash:not(.on, :hover) {
-  color: #ff7684;
+#panel h4 i {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 6px;
+  border-radius: 4px;
+  background: var(--tie);
 }
 #panel h4 button {
   padding: 0 4px;

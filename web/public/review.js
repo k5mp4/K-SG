@@ -174,9 +174,8 @@ export function createReview(host) {
     else if (what === "remove") command("removeRelation", tie[0]);
     else if (what === "join") command("joinRelation", tie[0]);
     else {
-      const same = ties.slice(0, place - 1).filter((t) => t[1] === tie[1]).length;
-      const all = fields.map((f, k) => [f, k]).filter(([f]) => f[0] === "Relations" && f[1] === tie[1]);
-      command("set", all[same]?.[1], +what);
+      const k = fields.findIndex((f) => f[0] === "Relations" && f[4] === tie[0]);
+      command("set", k, +what);
     }
   }
   function effect(what, k) {
@@ -190,6 +189,28 @@ export function createReview(host) {
         "effect",
         all.findIndex((n) => (what === "pin" ? n === "Corner pin" : plain(n.split(" ")[0]) === what)),
       );
+  }
+  /** 左パネルの行をつかむ、運ぶ、離す。 */
+  async function carry(word, kind, k, aside, pace) {
+    const { lift } = host;
+    if (word === "lift") {
+      pointer = null;
+      if (!lift.take(kind, +k)) fail(`${kind} ${k} の行がありません`);
+      return;
+    }
+    if (word === "drop") {
+      const fault = lift.fault();
+      if (fault) fail(fault);
+      return lift.drop();
+    }
+    const from = lift.at();
+    const to = lift.place(kind, +k);
+    if (!from || !to) return fail(`${kind} ${k} へ運べません`);
+    to[0] += +aside;
+    for (let i = 1; i <= 24; i++) {
+      lift.move(...from.map((v, n) => v + ((to[n] - v) * i) / 24));
+      await wait(pace);
+    }
   }
   async function expect(what, value) {
     const found = host.call("count", what);
@@ -273,6 +294,10 @@ export function createReview(host) {
       case "turn":
         if (a === "smooth" || a === "corner") return command("smoothTurn", +(a === "smooth"));
         return set(["Pivot rotate", "Angle"], a);
+      case "lift":
+      case "carry":
+      case "drop":
+        return carry(word, a, b, c ?? 0, pace);
       case "relation":
         return relation(+a, b);
       case "relate": {
@@ -353,9 +378,11 @@ export function createReview(host) {
     pressed = false;
     caption = label = "";
     render();
+    host.calm(true);
     if (host.open(scene.art, art[scene.art]) === undefined) fail(host.notice());
     if (!fast) history.replaceState(null, "", location.pathname + location.search + "#" + scene.name);
     await play(scene.setup, 1, 10);
+    host.calm(fast);
     if (demo) {
       demoing = true;
       ghost();

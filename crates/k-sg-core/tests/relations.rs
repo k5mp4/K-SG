@@ -611,3 +611,195 @@ fn stems_and_shapes_share_a_relation() {
     choose(&mut e, &[b]);
     assert_eq!(e.joining(id), Some(Joining::TakeOut(1)));
 }
+fn value(e: &Editor, id: Id) -> f64 {
+    e.relation_value(id).unwrap()
+}
+fn aim(e: &mut Editor, id: Id, v: f64) {
+    e.command(Command::Set(Field::Relation(id), v))
+}
+fn upright(e: &Editor) {
+    for m in e.relation_marks() {
+        for [a, b] in m.spans {
+            close(a.x, b.x)
+        }
+    }
+}
+#[test]
+fn a_row_stays_upright_when_a_line_turns() {
+    let mut e = Editor::default();
+    let ball = circle(&mut e, 200., 60., 60.);
+    let line = |e: &mut Editor, y| draw(e, &[p(0., y), p(400., y)], false);
+    let (a, b) = (line(&mut e, 200.), line(&mut e, 300.));
+    let block = bar(&mut e, 180., 400., 60., 80.);
+    let row = relate(&mut e, EqualSpacing, &[ball, a, b, block]);
+    let middle = |e: &Editor, id| {
+        let [p, q] = ends(e, id);
+        p.midpoint(q).y
+    };
+    let holds = |e: &Editor| {
+        let gap = value(e, row);
+        // From the edge of the circle, the middle of lines, to the edge of the block.
+        let all = [
+            rect(e, ball).y1,
+            middle(e, a),
+            middle(e, b),
+            rect(e, block).y0,
+        ];
+        for w in all.windows(2) {
+            close(w[1] - w[0], gap)
+        }
+        upright(e)
+    };
+    choose(&mut e, &[a]);
+    holds(&e);
+    let [m, before] = [middle(&e, a), value(&e, row)];
+    let c = rect(&e, a).center();
+    e.select_all_anchors();
+    e.begin_transform(Transform::Rotate, c + Vec2::new(100., 0.), 1.)
+        .unwrap();
+    e.drag_to(c + Vec2::from_angle(0.5) * 100., false, 0.);
+    e.finish();
+    let [from, to] = ends(&e, a);
+    close((to - from).atan2(), 0.5);
+    close(middle(&e, a), m);
+    close(value(&e, row), before);
+    holds(&e);
+    // One end alone moves the middle, and the row evens out.
+    let end = ends(&e, a)[1];
+    e.press_points(end, 1., false, false, false);
+    e.drag_to(end + Vec2::new(0., 50.), false, 0.);
+    e.finish();
+    holds(&e);
+}
+#[test]
+fn an_uneven_shape_counts_by_its_center_of_mass() {
+    let mut e = Editor::default();
+    let top = bar(&mut e, 0., 0., 100., 20.);
+    let corners = [p(0., 100.), p(100., 160.), p(10., 160.)];
+    let odd = draw(&mut e, &corners, true);
+    let low = bar(&mut e, 0., 300., 100., 20.);
+    let row = relate(&mut e, EqualSpacing, &[top, odd, low]);
+    // Two thirds of the way down.
+    let heart = rect(&e, odd).y0 + rect(&e, odd).height() * 2. / 3.;
+    close(heart, 160.);
+    close(value(&e, row), 140.);
+    let saved = Document::decode(&text(&e)).unwrap();
+    assert_eq!(&saved, e.doc());
+}
+#[test]
+fn a_common_measure_can_be_typed() {
+    let mut e = Editor::default();
+    let bars = [0., 100., 220.].map(|x| bar(&mut e, x, 0., 40., 200.));
+    let width = relate(&mut e, EqualWidth, &bars);
+    let row = relate(&mut e, EqualSpacing, &bars);
+    let before = text(&e);
+    let middles = |e: &Editor| bars.map(|b| rect(e, b).center().x);
+    let old = middles(&e);
+    aim(&mut e, width, 60.);
+    assert_eq!(value(&e, width).round(), 60.);
+    for b in bars {
+        close(rect(&e, b).width(), 60.);
+        close(rect(&e, b).height(), 200.);
+    }
+    for (a, b) in old.into_iter().zip(middles(&e)) {
+        close(a, b)
+    }
+    e.undo();
+    assert_eq!(text(&e), before);
+    aim(&mut e, row, 100.);
+    close(value(&e, row), 100.);
+    close(rect(&e, bars[1]).x0 - rect(&e, bars[0]).x1, 100.);
+    close(rect(&e, bars[2]).x0 - rect(&e, bars[1]).x1, 100.);
+    for b in bars {
+        close(rect(&e, b).width(), 40.)
+    }
+    e.undo();
+    // By dragging it, in one step. A guide changes the shapes just once.
+    e.set_strength(width, Strength::Guide).unwrap();
+    let before = text(&e);
+    choose(&mut e, &[bars[0]]);
+    e.begin_scrub(Field::Relation(width), 40.);
+    e.drag_to(p(5., 0.), false, 0.);
+    e.drag_to(p(15., 0.), false, 0.);
+    e.finish();
+    for b in bars {
+        close(rect(&e, b).width(), 55.)
+    }
+    e.undo();
+    assert_eq!(text(&e), before);
+
+    let balls = [500., 700.].map(|x| circle(&mut e, x, 0., 50.));
+    let radius = relate(&mut e, EqualRadius, &balls);
+    aim(&mut e, radius, 30.);
+    for b in balls {
+        close(rect(&e, b).width(), 60.);
+        close(rect(&e, b).height(), 60.);
+        close(rect(&e, b).center().y, 0.)
+    }
+    let lines = [0., 50.].map(|y| draw(&mut e, &[p(0., 500. + y), p(90., 500. + y)], false));
+    let length = relate(&mut e, EqualLength, &lines);
+    aim(&mut e, length, 120.);
+    for l in lines {
+        let [a, b] = ends(&e, l);
+        close(a.distance(b), 120.);
+        close(a.midpoint(b).x, 45.);
+        close(a.y, b.y)
+    }
+    // What another relation holds stops it.
+    choose(&mut e, &[balls[0]]);
+    e.relate(Fixed).unwrap();
+    aim(&mut e, radius, 90.);
+    close(value(&e, radius), 30.);
+    assert!(e.clashing().contains(&radius));
+}
+#[test]
+fn a_row_of_older_files_is_straightened() {
+    let mut e = Editor::default();
+    // Far to the side of each other, and still a stack.
+    let line = |e: &mut Editor, x, y| draw(e, &[p(x, y), p(x + 400., y)], false);
+    let a = line(&mut e, 0., 0.);
+    let b = line(&mut e, 250., 100.);
+    let c = line(&mut e, 500., 200.);
+    let row = relate(&mut e, EqualSpacing, &[a, b, c]);
+    close(value(&e, row), 100.);
+    upright(&e);
+    let good = text(&e);
+    let old = good.replace("\"flipped\": false", "\"flipped\": true");
+    assert_ne!(old, good);
+    assert_eq!(Document::decode(&old).unwrap(), *e.doc());
+}
+#[test]
+fn a_shape_that_returns_is_measured_as_before() {
+    let mut e = Editor::default();
+    let all = [0., 150., 300.].map(|x| bar(&mut e, x, 0., 100., 100.));
+    let tie = relate(&mut e, EqualWidth, &all);
+    // Wider than high from now on.
+    aim(&mut e, tie, 150.);
+    let old = all.map(|id| rect(&e, id));
+    for _ in 0..2 {
+        choose(&mut e, &all[..1]);
+        e.join_or_leave(tie).unwrap();
+        assert_eq!(e.relation(tie).unwrap().members(), 2);
+        e.join(tie, &all[..1]).unwrap();
+        assert_eq!(all.map(|id| rect(&e, id)), old);
+    }
+}
+#[test]
+fn relations_of_one_kind_get_numbers_and_colors() {
+    let mut e = Editor::default();
+    let all = [0., 100., 200., 300.].map(|x| bar(&mut e, x, 0., 40., 90.));
+    let a = relate(&mut e, EqualWidth, &all[..2]);
+    let tag = |e: &Editor, id| e.doc().relation_tags()[&id];
+    assert_eq!(tag(&e, a).name(EqualWidth), "Equal width");
+    let b = relate(&mut e, EqualWidth, &all[2..]);
+    let fixed = relate(&mut e, Fixed, &all[..1]);
+    assert_eq!(tag(&e, a).symbol(EqualWidth), "= W₁");
+    assert_eq!(tag(&e, b).name(EqualWidth), "Equal width 2");
+    assert_eq!(tag(&e, fixed).number, None);
+    let hues = [a, b, fixed].map(|id| tag(&e, id).hue);
+    assert!(hues[0] != hues[1] && hues[1] != hues[2] && hues[0] != hues[2]);
+    // The color stays when another one goes.
+    e.remove_relation(a);
+    assert_eq!(tag(&e, b).hue, hues[1]);
+    assert_eq!(tag(&e, b).number, None);
+}

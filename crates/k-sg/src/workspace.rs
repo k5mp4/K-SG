@@ -1,16 +1,27 @@
 //! Layer hierarchy and floating tool palette.
 use super::*;
 use crate::icons::*;
-use gpui::{Div, FontWeight, ScrollStrategy, UniformListScrollHandle, div, rgb, uniform_list};
-use std::collections::HashSet;
+use gpui::{
+    Div, FontWeight, ScrollStrategy, UniformListScrollHandle, div, rgb, rgba, uniform_list,
+};
+use std::collections::{HashMap, HashSet};
 
 #[derive(Default)]
 pub struct Layers {
-    collapsed: HashSet<Id>,
+    pub(crate) collapsed: HashSet<Id>,
     /// Each line with its depth.
-    order: Vec<(Layer, usize)>,
+    pub(crate) order: Vec<(Layer, usize)>,
+    /// The same on the screen. During a drag there is a gap instead of what is
+    /// held.
+    pub(crate) lines: Vec<(Option<Layer>, usize)>,
+    /// Where lines are at the moment, from the top of the list.
+    pub(crate) place: HashMap<Layer, f32>,
+    pub(crate) stepped: Option<Instant>,
+    pub(crate) ties: lift::Ties,
+    /// Colors and numbers of the relations.
+    pub(crate) tags: HashMap<Id, Tag>,
     generation: Option<(u64, usize)>,
-    scroll: UniformListScrollHandle,
+    pub(crate) scroll: UniformListScrollHandle,
     /// The selection that the list has last moved to, with its line.
     followed: Vec<Id>,
     target: Option<Layer>,
@@ -22,6 +33,11 @@ impl Layers {
             self.collapsed.remove(&id);
         }
         self.generation = None
+    }
+    pub fn open(&mut self, id: Id) {
+        if self.collapsed.contains(&id) {
+            self.toggle(id)
+        }
     }
     /// Show the selection again, even if it stays the same.
     pub fn refollow(&mut self) {
@@ -65,9 +81,7 @@ impl Layers {
                 let whole = groups.iter().position(|&g| target == Some(Layer::Group(g)));
                 let around = groups.into_iter().skip(whole.map_or(0, |k| k + 1));
                 for id in around.chain(item.parent) {
-                    if self.collapsed.contains(&id) {
-                        self.toggle(id)
-                    }
+                    self.open(id)
                 }
             }
         }
@@ -83,6 +97,7 @@ impl Layers {
         if self.generation == Some(generation) {
             return;
         }
+        self.tags = ed.doc().relation_tags();
         self.order.clear();
         for (layer, depth) in ed.layers(None, &self.collapsed) {
             self.order.push((layer, depth));
@@ -125,10 +140,15 @@ fn row() -> Div {
 }
 impl Studio {
     /// Space on the left. Deep nesting must not push the names out of view.
-    fn indent(depth: usize) -> Pixels {
+    pub(crate) fn indent(depth: usize) -> Pixels {
         px(depth.min(6) as f32 * 14.)
     }
-    fn fold_button(&self, id: Id, color: u32, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn fold_button(
+        &self,
+        id: Id,
+        color: u32,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let glyph = if self.layers.collapsed.contains(&id) {
             NEXT
         } else {
@@ -210,8 +230,7 @@ impl Studio {
                     );
                     let tool = if keep { s.tool } else { Tool::Select };
                     s.act(Action::Tool(tool), w, cx);
-                    s.editor.select_group(id, e.modifiers.shift);
-                    s.layers.stay(&s.editor);
+                    s.press_line(Layer::Group(id), e);
                     if e.click_count >= 2 {
                         s.act(Action::Rename, w, cx)
                     }
@@ -225,6 +244,10 @@ impl Studio {
             .pl(Self::indent(depth))
             .group(format!("line{id}"))
             .when(chosen, |b| b.bg(rgb(t.selected)))
+            .when(self.lands_in(Layer::Group(id)), |b| {
+                b.bg(rgba((t.accent << 8) | 0x38))
+            })
+            .when(self.taken_away(Layer::Group(id)), |b| b.opacity(0.35))
             .child(self.fold_button(id, color, cx))
             .child(title)
             .child(self.eye(id, hidden, Action::GroupVisibility(id), cx))
@@ -242,14 +265,7 @@ impl Studio {
             t.ink
         };
         let frame = i.kind.frame();
-        let symbol = match *i.made_from().0 {
-            Kind::Frame { .. } => FRAME,
-            Kind::Ellipse => ELLIPSE,
-            Kind::Rectangle { .. } => RECT,
-            Kind::Superellipse(_) => SUPER,
-            Kind::Radial(_) => RADIAL,
-            Kind::Path(_) => CURVE,
-        };
+        let symbol = lift::glyph(i);
         let mut line = row()
             .w_full()
             .h(px(31.))
@@ -257,7 +273,11 @@ impl Studio {
             .pl(Self::indent(depth))
             .group(format!("line{id}"))
             .when(active, |b| b.bg(rgb(t.selected)))
-            .when(!active && self.hover == Some(id), |b| b.bg(rgb(t.field)));
+            .when(!active && self.hover == Some(id), |b| b.bg(rgb(t.field)))
+            .when(self.lands_in(Layer::Item(id)), |b| {
+                b.bg(rgba((t.accent << 8) | 0x38))
+            })
+            .when(self.taken_away(Layer::Item(id)), |b| b.opacity(0.35));
         if frame && !self.editor.children(id).is_empty() {
             line = line.child(self.fold_button(id, color, cx))
         } else {
@@ -326,8 +346,7 @@ impl Studio {
                         w,
                         cx,
                     );
-                    s.editor.select_item(id, e.modifiers.shift);
-                    s.layers.stay(&s.editor);
+                    s.press_line(Layer::Item(id), e);
                     if e.click_count >= 2 {
                         s.act(Action::Rename, w, cx)
                     }
@@ -344,7 +363,9 @@ impl Studio {
                 .scroll
                 .scroll_to_item(row, ScrollStrategy::Center)
         }
-        let n = self.layers.order.len();
+        self.layers.arrange(self.lift.as_ref());
+        self.layers.glide();
+        let n = self.layers.lines.len();
         let chosen = self.editor.selected_group();
         let list = uniform_list(
             "layers",
@@ -353,15 +374,18 @@ impl Studio {
                 let ties = s.editor.relations_by_shape();
                 range
                     .filter_map(|ix| {
-                        Some(match *s.layers.order.get(ix)? {
-                            (Layer::Item(id), depth) => {
+                        let (layer, depth) = *s.layers.lines.get(ix)?;
+                        let line = match layer {
+                            Some(Layer::Item(id)) => {
                                 let ties = ties.get(&id).map_or(&[][..], |t| t);
                                 s.layer_row(id, depth, ties, cx)
                             }
-                            (Layer::Group(id), depth) => {
+                            Some(Layer::Group(id)) => {
                                 s.group_row(id, depth, chosen == Some(id), cx)
                             }
-                        })
+                            None => s.gap_row(depth),
+                        };
+                        Some(line.relative().top(s.layers.offset(ix)))
                     })
                     .collect()
             }),
@@ -415,7 +439,7 @@ impl Studio {
             .child(
                 div()
                     .flex_1()
-                    .min_h_0()
+                    .min_h(px(3. * lift::LINE + 14.))
                     .overflow_hidden()
                     .p(px(7.))
                     .when(n == 0, |b| {
@@ -428,6 +452,7 @@ impl Studio {
                     })
                     .when(n > 0, |b| b.child(list)),
             )
+            .children(self.tie_list(cx))
             .children(self.parts_panel(cx))
             .child(footer)
     }

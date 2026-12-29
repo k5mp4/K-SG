@@ -47,6 +47,7 @@ enum Step {
     Edits(usize),
     SetSide(Align),
     Arrange(Arrange),
+    Lift(LiftStep),
     Part(PartStep),
     Parts(usize),
     Effect(EffectEdit),
@@ -63,6 +64,21 @@ enum Step {
     Handles(usize),
     Unchanged,
     Fill(u32),
+}
+/// Lines of the left panel. Those of the layers and of the relations count from
+/// 1, as they are shown at that moment.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum LiftStep {
+    Take(Line),
+    /// To a line, and so far to the side of it.
+    Carry(Line, f64),
+    Drop,
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Line {
+    Layer(usize),
+    Relation(usize),
+    Canvas,
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum BlendStep {
@@ -185,6 +201,25 @@ impl Scene {
                         .find(|k| k.name().eq_ignore_ascii_case(rest))
                         .ok_or_else(|| fail("unknown kind"))?,
                 ))),
+                "drop" => steps.push(Step::Lift(LiftStep::Drop)),
+                "lift" | "carry" => {
+                    let mut words = rest.split(' ');
+                    let list = words.next().unwrap_or_default();
+                    let mut number = || words.next().map(str::parse::<f64>).transpose();
+                    let k = number().map_err(|_| fail("line"))?.unwrap_or(0.) as usize;
+                    let aside = number().map_err(|_| fail("distance"))?.unwrap_or(0.);
+                    let line = match list {
+                        "layer" if k > 0 => Line::Layer(k),
+                        "relation" if k > 0 => Line::Relation(k),
+                        "canvas" if word == "carry" => Line::Canvas,
+                        _ => return Err(fail("layer N, relation N or canvas")),
+                    };
+                    steps.push(Step::Lift(if word == "lift" {
+                        LiftStep::Take(line)
+                    } else {
+                        LiftStep::Carry(line, aside)
+                    }))
+                }
                 "balance" => steps.push(Step::Curve(CurveStep::Balance)),
                 "relate" => steps.push(Step::Tie(TieStep::Relate(
                     RelationKind::ALL
@@ -429,6 +464,25 @@ impl Scene {
         Ok(scene)
     }
 }
+/// The pointer of a script.
+pub(crate) fn paint_arrow(w: &mut Window, p: Point, pressed: bool) {
+    let mut arrow = BezPath::new();
+    arrow.move_to((0., 0.));
+    for v in [
+        (0., 17.),
+        (4.4, 13.),
+        (7.4, 19.5),
+        (10.4, 18.),
+        (7.5, 11.8),
+        (13., 11.),
+    ] {
+        arrow.line_to(v)
+    }
+    arrow.close_path();
+    let map = |v: Point| p + v.to_vec2();
+    paint::path(w, &arrow, map, Some(3.5), 0xffffff);
+    paint::path(w, &arrow, map, None, if pressed { 0xe0218a } else { INK });
+}
 /// The text of a hint and the ranges of its keys, which are written in backticks.
 fn marked(hint: &str) -> (String, Vec<std::ops::Range<usize>>) {
     let (mut text, mut keys) = (String::new(), vec![]);
@@ -647,6 +701,49 @@ impl Player<'_> {
             self.sleep(self.pace).await;
         }
     }
+    async fn lift(&mut self, step: LiftStep) {
+        let place = |s: &Studio, line| match line {
+            Line::Layer(k) => s.line_point(false, k),
+            Line::Relation(k) => s.line_point(true, k),
+            Line::Canvas => s.view.center(),
+        };
+        if let LiftStep::Take(Line::Relation(k)) | LiftStep::Carry(Line::Relation(k), _) = step {
+            self.read(|s| s.show_relation(k));
+        }
+        match step {
+            LiftStep::Take(line) => {
+                let (relations, k) = match line {
+                    Line::Relation(k) => (true, k),
+                    Line::Layer(k) => (false, k),
+                    Line::Canvas => return,
+                };
+                self.with(|r| r.pointer = None);
+                if self.read(|s| s.take_line(relations, k)) == Some(false) {
+                    self.check(|_| Some("no such line".into()))
+                }
+            }
+            LiftStep::Carry(line, aside) => {
+                let ends = self.read(|s| Some((s.lift.as_ref()?.at(), place(s, line))));
+                let Some((from, to)) = ends.flatten() else {
+                    return self.check(|_| Some("nothing is held".into()));
+                };
+                let to = to + Vec2::new(aside, 0.);
+                const STEPS: u32 = 24;
+                for i in 1..=STEPS {
+                    if self.with(|r| r.run) != Some(self.run) {
+                        return;
+                    }
+                    let p = from + (to - from) * (f64::from(i) / f64::from(STEPS));
+                    self.read(|s| s.lift_to(p));
+                    self.sleep(self.pace).await
+                }
+            }
+            LiftStep::Drop => {
+                self.check(|s| s.lift_fault().map(str::to_owned));
+                self.read(|s| s.drop_lift());
+            }
+        }
+    }
     fn button(&mut self, down: bool, click_count: usize) {
         let run = self.run;
         let state = self.with(|r| {
@@ -769,6 +866,7 @@ impl Player<'_> {
                         }
                     });
                 }
+                Step::Lift(step) => self.lift(step).await,
                 Step::Wheel(notches) => {
                     self.with(|r| r.pressed = "ホイール".into());
                     let at = self
@@ -1242,23 +1340,7 @@ impl Studio {
         let Some((p, pressed)) = pointer.and_then(|r| r.pointer) else {
             return;
         };
-        let p = pt(self.window_position(p));
-        let mut arrow = BezPath::new();
-        arrow.move_to((0., 0.));
-        for v in [
-            (0., 17.),
-            (4.4, 13.),
-            (7.4, 19.5),
-            (10.4, 18.),
-            (7.5, 11.8),
-            (13., 11.),
-        ] {
-            arrow.line_to(v)
-        }
-        arrow.close_path();
-        let map = |v: Point| p + v.to_vec2();
-        paint::path(w, &arrow, map, Some(3.5), 0xffffff);
-        paint::path(w, &arrow, map, None, if pressed { 0xe0218a } else { INK });
+        paint_arrow(w, pt(self.window_position(p)), pressed)
     }
     pub(crate) fn review_card(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let r = self.review.as_ref()?;

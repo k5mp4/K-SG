@@ -1,5 +1,6 @@
 import { renderCanvas } from "./canvas.js";
-import { renderPanels, updateFields, fold, refollow, resetLayers } from "./panels.js";
+import { calm, renderPanels, updateFields, fold, refollow, resetLayers } from "./panels.js";
+import { createLift } from "./lift.js";
 import { createReview } from "./review.js";
 import { openFeedback } from "./feedback.js";
 import { chooseLanguage, switchLanguage, t } from "./lang.js";
@@ -117,7 +118,7 @@ function sync(light = false) {
   $("finish").disabled = state.nodes.length < 2;
   $("close").disabled = !state.canClose;
   if (gesture || scrub || modal) updateFields(state.studio.fields);
-  else if (!light) renderPanels(state, tool, options);
+  else if (!light && !lift.active) renderPanels(state, tool, options);
   draw();
 }
 /** ポインターとドラッグに応じて重ねる表示。 */
@@ -169,6 +170,7 @@ function draw() {
     $(id).setAttribute("aria-pressed", on);
   $("current").textContent = preview ? "Preview" : ["", "Vertex", "Edge", "Face"][mode] || names[tool] || tool;
   hint.textContent = t(
+    lift.hint() ||
     notice ||
     (hand()
       ? "ドラッグで表示を移動　·　ホイールで拡大縮小"
@@ -471,6 +473,26 @@ document.addEventListener("pointermove", (e) => {
   placePart(part, e);
 });
 document.addEventListener("pointerup", () => (carry = null));
+/** 左パネルで行を運ぶ。 */
+const lift = createLift({
+  call,
+  draw,
+  blocks: (e) => review.blocks(e) || gesture || scrub || modal,
+  links: () => state.studio.links,
+  /** 運ぶ行が選択に入っていなければ、その行を選ぶ。 */
+  pick(row) {
+    notice = lastClick = cursor = null;
+    if (tool !== "edit" || row.startsWith("g")) choose("select");
+    if (row.startsWith("g")) call("groupLayer", +row.slice(1), 0);
+    else call("layer", +row, 0);
+    sync();
+  },
+  done(text) {
+    if (text) notice = text;
+    sync();
+  },
+  takeOut: (tie, item) => action("takeOut", `${tie} ${item}`),
+});
 function historyStep(redo) {
   tunni = null;
   problem = null;
@@ -636,6 +658,16 @@ function action(op, arg = "", shift = false) {
       case "foldGroup":
         fold("g" + arg);
         break;
+      case "foldTie":
+        fold("r" + arg);
+        break;
+      case "takeOut": {
+        const [tie, item] = arg.split(" ").map(Number);
+        const name = state.studio.links.find((r) => r[0] === tie)?.[2];
+        const shape = state.paths.find((p) => p.id === item)?.name;
+        if (call(op, tie, item) !== undefined) notice = t(`${shape} を ${name} から外しました`);
+        break;
+      }
       case "groupLayer":
         choose("select");
         call(op, +arg, +shift);
@@ -909,6 +941,11 @@ window.onkeydown = (e) => {
     return;
   }
   if ($("confirm").open) return;
+  if (lift.active) {
+    e.preventDefault();
+    if (key === "escape") lift.cancel();
+    return;
+  }
   if (e.target instanceof HTMLInputElement && e.target.type !== "color") {
     if (key === "escape") e.target.value = e.target.defaultValue;
     if (key === "enter" || key === "escape") {
@@ -1083,6 +1120,7 @@ window.onkeyup = (e) => {
 window.onblur = (e) => {
   if (review.blocks(e)) return;
   space = false;
+  lift.cancel();
   end(false);
   endScrub(false);
   endModal(false);
@@ -1140,6 +1178,7 @@ const review = createReview({
     return done;
   },
   cancel() {
+    lift.cancel();
     end(false);
     endModal(false);
     symmetry = plan = lastClick = null;
@@ -1162,6 +1201,8 @@ const review = createReview({
     }),
   part: (at) => state.studio.parts.length > 0 && placePart(state.studio.parts[0][0], scripted(at)),
   problem: showProblem,
+  lift,
+  calm,
   symmetry: (kind) => action("symmetry", kind),
 });
 call("start", sample);

@@ -3,6 +3,7 @@ open landscape.svg
 try 左の山を選び、`Shift`＋クリックで右の山を追加します。`Ctrl+G`でまとめると、どちらを動かしても両方の山が動きます。
 try 山をダブルクリックしてグループの中に入り、片方だけ動かします。`Esc`でグループに戻ります。
 try `Shift`＋クリックで草原を加え、`Ctrl+G`でグループを入れ子にします。Layersでグループの開閉や表示の切り替え、名前の変更ができます。
+try 太陽の行をグループの行のすぐ下までドラッグして放すと、グループに入ります。出すときはグループの外へドラッグします。`Ctrl+Z`で戻します。
 try 風景全体をドラッグで囲み、`Ctrl+M`を押します。一番手前の円に沿って風景が切り抜かれます。
 try 山や太陽をダブルクリックして動かします。切り抜く円の形は変わりません。
 try 円を動かしたり変形したりするときは、左のLayersでMaskの付いた行を選びます。
@@ -36,6 +37,13 @@ key ctrl-g
 expect selected 3
 shot nested
 step 4
+lift layer 8
+carry layer 4
+shot into-group
+drop
+expect selected 1
+key ctrl-z
+step 5
 down 60 60
 drag 800 600
 up
@@ -43,7 +51,7 @@ expect selected 6
 key ctrl-m
 expect selected 6
 shot cropped
-step 5
+step 6
 double 540 230
 expect selected 1
 down 540 230
@@ -51,12 +59,12 @@ drag 380 205
 up
 key escape
 shot sun
-step 6
+step 7
 down 450 400
 drag 480 400
 up
 shot moved
-step 7
+step 8
 key ctrl-shift-m
 shot released
 key ctrl-z
