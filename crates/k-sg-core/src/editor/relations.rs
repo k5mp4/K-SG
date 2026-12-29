@@ -1,7 +1,8 @@
 //! Make relations between shapes, and let shapes follow each other.
 use super::*;
 use crate::relations::{
-    Change, Place, Plan, Spot, Target, follow, marks, plain_line, prepare, round, sides, stems,
+    Change, Place, Plan, Spot, Target, arrange, follow, marks, plain_line, prepare, round, sides,
+    stems,
 };
 use std::collections::BTreeSet;
 
@@ -15,9 +16,46 @@ pub(super) struct Ties {
     /// Shapes whose anchors changed places, and already have their numbers.
     numbered: Vec<Id>,
 }
+/// What the selection can do to a relation that is there already.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Joining {
+    /// So many of the selected ones are not members yet, and come in.
+    Add(usize),
+    /// All of them are members, and so many leave.
+    TakeOut(usize),
+}
 /// More marks than this would only cover the artwork.
 const SHOWN: usize = 48;
 
+/// Whether whole shapes and sides like these can be in one relation.
+fn fits(kind: RelationKind, all: &[Target]) -> bool {
+    use RelationKind::*;
+    let edges = all.iter().filter(|t| matches!(t.spot, Spot::Edge(..)));
+    let edges = edges.count();
+    let rounds = all.iter().filter(|t| t.spot == Spot::Round).count();
+    match kind {
+        Horizontal | Vertical => edges == all.len() || edges == 0 && all.len() > 1,
+        Parallel | Perpendicular => edges == all.len(),
+        EqualLength => rounds == 0,
+        EqualRadius => rounds == all.len(),
+        Tangent => rounds > 0,
+        _ => true,
+    }
+}
+fn counts(kind: RelationKind, all: &[Target]) -> bool {
+    (kind.least()..=kind.most()).contains(&all.len())
+}
+/// The members that stay, if they still make a relation.
+fn without(tie: &Tie, leaves: impl Fn(usize, &Target) -> bool) -> Option<Vec<Target>> {
+    let all = tie.targets.iter().enumerate();
+    let left: Vec<_> = all
+        .filter(|(k, t)| !leaves(*k, t))
+        .map(|(_, t)| t.clone())
+        .collect();
+    // The others are square to the first one, and not to each other.
+    let square = tie.kind != RelationKind::Perpendicular || left.first() == tie.targets.first();
+    (square && counts(tie.kind, &left) && fits(tie.kind, &left)).then_some(left)
+}
 fn seeds(ids: impl Iterator<Item = Id>) -> BTreeSet<Id> {
     ids.collect()
 }
@@ -26,6 +64,16 @@ impl Editor {
     pub fn selected_relations(&self) -> impl Iterator<Item = &Tie> {
         let here = |t: &&Tie| t.items().any(|id| self.selected().contains(&id));
         self.doc().relations().iter().filter(here)
+    }
+    /// The relations of every shape that has any.
+    pub fn relations_by_shape(&self) -> HashMap<Id, Vec<&Tie>> {
+        let mut all: HashMap<Id, Vec<&Tie>> = HashMap::new();
+        for tie in self.doc().relations() {
+            for id in seeds(tie.items()) {
+                all.entry(id).or_default().push(tie)
+            }
+        }
+        all
     }
     pub fn relation(&self, id: Id) -> Option<&Tie> {
         self.doc().relations().iter().find(|t| t.id == id)
@@ -55,16 +103,68 @@ impl Editor {
             RelationKind::EqualSpacing if sign + 2 == n => Some(n - 1),
             kind => kind.separate().then_some(sign),
         };
-        match member.filter(|&k| k < n && n > tie.kind.least()) {
-            Some(k) => {
-                let before = self.state.clone();
-                let mut ties = self.state.doc.relations.iter_mut();
-                ties.find(|t| t.id == id).unwrap().targets.remove(k);
-                self.commit(before);
-                Ok(())
-            }
+        match member.and_then(|gone| without(tie, |k, _| k == gone)) {
+            Some(left) => self.set_members(id, left, &[]),
             None => self.set_strength(id, Strength::Off),
         }
+    }
+    fn next_members(&self, id: Id) -> Option<(Vec<Target>, Joining)> {
+        let tie = self.relation(id)?;
+        let chosen = self.chosen(tie.kind)?;
+        let has = |all: &[Target], one: &Target| all.iter().any(|t| t.meets(one));
+        // Several sides of a shape belong to it when the shape itself is chosen.
+        let whole = self.points.is_empty();
+        let inside = |t: &Target| {
+            has(&tie.targets, t) || whole && tie.targets.iter().any(|m| m.item == t.item)
+        };
+        let new: Vec<_> = chosen.iter().filter(|t| !inside(t)).cloned().collect();
+        if new.is_empty() {
+            let leaves =
+                |t: &Target| has(&chosen, t) || whole && chosen.iter().any(|c| c.item == t.item);
+            let left = without(tie, |_, t| leaves(t))?;
+            let n = tie.targets.len() - left.len();
+            return (n > 0).then_some((left, Joining::TakeOut(n)));
+        }
+        let n = new.len();
+        let all: Vec<_> = tie.targets.iter().cloned().chain(new).collect();
+        (counts(tie.kind, &all) && fits(tie.kind, &all)).then_some((all, Joining::Add(n)))
+    }
+    /// Whether the selection could join this relation, or leave it.
+    pub fn joining(&self, id: Id) -> Option<Joining> {
+        self.next_members(id).map(|(_, how)| how)
+    }
+    /// Let the selection join a relation, or leave it when all of it is inside.
+    /// Members stay where they are, and new ones come to them.
+    pub fn join_or_leave(&mut self, id: Id) -> Result<Joining, &'static str> {
+        self.cancel();
+        let (targets, how) = self
+            .next_members(id)
+            .ok_or("この選択では、関係の図形を増減できません")?;
+        let tie = self.relation(id).ok_or("この関係はもうありません")?;
+        let held = match (how, tie.kind) {
+            // A row keeps both of its ends instead.
+            (Joining::TakeOut(_), _) | (_, RelationKind::EqualSpacing) => vec![],
+            _ => tie.targets.clone(),
+        };
+        self.set_members(id, targets, &held)?;
+        Ok(how)
+    }
+    fn set_members(
+        &mut self,
+        id: Id,
+        targets: Vec<Target>,
+        held: &[Target],
+    ) -> Result<(), &'static str> {
+        let before = self.state.clone();
+        let mut tie = self.relation(id).ok_or("この関係はもうありません")?.clone();
+        tie.targets = targets;
+        if tie.kind == RelationKind::EqualSpacing {
+            arrange(self.doc(), &mut tie).ok_or("この形には関係を付けられません")?
+        }
+        let items = seeds(tie.items());
+        let mut ties = self.state.doc.relations.iter_mut();
+        *ties.find(|t| t.id == id).unwrap() = tie;
+        self.settle_or_restore(before, held, &items)
     }
     /// Select the shapes of a relation.
     pub fn select_related(&mut self, id: Id) {
@@ -103,27 +203,23 @@ impl Editor {
     /// The members that a new relation of this kind would get.
     fn members_for(&self, kind: RelationKind) -> Option<Vec<Target>> {
         use RelationKind::*;
-        let targets = if self.points.is_empty() {
+        let mut targets = self.chosen(kind)?;
+        // More sides of one outline would hardly be square to the first.
+        let sides = !self.points.is_empty() && matches!(kind, Parallel | Perpendicular);
+        if !counts(kind, &targets) || !fits(kind, &targets) || sides && targets.len() != 2 {
+            return None;
+        }
+        if kind == Coincident {
+            self.meeting_places(&mut targets)
+        }
+        Some(targets)
+    }
+    /// The selected shapes, or the selected sides or stems of one path.
+    fn chosen(&self, kind: RelationKind) -> Option<Vec<Target>> {
+        use RelationKind::*;
+        Some(if self.points.is_empty() {
             let chosen = self.selected().iter();
-            let mut all: Vec<_> = chosen.map(|&id| self.member(id)).collect::<Option<_>>()?;
-            let edge = |t: &Target| matches!(t.spot, Spot::Edge(..));
-            let edges = all.iter().filter(|t| edge(t)).count();
-            let rounds = all.iter().filter(|t| t.spot == Spot::Round).count();
-            let fits = match kind {
-                Horizontal | Vertical => edges == all.len() || edges == 0 && all.len() > 1,
-                Parallel | Perpendicular => edges == all.len(),
-                EqualLength => rounds == 0,
-                EqualRadius => rounds == all.len(),
-                Tangent => rounds > 0,
-                _ => true,
-            };
-            if !fits {
-                return None;
-            }
-            if kind == Coincident {
-                self.meeting_places(&mut all)
-            }
-            all
+            chosen.map(|&id| self.member(id)).collect::<Option<_>>()?
         } else {
             let id = self.curve_id()?;
             let item = self.item(id);
@@ -154,12 +250,8 @@ impl Editor {
                         let v = at(s[1]) - at(s[0]);
                         (v.x.abs() >= v.y.abs()) == (kind == Horizontal)
                     };
-                    let fits = match kind {
-                        Horizontal | Vertical => all.iter().all(level),
-                        Parallel | Perpendicular => all.len() == 2,
-                        _ => all.len() <= 8,
-                    };
-                    if !fits {
+                    let turned = matches!(kind, Horizontal | Vertical) && !all.iter().all(level);
+                    if turned || matches!(kind, EqualLength | Fixed) && all.len() > 8 {
                         return None;
                     }
                     let spot = |s: &[usize; 2]| {
@@ -170,10 +262,7 @@ impl Editor {
                 }
                 _ => return None,
             }
-        };
-        (kind.least()..=kind.most())
-            .contains(&targets.len())
-            .then_some(targets)
+        })
     }
     /// Choose the ends of lines that are closest to each other.
     fn meeting_places(&self, targets: &mut [Target]) {

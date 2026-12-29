@@ -919,6 +919,29 @@ pub struct Mark {
     /// It does not hold at the moment.
     pub broken: bool,
 }
+impl Mark {
+    /// Short enough for the canvas, where the lines beside it show the rest.
+    pub fn text(&self) -> String {
+        use RelationKind::*;
+        let value = self.value.map_or(String::new(), |v| {
+            let text = format!("{v:.1}");
+            text.strip_suffix(".0").map_or(text.clone(), Into::into)
+        });
+        let text = match self.kind {
+            EqualWidth | EqualSpacing | EqualLength => format!("= {value}"),
+            EqualRadius => format!("= R {value}"),
+            Distance => value,
+            MinDistance | MinWidth => format!("≥ {value}"),
+            MaxWidth => format!("≤ {value}"),
+            kind => kind.symbol().into(),
+        };
+        match self.strength {
+            Strength::Soft => format!("{text} ~"),
+            Strength::Off => format!("{text} Off"),
+            _ => text,
+        }
+    }
+}
 /// Marks for the given relations as the document is now.
 pub(crate) fn marks(doc: &Document, chosen: &[Id]) -> Vec<Mark> {
     let chosen = doc.relations.iter().filter(|r| chosen.contains(&r.id));
@@ -1015,6 +1038,25 @@ fn mark(doc: &Document, r: &Tie) -> Option<Mark> {
         broken,
     })
 }
+/// Put the members of a row in order, and find the side of the second one.
+pub(crate) fn arrange(doc: &Document, r: &mut Tie) -> Option<()> {
+    let items: BTreeSet<_> = r.items().collect();
+    let copy = r.clone();
+    let s = System::new(doc, doc, vec![&copy], &items)?;
+    let x = &s.goal[..];
+    let n = s.axis(&copy, x);
+    let place = |t: &Target| n.dot(s.gauge(t).center(x).to_vec2());
+    if r.kind == RelationKind::EqualSpacing {
+        r.targets.sort_by(|a, b| place(a).total_cmp(&place(b)));
+        // The direction comes from the first straight member.
+        let sorted = r.clone();
+        let s = System::new(doc, doc, vec![&sorted], &items)?;
+        r.flipped = s.axis(&sorted, &s.goal).dot(n) < 0.
+    } else {
+        r.flipped = place(&copy.targets[1]) < place(&copy.targets[0])
+    }
+    Some(())
+}
 /// Read the members at their present places: for the first number of a relation
 /// and the side on which they lie.
 pub(crate) fn prepare(doc: &Document, r: &mut Tie) -> Option<()> {
@@ -1040,20 +1082,7 @@ pub(crate) fn prepare(doc: &Document, r: &mut Tie) -> Option<()> {
         } else {
             spread(|p| p.x) >= spread(|p| p.y)
         };
-        let copy = r.clone();
-        let s = System::new(doc, doc, vec![&copy], &items)?;
-        let x = &s.goal[..];
-        let n = s.axis(&copy, x);
-        let place = |t: &Target| n.dot(s.gauge(t).center(x).to_vec2());
-        if r.kind == EqualSpacing {
-            r.targets.sort_by(|a, b| place(a).total_cmp(&place(b)));
-            // The direction comes from the first straight member.
-            let sorted = r.clone();
-            let s = System::new(doc, doc, vec![&sorted], &items)?;
-            r.flipped = s.axis(&sorted, &s.goal).dot(n) < 0.
-        } else {
-            r.flipped = place(&copy.targets[1]) < place(&copy.targets[0])
-        }
+        arrange(doc, r)?
     }
     let copy = r.clone();
     let s = System::new(doc, doc, vec![&copy], &items)?;

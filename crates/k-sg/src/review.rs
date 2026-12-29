@@ -79,6 +79,7 @@ enum TieStep {
     Strength(usize, Strength),
     Value(usize, f64),
     Remove(usize),
+    Join(usize),
     Shape(SymmetryKind),
     ReleaseSymmetry,
 }
@@ -201,6 +202,7 @@ impl Scene {
                     steps.push(Step::Tie(match strength {
                         Some(s) => TieStep::Strength(k, s),
                         None if what == "remove" => TieStep::Remove(k),
+                        None if what == "join" => TieStep::Join(k),
                         None => TieStep::Value(k, what.parse().map_err(|_| fail("value"))?),
                     }))
                 }
@@ -873,9 +875,10 @@ impl Player<'_> {
                     let done = self.read(|s| {
                         s.hover = None;
                         let place = match step {
-                            TieStep::Strength(k, _) | TieStep::Value(k, _) | TieStep::Remove(k) => {
-                                k
-                            }
+                            TieStep::Strength(k, _)
+                            | TieStep::Value(k, _)
+                            | TieStep::Remove(k)
+                            | TieStep::Join(k) => k,
                             _ => 0,
                         };
                         let tie = s.editor.selected_relations().nth(place).map(|t| t.id);
@@ -891,6 +894,9 @@ impl Player<'_> {
                             TieStep::Remove(_) => {
                                 tie.ok_or(none).map(|t| s.editor.remove_relation(t))
                             }
+                            TieStep::Join(_) => tie
+                                .ok_or(none)
+                                .and_then(|t| s.editor.join_or_leave(t).map(|_| ())),
                             TieStep::Shape(kind) => {
                                 s.shaping = Some(kind);
                                 Ok(())

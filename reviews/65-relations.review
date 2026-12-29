@@ -3,8 +3,11 @@ open balance.svg
 try 上の線と円を`Shift`＋クリックで選び、RelationsでTangentを押します。選べない関係は薄く表示されます。
 try 線を2本とも`Shift`＋クリックで選び、ParallelとDistanceを順に押します。
 try 上の線を選び、`A`で端を動かします。円は上の線に接したまま、下の線は上の線と平行なまま動きます。
-try 縦に並ぶ3つの四角を`Shift`＋クリックで選びます。Equal widthで幅を、Equal spacingで間隔をそろえます。
-try 四角を1つ広げると、ほかの四角も中心を動かさずに同じ幅になります。「=」で1つだけ外せます。一覧のRemoveで関係を解除します。
+try 緑と青の四角を`Shift`＋クリックで選び、Equal widthを押して幅をそろえます。
+try 青と紫の四角を`Shift`＋クリックで選び、Equal widthの下のAdd selectedを押します。紫の四角があとから加わり、同じ幅になります。
+try Layersには、関係のある図形の行に紫の記号が付きます。「= W」をクリックすると、つながる3つを選べます。続けてEqual spacingを押し、間隔をそろえます。
+try 四角を1つ広げると、ほかの四角も中心を動かさずに同じ幅になります。
+try 紫の四角だけを選び、Equal widthのTake out selectedを押すと、その四角だけが外れます。Removeでは関係そのものを解除します。
 try 緑と紫の四角を`Shift`＋クリックで選び、Distanceを押します。次に紫の四角だけを選び、Fixedで固定します。
 try 緑の四角をドラッグしても動きません。両立しない関係が赤く表示されます。
 try 赤い関係をSoftに切り替えると、緑の四角を動かせます。Guideでは関係を表示するだけです。Offで連動を一時停止します。
@@ -42,18 +45,45 @@ step 4
 click 770 210
 hold shift
 click 770 350
-click 770 500
 hold none
 relate equal width
+expect relations 4
+click 640 660
+step 5
+click 770 350
+hold shift
+click 770 500
+hold none
+shot join
+relation 1 join
+expect relations 4
+shot joined
+step 6
+hold shift
+click 740 180
+hold none
 relate equal spacing
 expect relations 5
 shot equal
-step 5
+click 640 660
+step 7
+click 770 350
+down 820 407.5
+drag 850 407.5
+shot wide
+up
+click 640 660
+step 8
+click 770 500
+shot take-out
+relation 1 join
+click 640 660
+click 770 350
 relation 2 remove
 relation 1 remove
 expect relations 3
 click 640 660
-step 6
+step 9
 click 740 210
 hold shift
 click 740 500
@@ -65,13 +95,13 @@ click 770 500
 relate fixed
 expect relations 5
 click 640 660
-step 7
+step 10
 click 770 210
 down 770 210
 drag 770 120
 shot clash
 up
-step 8
+step 11
 relation 1 soft
 down 770 210
 drag 740 120
@@ -80,7 +110,7 @@ shot soft
 relation 1 guide
 relation 1 off
 shot off
-step 9
+step 12
 click 640 660
 click 960 350
 key a

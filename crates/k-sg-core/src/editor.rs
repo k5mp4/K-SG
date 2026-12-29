@@ -3,6 +3,7 @@ use document::Index;
 use kurbo::ParamCurve;
 mod arrange;
 pub use arrange::Arrange;
+pub use relations::Joining;
 mod curves;
 mod variations;
 pub use variations::VariationGrid;

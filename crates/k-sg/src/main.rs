@@ -205,6 +205,8 @@ enum Action {
     Relate(RelationKind),
     Strength(Id, Strength),
     Unrelate(Id),
+    /// Let the selection join a relation, or leave it.
+    Join(Id),
     /// Select what a relation connects.
     RelationShapes(Id),
 }
@@ -654,6 +656,7 @@ impl Studio {
                     | Action::Relate(_)
                     | Action::Strength(..)
                     | Action::Unrelate(_)
+                    | Action::Join(_)
                     | Action::RelationShapes(_)
             ) {
                 if self.pen.nodes().len() >= 2 && !self.finish_pen(false) {
@@ -1083,6 +1086,14 @@ impl Studio {
                 }
             }
             Action::Unrelate(id) => self.editor.remove_relation(id),
+            Action::Join(id) => {
+                let name = self.editor.relation(id).map_or("", |t| t.kind.name());
+                self.note = match self.editor.join_or_leave(id) {
+                    Ok(Joining::Add(n)) => format!("{name} に {n}つ加えました"),
+                    Ok(Joining::TakeOut(n)) => format!("{name} から {n}つ外しました"),
+                    Err(msg) => msg.into(),
+                }
+            }
             Action::RelationShapes(id) => {
                 self.editor.select_related(id);
                 self.tool = Tool::Select

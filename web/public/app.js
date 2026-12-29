@@ -650,6 +650,10 @@ function action(op, arg = "", shift = false) {
       case "joints":
         joints = !joints;
         break;
+      case "relationShapes":
+        choose("select");
+        call(op, +arg);
+        break;
       case "layer":
         if (tool !== "edit") choose("select");
         call(op, +arg, +shift);

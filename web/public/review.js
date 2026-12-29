@@ -172,6 +172,7 @@ export function createReview(host) {
     if (!tie) fail(`関係 ${place} がありません`);
     else if (strength >= 0) command("strength", tie[0], strength);
     else if (what === "remove") command("removeRelation", tie[0]);
+    else if (what === "join") command("joinRelation", tie[0]);
     else {
       const same = ties.slice(0, place - 1).filter((t) => t[1] === tie[1]).length;
       const all = fields.map((f, k) => [f, k]).filter(([f]) => f[0] === "Relations" && f[1] === tie[1]);

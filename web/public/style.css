@@ -812,6 +812,53 @@ main > #review:not([hidden]) {
   border-radius: 4px;
   padding: 1px 4px;
 }
+.layer .tie {
+  flex: none;
+  height: auto;
+  margin-left: 3px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  font: 10px "Segoe UI";
+  color: #9a4dff;
+  background: #9a4dff26;
+}
+.layer .tie.off {
+  color: #8c929c;
+  background: #8c929c26;
+}
+.layer .tie.clash {
+  color: #d51b50;
+  background: #d51b5026;
+}
+.layer .tie.on,
+.layer button.tie:hover {
+  color: white;
+  background: #9a4dff;
+}
+.layer .tie.off.on,
+.layer button.tie.off:hover {
+  background: #8c929c;
+}
+.layer .tie.clash.on,
+.layer button.tie.clash:hover {
+  background: #d51b50;
+}
+:root.dark .layer .tie:not(.on, .off, .clash, :hover) {
+  color: #c9a4ff;
+}
+:root.dark .layer .tie.clash:not(.on, :hover) {
+  color: #ff7684;
+}
+#panel h4 button {
+  padding: 0 4px;
+  margin-left: -4px;
+  font: inherit;
+  background: none;
+}
+#panel h4 button span {
+  margin-left: 5px;
+  opacity: 0.6;
+}
 #panel section p {
   margin: 0 0 7px;
   font-size: 12px;

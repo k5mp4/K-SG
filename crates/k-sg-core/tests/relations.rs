@@ -480,3 +480,134 @@ fn a_drawn_circle_counts_as_one() {
     close(a.width(), a.height());
     close(b.width() / b.height(), 4. / 3.);
 }
+#[test]
+fn shapes_join_and_leave_later() {
+    let mut e = Editor::default();
+    let bars = [0., 100., 200., 300.].map(|x| bar(&mut e, x, 0., 40. + x / 10., 300.));
+    let id = relate(&mut e, EqualWidth, &bars[..2]);
+    let before = text(&e);
+    // A member alone says what it is in, but two cannot do without it.
+    choose(&mut e, &bars[..1]);
+    assert_eq!(e.joining(id), None);
+    // The new ones take the width that is there, in either order of selection.
+    choose(&mut e, &[bars[3], bars[0], bars[2]]);
+    assert_eq!(e.joining(id), Some(Joining::Add(2)));
+    assert_eq!(e.join_or_leave(id), Ok(Joining::Add(2)));
+    assert_eq!(e.relation(id).unwrap().members(), 4);
+    for b in bars {
+        close(rect(&e, b).width(), 40.)
+    }
+    close(rect(&e, bars[3]).center().x, 335.);
+    assert_eq!(e.doc().relations().len(), 1);
+    let joined = text(&e);
+    e.undo();
+    assert_eq!(text(&e), before);
+    e.redo();
+    assert_eq!(text(&e), joined);
+    set(&mut e, bars[2], Field::W, 60.);
+    close(rect(&e, bars[1]).width(), 60.);
+    // Out again, with its shape as it is.
+    choose(&mut e, &bars[..2]);
+    assert_eq!(e.join_or_leave(id), Ok(Joining::TakeOut(2)));
+    set(&mut e, bars[3], Field::W, 30.);
+    close(rect(&e, bars[2]).width(), 30.);
+    close(rect(&e, bars[0]).width(), 60.);
+    let by = e.relations_by_shape();
+    assert!(!by.contains_key(&bars[0]));
+    assert_eq!(by[&bars[2]][0].id, id);
+    Document::decode(&text(&e)).unwrap();
+}
+#[test]
+fn a_row_takes_shapes_in_order() {
+    let mut e = Editor::default();
+    let row = [0., 100., 300.].map(|y| bar(&mut e, 0., y, 200., 40.));
+    let id = relate(&mut e, EqualSpacing, &row);
+    close(rect(&e, row[1]).y0, 150.);
+    // Far to the side, and still in the direction of the row.
+    let new = bar(&mut e, 900., 200., 200., 40.);
+    choose(&mut e, &[row[0], new]);
+    e.join_or_leave(id).unwrap();
+    let tops = [row[0], row[1], new, row[2]].map(|b| rect(&e, b).y0);
+    for (top, goal) in tops.into_iter().zip([0., 100., 200., 300.]) {
+        close(top, goal)
+    }
+    close(rect(&e, new).x0, 900.);
+    // The rest closes the gap.
+    choose(&mut e, &[row[1]]);
+    e.join_or_leave(id).unwrap();
+    close(rect(&e, new).y0, 150.);
+    close(rect(&e, row[2]).y0, 300.);
+    choose(&mut e, &[new]);
+    assert_eq!(e.joining(id), None);
+}
+#[test]
+fn only_what_fits_can_join() {
+    let mut e = Editor::default();
+    let (a, b) = (circle(&mut e, 0., 0., 50.), circle(&mut e, 200., 0., 50.));
+    let c = bar(&mut e, 400., 0., 40., 40.);
+    let radius = relate(&mut e, EqualRadius, &[a, b]);
+    let gap = relate(&mut e, Distance, &[a, b]);
+    choose(&mut e, &[a, c]);
+    assert_eq!(e.joining(radius), None);
+    // Two at most.
+    assert_eq!(e.joining(gap), None);
+    let before = text(&e);
+    assert!(e.join_or_leave(gap).is_err());
+    assert_eq!(text(&e), before);
+    // The one that the others are square to has to stay.
+    let line = |e: &mut Editor, a, b| draw(e, &[a, b], false);
+    let base = line(&mut e, p(0., 300.), p(300., 300.));
+    let up = [50., 150.].map(|x| line(&mut e, p(x, 310.), p(x, 500.)));
+    let square = relate(&mut e, Perpendicular, &[base, up[0]]);
+    choose(&mut e, &[base, up[1]]);
+    e.join_or_leave(square).unwrap();
+    choose(&mut e, &[base]);
+    assert_eq!(e.joining(square), None);
+    choose(&mut e, &[up[0]]);
+    assert_eq!(e.joining(square), Some(Joining::TakeOut(1)));
+}
+#[test]
+fn a_clash_keeps_the_members_as_they_were() {
+    let mut e = Editor::default();
+    let bars = [0., 100., 200.].map(|x| bar(&mut e, x, 0., 40. + x, 300.));
+    let id = relate(&mut e, EqualWidth, &bars[..2]);
+    let fixed = [bars[0], bars[2]].map(|b| relate(&mut e, Fixed, &[b]));
+    choose(&mut e, &[bars[0], bars[2]]);
+    let before = text(&e);
+    assert!(e.join_or_leave(id).is_err());
+    assert_eq!(text(&e), before);
+    assert!(e.clashing().iter().any(|c| *c == id || fixed.contains(c)));
+}
+#[test]
+fn stems_and_shapes_share_a_relation() {
+    let mut e = Editor::default();
+    let h = [
+        (0., 0.),
+        (40., 0.),
+        (40., 100.),
+        (160., 100.),
+        (160., 0.),
+        (220., 0.),
+        (220., 300.),
+        (160., 300.),
+        (160., 140.),
+        (40., 140.),
+        (40., 300.),
+        (0., 300.),
+    ];
+    let h = draw(&mut e, &h.map(|(x, y)| p(x, y)), true);
+    choose(&mut e, &[h]);
+    e.select_all_anchors();
+    e.relate(EqualWidth).unwrap();
+    let id = e.doc().relations()[0].id;
+    let b = bar(&mut e, 400., 0., 90., 300.);
+    choose(&mut e, &[h, b]);
+    e.join_or_leave(id).unwrap();
+    assert_eq!(e.relation(id).unwrap().members(), 3);
+    close(rect(&e, b).width(), 40.);
+    // The shape takes all of its stems along, which would leave one alone.
+    choose(&mut e, &[h]);
+    assert_eq!(e.joining(id), None);
+    choose(&mut e, &[b]);
+    assert_eq!(e.joining(id), Some(Joining::TakeOut(1)));
+}

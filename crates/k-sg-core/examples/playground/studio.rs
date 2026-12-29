@@ -27,12 +27,19 @@ fn point(p: Point) -> [f64; 2] {
 }
 
 pub fn paths(e: &Editor) -> Vec<Value> {
+    let related = e.relations_by_shape();
     e.doc().items().map(|i|{
         let id=i.id;
         let ev=e.eval(id);
         let a=i.appearance;
         let sides:Vec<_>=ev.sides().iter().map(|s|json!([s.area.to_svg(),color(s.color(i.fill.unwrap_or_default()))])).collect();
+        let ties:Vec<_>=related.get(&id).into_iter().flatten().map(|t|{
+            let on=t.items().any(|id|e.selected().contains(&id));
+            let state=if e.clashing().contains(&t.id) {"clash"} else if t.strength==Strength::Off {"off"} else {""};
+            json!([t.id,t.kind.symbol(),t.kind.name(),t.members(),on,state])
+        }).collect();
         json!({
+            "ties":ties,
             "id":id,"name":i.name,"kind":i.kind.name(),"parent":i.parent,"group":i.group,
             "hidden":e.hidden(id),"selected":e.selected().contains(&id),
             "rect":rect(ev.rect),"clip":e.clip(id).map(rect),"mask":e.is_mask(id),
@@ -272,7 +279,13 @@ pub fn panel(e: &Editor, z: f64, cursor: Point) -> Value {
                 t.id,
                 t.kind.name(),
                 t.strength.name(),
-                e.clashing().contains(&t.id)
+                e.clashing().contains(&t.id),
+                match e.joining(t.id) {
+                    Some(Joining::Add(n)) => n as i64,
+                    Some(Joining::TakeOut(n)) => -(n as i64),
+                    None => 0,
+                },
+                t.members()
             ])
         })
         .collect();
@@ -331,7 +344,7 @@ pub fn panel(e: &Editor, z: f64, cursor: Point) -> Value {
         .map(|m| {
             json!([
                 m.relation,
-                sign(m),
+                m.text(),
                 m.broken || e.clashing().contains(&m.relation),
                 m.signs.iter().copied().map(point).collect::<Vec<_>>(),
                 m.spans.iter().map(|a| a.map(point)).collect::<Vec<_>>()
@@ -382,33 +395,6 @@ fn shape(name: &str) -> Option<Kind> {
         inner_tension,
         ..Default::default()
     }))
-}
-
-/// Short enough for the canvas.
-fn sign(m: &Mark) -> String {
-    use RelationKind::*;
-    let value = m.value.map_or(String::new(), |v| {
-        format!("{v:.1}").trim_end_matches(".0").to_owned()
-    });
-    let text = match m.kind {
-        EqualWidth | EqualSpacing | EqualLength => format!("= {value}"),
-        EqualRadius => format!("= R {value}"),
-        Horizontal => "H".into(),
-        Vertical => "V".into(),
-        Parallel => "//".into(),
-        Perpendicular => "90°".into(),
-        Tangent => "T".into(),
-        Coincident => "+".into(),
-        Distance => value,
-        MinDistance | MinWidth => format!("≥ {value}"),
-        MaxWidth => format!("≤ {value}"),
-        Fixed => "Fixed".into(),
-    };
-    match m.strength {
-        Strength::Soft => format!("{text} ~"),
-        Strength::Off => format!("{text} Off"),
-        _ => text,
-    }
 }
 
 /// The crossing marker under the pointer.
@@ -1036,6 +1022,10 @@ fn run(e: &mut Editor, args: &Value) -> Result<Value, String> {
         )?,
         "strength" => e.set_strength(id, Strength::ALL[v as usize % 4])?,
         "removeRelation" => e.remove_relation(id),
+        "joinRelation" => {
+            e.join_or_leave(id)?;
+        }
+        "relationShapes" => e.select_related(id),
         "symmetric" | "plan" => {
             let kind = SymmetryKind::ALL[n % 3];
             let count = args[7].as_u64().unwrap_or(6).clamp(2, 64) as u32;

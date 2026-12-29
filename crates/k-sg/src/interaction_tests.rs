@@ -1144,6 +1144,47 @@ fn layer_events(view: &gpui::Entity<Studio>, w: &mut Window, cx: &mut App) {
     assert_eq!(view.read(cx).editor.doc(), &before);
 }
 
+/// A sign in Layers selects what it connects, and the others can join later.
+fn tie_events(view: &gpui::Entity<Studio>, w: &mut Window, cx: &mut App) {
+    let ids = view.update(cx, |s, _| {
+        let mut e = Editor::default();
+        let bars = [0., 100., 200.].map(|x| {
+            let r = Rect::new(x, 0., x + 40. + x / 10., 300.);
+            let bar = Item::new(Kind::Rectangle { radius: 0. }, r, 0x112233);
+            e.insert(vec![bar], Vec2::ZERO);
+            e.primary().unwrap()
+        });
+        e.select(Some(bars[0]), false);
+        e.select(Some(bars[1]), true);
+        e.relate(RelationKind::EqualWidth).unwrap();
+        e.select(Some(bars[2]), false);
+        s.replace(e.doc().clone(), None);
+        s.editor.select(Some(bars[2]), false);
+        bars
+    });
+    let tie = view.read(cx).editor.doc().relations()[0].id;
+    view.update(cx, |s, cx| {
+        s.act(Action::RelationShapes(tie), w, cx);
+        assert_eq!(s.editor.selected(), &ids[..2]);
+        s.editor.select(Some(ids[2]), true);
+        s.act(Action::Join(tie), w, cx);
+        assert_eq!(s.editor.eval(ids[2]).rect.width(), 40.);
+        s.act(Action::RelationShapes(tie), w, cx);
+        assert_eq!(s.editor.selected(), ids);
+        cx.notify()
+    });
+    // With the signs of all three in Layers and the entry in the inspector.
+    w.draw(cx).clear();
+    w.dispatch_keystroke(gpui::Keystroke::parse("ctrl-z").unwrap(), cx);
+    assert_eq!(view.read(cx).editor.relation(tie).unwrap().members(), 2);
+    view.update(cx, |s, cx| {
+        s.editor.select(Some(ids[0]), false);
+        s.act(Action::Join(tie), w, cx);
+        assert!(!s.note.is_empty(), "two cannot lose one of them");
+        assert_eq!(s.editor.relation(tie).unwrap().members(), 2)
+    })
+}
+
 #[test]
 #[ignore = "opens a GPUI test window on a graphical desktop"]
 fn captured_motion_outside_window() {
@@ -1186,6 +1227,7 @@ fn captured_motion_outside_window() {
                     tension_events(&test, w, cx);
                     relation_events(&test, w, cx);
                     layer_events(&test, w, cx);
+                    tie_events(&test, w, cx);
                     passed.store(true, Ordering::Relaxed);
                     cx.quit()
                 })

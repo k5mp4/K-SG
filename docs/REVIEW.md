@@ -61,7 +61,7 @@ Web 版と同じ順番で全15本を再生し、`target/review/<場面>/` に PN
 | `problem show N` / `problem next` / `problem fix N` / `problem keep N` | 検査の一覧の行、Next、Fix、Keep。番号は画面と同じ1から。検査は `key n` で始める |
 | `count N` / `inner N` / `radius N` / `edits reset` / `edits discard` / `edits path` | 基本シェイプの数値と、Edits のボタン |
 | `relate 種類` | 選択中の図形や点に関係を付ける、または外す。種類は `equal width`、`tangent` など右パネルの名前。大文字と小文字は区別しない |
-| `relation N 操作` | 選択に関わる N 番目（1から）の関係を変更。操作は `hard`、`soft`、`guide`、`off`、`remove`、または数値 |
+| `relation N 操作` | 選択に関わる N 番目（1から）の関係を変更。操作は `hard`、`soft`、`guide`、`off`、`remove`、`join`（選択中の図形を加える、または外す）、または数値 |
 | `symmetry mirror` / `symmetry release` | Symmetry のボタンを押した状態にする（`mirror`、`point`、`radial`）。続く `click` で残す側が決まる / 対称を外す |
 | `axis N` / `petals N` | 保存した対称の Axis angle（度）/ Count を設定 |
 | `expect relations N` | ドキュメント全体の関係の数 |

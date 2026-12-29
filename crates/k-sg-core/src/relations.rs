@@ -9,7 +9,7 @@ mod stems;
 mod system;
 pub(crate) use stems::{sides, stems};
 pub use system::Mark;
-pub(crate) use system::{Change, Plan, follow, marks, prepare};
+pub(crate) use system::{Change, Plan, arrange, follow, marks, prepare};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum RelationKind {
@@ -63,6 +63,26 @@ impl RelationKind {
             Self::MinDistance => "Distance ≥",
             Self::MaxWidth => "Width ≤",
             Self::MinWidth => "Width ≥",
+            Self::Fixed => "Fixed",
+        }
+    }
+    /// What stands for it in a list, where nothing else tells it from others.
+    pub fn symbol(self) -> &'static str {
+        match self {
+            Self::EqualWidth => "= W",
+            Self::EqualSpacing => "= S",
+            Self::EqualLength => "= L",
+            Self::EqualRadius => "= R",
+            Self::Horizontal => "H",
+            Self::Vertical => "V",
+            Self::Parallel => "//",
+            Self::Perpendicular => "90°",
+            Self::Tangent => "T",
+            Self::Coincident => "+",
+            Self::Distance => "↔",
+            Self::MinDistance => "↔ ≥",
+            Self::MinWidth => "W ≥",
+            Self::MaxWidth => "W ≤",
             Self::Fixed => "Fixed",
         }
     }
@@ -170,6 +190,18 @@ impl Spot {
     pub fn whole(&self) -> bool {
         matches!(self, Self::Shape { .. } | Self::Round)
     }
+    /// Whether both are the same part of one shape. A stem may have been chosen
+    /// by only some of its anchors.
+    fn meets(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Edge(a, b), Self::Edge(c, d)) => (a, b) == (c, d) || (a, b) == (d, c),
+            (Self::Stem([a, b]), Self::Stem([c, d])) => {
+                let share = |a: &[u32], b: &[u32]| a.iter().any(|id| b.contains(id));
+                share(a, c) && share(b, d) || share(a, d) && share(b, c)
+            }
+            _ => self.whole() || other.whole(),
+        }
+    }
     fn present(&self, i: &Item) -> bool {
         let there = |id: &u32| i.point_at(*id).is_some();
         match self {
@@ -212,6 +244,11 @@ pub struct Tie {
     /// The second member lies on the other side of the first.
     #[serde(default)]
     pub(crate) flipped: bool,
+}
+impl Target {
+    pub fn meets(&self, other: &Self) -> bool {
+        self.item == other.item && self.spot.meets(&other.spot)
+    }
 }
 impl Tie {
     pub(crate) const MANY: usize = 10_000;

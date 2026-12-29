@@ -90,6 +90,19 @@ function revealLayer() {
   if (top < box.top || bottom > box.bottom) node.scrollTop += top - box.top - (box.height - height) / 2;
 }
 
+/** 1行に出す関係の記号の数。残りは件数だけを出し、名前の幅を残す。 */
+const SIGNS = 3;
+/** 図形に付いた関係の記号。塗りつぶした記号は、選択中の図形ともつながっている。 */
+function tieSigns(ties) {
+  const signs = ties.slice(0, SIGNS).map(([id, symbol, name, members, on, state]) => {
+    const title = `${name}   ·   ${members}\n${t("クリックで、つながる図形を選択")}`;
+    return `<button class="tie ${on ? "on" : ""} ${state}" data-action="relationShapes" data-arg="${id}" title="${escape(title)}" aria-label="${escape(name)}">${escape(symbol)}</button>`;
+  });
+  const rest = ties.slice(SIGNS);
+  if (rest.length)
+    signs.push(`<span class="tie" title="${escape(rest.map((r) => r[2]).join("\n"))}">+${rest.length}</span>`);
+  return signs.join("");
+}
 function tree(paths, groups) {
   const shown = new Set();
   const parents = new Map(groups.map((g) => [g[0], g]));
@@ -132,7 +145,7 @@ function tree(paths, groups) {
       <button class="name" data-action="layer" data-arg="${p.id}" title="${escape(p.name)}">
         <b style="color:${frame ? "inherit" : p.fill || p.stroke || "inherit"};font-size:17px">${icon}</b>
         <span>${escape(p.name)}</span>${p.mask ? "<em>Mask</em>" : ""}
-      </button>
+      </button>${tieSigns(p.ties)}
       <button data-action="visible" data-arg="${p.id}" title="${t("表示を切り替える")}" class="eye ${p.hidden ? "off" : ""}">${p.hidden ? "○" : "●"}</button>
     </div>${frame && expand ? branch(p.id, depth + 1) : ""}`
         );
@@ -141,6 +154,14 @@ function tree(paths, groups) {
   return branch(null, 0);
 }
 
+function join(id, n) {
+  const count = Math.abs(n);
+  const [label, text] =
+    n > 0
+      ? ["Add selected", t(`選択中の ${count}つを、この関係に加えます`)]
+      : ["Take out selected", t(`選択中の ${count}つを、この関係から外します`)];
+  return `<button data-action="joinRelation" data-arg="${id}" title="${text}">${label}</button>`;
+}
 function fmt(value, step) {
   const percent = step === 0.01;
   return Number((value * (percent ? 100 : 1)).toFixed(2)) + (percent ? "%" : "");
@@ -274,6 +295,25 @@ function contents(s, tool, p, count, options) {
         : `<p>${t("接している図形を2つ選択してください。")}</p>`,
     );
   if (tool === "select") html += section("Align", alignment(s.arrange));
+  const ties = s.ties
+    .map(
+      ([id, label, strength, clash, joining, members]) => `<h4><button data-action="relationShapes" data-arg="${id}" title="${t("クリックで、つながる図形を選択")}
+${t("Shift＋クリックで図形を選び足すと、Add selected で加えられます")}">${clash ? "! " : ""}${escape(label)}<span>${members}</span></button></h4>${joining ? row(join(id, joining)) : ""}<div class="row">
+    <select data-strength="${id}">${["Hard", "Soft", "Guide", "Off"].map((k) => `<option ${k === strength ? "selected" : ""}>${k}</option>`).join("")}</select>${button("Remove", "removeRelation", id)}</div>`,
+    )
+    .join("");
+  const relations =
+    s.relations.some((r) => r[1]) || ties
+      ? section(
+          "Relations",
+          ties +
+            fields("Relations") +
+            row(...s.relations.map(([k, ok]) => button(k, "relate", k, false, !ok))),
+        )
+      : "";
+  // 図形どうしのつながりは、図形ごとの数値より先に出す。
+  const ahead = tool === "select" && (count > 1 || s.ties.length > 0);
+  if (ahead) html += relations;
   if (count > 1 || p.group) {
     html += section(
       "Selection",
@@ -338,19 +378,7 @@ function contents(s, tool, p, count, options) {
         (s.edits[1] ? row(button("Discard waiting", "discardEdits")) : "") +
         pair("Reset edits", "resetEdits", "Make path", "makePath"),
     );
-  const ties = s.ties
-    .map(
-      ([id, label, strength, clash]) => `<h4>${clash ? "! " : ""}${escape(label)}</h4><div class="row">
-    <select data-strength="${id}">${["Hard", "Soft", "Guide", "Off"].map((k) => `<option ${k === strength ? "selected" : ""}>${k}</option>`).join("")}</select>${button("Remove", "removeRelation", id)}</div>`,
-    )
-    .join("");
-  if (s.relations.some((r) => r[1]) || ties)
-    html += section(
-      "Relations",
-      row(...s.relations.map(([k, ok]) => button(k, "relate", k, false, !ok))) +
-        fields("Relations") +
-        ties,
-    );
+  if (!ahead) html += relations;
   if (!frame && count === 1)
     html += section(
       "Symmetry",

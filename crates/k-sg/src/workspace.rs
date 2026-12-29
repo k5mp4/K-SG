@@ -44,7 +44,7 @@ impl Layers {
             .set_offset(gpui::point(px(0.), px(-31. * line)))
     }
     /// The pointer is on the list, so its lines must not move.
-    fn stay(&mut self, ed: &Editor) {
+    pub fn stay(&mut self, ed: &Editor) {
         self.followed = ed.selected().to_vec();
         self.target = ed.selected_layer()
     }
@@ -229,7 +229,7 @@ impl Studio {
             .child(title)
             .child(self.eye(id, hidden, Action::GroupVisibility(id), cx))
     }
-    fn layer_row(&self, id: Id, depth: usize, cx: &mut Context<Self>) -> Div {
+    fn layer_row(&self, id: Id, depth: usize, ties: &[&Tie], cx: &mut Context<Self>) -> Div {
         let t = self.theme();
         let i = self.editor.item(id);
         let active = self.editor.selected().contains(&id);
@@ -309,6 +309,7 @@ impl Studio {
                         .child("Mask"),
                 )
             })
+            .when(!ties.is_empty(), |b| b.child(self.layer_ties(cx, id, ties)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |s, e: &MouseDownEvent, w, cx| {
@@ -349,10 +350,14 @@ impl Studio {
             "layers",
             n,
             cx.processor(move |s, range: std::ops::Range<usize>, _, cx| {
+                let ties = s.editor.relations_by_shape();
                 range
                     .filter_map(|ix| {
                         Some(match *s.layers.order.get(ix)? {
-                            (Layer::Item(id), depth) => s.layer_row(id, depth, cx),
+                            (Layer::Item(id), depth) => {
+                                let ties = ties.get(&id).map_or(&[][..], |t| t);
+                                s.layer_row(id, depth, ties, cx)
+                            }
                             (Layer::Group(id), depth) => {
                                 s.group_row(id, depth, chosen == Some(id), cx)
                             }

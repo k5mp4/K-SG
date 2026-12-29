@@ -1639,6 +1639,14 @@ impl Studio {
         if self.tool == Tool::Select || self.tool.shape().is_some() {
             panel = panel.children(self.align_panel(cx))
         }
+        // What connects several shapes, or this one to others, goes before the
+        // numbers of the shape itself.
+        let ahead = !sealed
+            && self.tool == Tool::Select
+            && (count > 1 || self.editor.selected_relations().next().is_some());
+        if ahead {
+            panel = panel.children(self.relation_panel(cx))
+        }
         let shared = |g: Id| sealed && self.editor.doc().copy_around(Some(g)).is_some();
         // A shape with edited points still has numbers, and a count of its own.
         let numbered = count == 1 && item.point_edits().is_some();
@@ -1710,7 +1718,7 @@ impl Studio {
         }
         if !sealed && matches!(self.tool, Tool::Select | Tool::Direct) {
             panel = panel
-                .children((!ties).then(|| self.relation_panel(cx)).flatten())
+                .children((!ties && !ahead).then(|| self.relation_panel(cx)).flatten())
                 .children(self.symmetry_panel(cx))
         }
         let mut all = self.editor.selected().iter();
