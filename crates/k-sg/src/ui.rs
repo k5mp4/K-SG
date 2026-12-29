@@ -1417,6 +1417,44 @@ impl Studio {
             Action::Edit(Command::ResetCorners),
         )
     }
+    /// Icons for one axis on each line. Nothing without something to align to.
+    fn align_panel(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let t = self.theme();
+        let count = self.editor.arrangeable()?;
+        let mut buttons = Arrange::ALL
+            .map(|how| {
+                let (glyph, text) = match how {
+                    Arrange::Left => (ALIGN_LEFT, "左端をそろえます"),
+                    Arrange::Center => (ALIGN_CENTER, "左右の中央をそろえます"),
+                    Arrange::Right => (ALIGN_RIGHT, "右端をそろえます"),
+                    Arrange::Horizontal => (SPREAD_X, "左右の間隔を均等にします"),
+                    Arrange::Top => (ALIGN_TOP, "上端をそろえます"),
+                    Arrange::Middle => (ALIGN_MIDDLE, "上下の中央をそろえます"),
+                    Arrange::Bottom => (ALIGN_BOTTOM, "下端をそろえます"),
+                    Arrange::Vertical => (SPREAD_Y, "上下の間隔を均等にします"),
+                };
+                let on = count > 2 || !how.distributes();
+                let more = if !on {
+                    "\n図形を3つ以上選択すると使えます"
+                } else if count == 1 && !how.distributes() {
+                    "\nフレームに合わせます"
+                } else {
+                    ""
+                };
+                self.button(cx, how.name(), Action::Arrange(how))
+                    .flex_1()
+                    .px_0()
+                    .bg(rgb(t.field))
+                    .child(icon(glyph, if on { t.ink } else { t.dot }, 17.))
+                    .tooltip(tip(format!("{}\n{text}{more}", how.name())))
+            })
+            .into_iter();
+        Some(
+            self.section("Align")
+                .child(line().children(buttons.by_ref().take(4)))
+                .child(line().children(buttons)),
+        )
+    }
     fn arrange_panel(&self, cx: &mut Context<Self>, item: &Item) -> Stateful<Div> {
         let ed = &self.editor;
         let count = ed.selected().len();
@@ -1483,7 +1521,7 @@ impl Studio {
                 ("Pivot rotate", "Shift R"),
                 ("Serif", "Shift S"),
                 ("Width", "W"),
-                ("Frame", "F"),
+                ("Frame", "Shift+F"),
                 ("Rectangle", "R"),
                 ("Ellipse", "E"),
                 ("Radial", "S"),
@@ -1496,8 +1534,9 @@ impl Studio {
                 ("Mask", "Ctrl M"),
                 ("Metaball", "Ctrl B"),
                 ("Corner pin", "Q"),
-                ("Fit all", "1"),
-                ("Fit selection", "2"),
+                ("Vertex / Edge / Face", "1 / 2 / 3"),
+                ("Fit all", "Home"),
+                ("Focus", "F"),
                 ("Actual size", "0"),
             ]
             .map(|(name, key)| {
@@ -1595,6 +1634,10 @@ impl Studio {
         let copy = self.editor.selected_copy();
         if let Some(copy) = copy {
             panel = panel.child(self.part_section(cx, copy))
+        }
+        // The other tools work inside of a shape or between two of them.
+        if self.tool == Tool::Select || self.tool.shape().is_some() {
+            panel = panel.children(self.align_panel(cx))
         }
         let shared = |g: Id| sealed && self.editor.doc().copy_around(Some(g)).is_some();
         // A shape with edited points still has numbers, and a count of its own.
@@ -2084,6 +2127,8 @@ impl Render for Studio {
             }
         } else if self.tool == Tool::Pen {
             "クリックで角、ドラッグで曲線   ·   最初の点で閉じる   ·   Backspace で最後の点を消す   ·   Enter で確定   ·   Esc で取り消し"
+        } else if self.editor.selection_mode != SelectionMode::Auto {
+            "1 で頂点   ·   2 で辺   ·   3 で面   ·   A で自動判別"
         } else if self.tool == Tool::Direct && !self.editor.selected_handles().is_empty() {
             if self.editor.selected_handles().len() > 1 {
                 "S で伸縮   ·   G で移動   ·   R で回転   ·   I で平行   ·   T で直角"
@@ -2154,7 +2199,12 @@ impl Render for Studio {
                     .child(if self.variations.is_some() {
                         "Variation Grid"
                     } else {
-                        self.tool.name()
+                        match self.editor.selection_mode {
+                            SelectionMode::Vertex => "Vertex",
+                            SelectionMode::Edge => "Edge",
+                            SelectionMode::Face => "Face",
+                            SelectionMode::Auto => self.tool.name(),
+                        }
                     }),
             )
             .child(self.separator())

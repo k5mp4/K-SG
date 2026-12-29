@@ -18,6 +18,9 @@ async function sources() {
   const found = new Map();
   const add = (text, path) => JAPANESE.test(text) && found.set(text, path);
 
+  for (const line of (await read("reviews/tutorials.tsv")).trim().split(/\r?\n/))
+    add(line.split("\t")[0], "reviews/tutorials.tsv");
+
   for (const path of await files("reviews", ".review"))
     for (const line of (await read(path)).split("\n")) {
       const said = line.match(/^(?:title|try|say) (.+?)\s*$/);

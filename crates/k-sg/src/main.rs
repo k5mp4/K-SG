@@ -105,6 +105,7 @@ impl Tool {
 #[derive(Clone)]
 enum Action {
     Tool(Tool),
+    Mode(SelectionMode),
     Edit(Command),
     Collapse(Id),
     Corners(Option<u32>),
@@ -137,6 +138,7 @@ enum Action {
     NextSymmetry,
     /// Mirror the selection, upside down if true.
     Flip(bool),
+    Arrange(Arrange),
     Group,
     Ungroup,
     Mask,
@@ -610,6 +612,7 @@ impl Studio {
             if matches!(
                 a,
                 Action::Tool(_)
+                    | Action::Mode(_)
                     | Action::Save(_)
                     | Action::Export(_)
                     | Action::ExportAll
@@ -619,6 +622,7 @@ impl Studio {
                     | Action::Edit(_)
                     | Action::Outline
                     | Action::Flip(_)
+                    | Action::Arrange(_)
                     | Action::Group
                     | Action::Ungroup
                     | Action::Mask
@@ -700,6 +704,11 @@ impl Studio {
                     Ok(()) if vertical => "上下に反転しました".into(),
                     Ok(()) => "左右に反転しました".into(),
                     Err(msg) => msg.into(),
+                }
+            }
+            Action::Arrange(how) => {
+                if let Err(msg) = self.editor.arrange(how) {
+                    self.note = msg.into()
                 }
             }
             Action::Group => {
@@ -1089,7 +1098,22 @@ impl Studio {
                 self.tool = Tool::Select;
                 self.editor.edit_radial_corner(index);
             }
+            Action::Mode(mode) => {
+                if self.editor.selection_mode != mode {
+                    self.editor.clear_anchors();
+                }
+                self.editor.edit_radial_corner(None);
+                self.tool = if mode == SelectionMode::Face {
+                    Tool::Select
+                } else {
+                    Tool::Direct
+                };
+                self.editor.selection_mode = mode;
+                self.curve_hover = None;
+                self.hot = None;
+            }
             Action::Tool(t) => {
+                self.editor.selection_mode = SelectionMode::Auto;
                 self.editor.edit_radial_corner(None);
                 self.editor.clear_anchors();
                 self.tool = t;
@@ -1158,6 +1182,13 @@ impl Studio {
     }
     /// Drop the state of the crossing tools once another tool is active.
     fn leave_tools(&mut self) {
+        if !matches!(
+            (self.tool, self.editor.selection_mode),
+            (Tool::Direct, SelectionMode::Vertex | SelectionMode::Edge)
+                | (Tool::Select, SelectionMode::Face)
+        ) {
+            self.editor.selection_mode = SelectionMode::Auto;
+        }
         if self.tool != Tool::Direct {
             self.editor.close_report();
             self.problem = None
@@ -1250,10 +1281,14 @@ impl Studio {
             .filter(|&id| !self.editor.item(id).kind.frame())
     }
     fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
-        if self.scripted() {
+        let key = e.keystroke.key.as_str();
+        if self.scripted()
+            && (matches!(key, "tab" | "shift" | "control" | "alt" | "meta")
+                || !self.interrupt_review(w, cx)
+                || key == "escape")
+        {
             return;
         }
-        let key = e.keystroke.key.as_str();
         if self.variations.is_some() {
             self.variation_key(key, cx);
             return;
@@ -1398,6 +1433,7 @@ impl Studio {
             if !canceled {
                 self.pen = Pen::default();
                 self.editor.clear_anchors();
+                self.editor.selection_mode = SelectionMode::Auto;
                 self.tool = Tool::Select;
                 self.target = None;
                 self.leave_tools();
@@ -1514,7 +1550,17 @@ impl Studio {
             cx.notify();
             return;
         }
-        if key == "a" && !m.alt && !m.shift && self.tool == Tool::Direct {
+        if ctrl && key == "a" && self.tool == Tool::Select && !m.alt && !m.shift {
+            self.editor.select_all_shapes();
+            cx.notify();
+            return;
+        }
+        if (ctrl || self.editor.selection_mode == SelectionMode::Auto)
+            && key == "a"
+            && !m.alt
+            && !m.shift
+            && self.tool == Tool::Direct
+        {
             // A held key first switches the tool and must not go on to select.
             if !e.is_held {
                 self.editor.select_all_anchors();
@@ -1609,7 +1655,8 @@ impl Studio {
                 "v" => Action::Tool(Tool::Select),
                 "a" => Action::Tool(Tool::Direct),
                 "p" => Action::Tool(Tool::Pen),
-                "f" => Action::Tool(Tool::Frame),
+                "f" if m.shift => Action::Tool(Tool::Frame),
+                "f" => Action::Fit(!self.editor.selected().is_empty()),
                 "r" => Action::Tool(Tool::Rect),
                 "e" => Action::Tool(Tool::Ellipse),
                 "s" => Action::Tool(Tool::Radial),
@@ -1620,8 +1667,10 @@ impl Studio {
                 "g" => Action::Grid,
                 "x" => Action::Snap,
                 "0" => Action::Zoom(0.),
-                "1" => Action::Fit(false),
-                "2" => Action::Fit(true),
+                "home" => Action::Fit(false),
+                "1" => Action::Mode(SelectionMode::Vertex),
+                "2" => Action::Mode(SelectionMode::Edge),
+                "3" => Action::Mode(SelectionMode::Face),
                 "=" | "+" => Action::Zoom(1.2),
                 "-" => Action::Zoom(1. / 1.2),
                 "f2" => Action::Rename,
@@ -1662,12 +1711,17 @@ impl Studio {
             self.pan = Some((p, self.camera))
         } else if self.shaping.is_some() {
             self.apply_plan(q)
-        } else if let Some((id, sign)) = self.badge_at(q) {
+        } else if self.editor.selection_mode == SelectionMode::Face && self.tool == Tool::Select {
+            self.editor.press(q, self.camera.zoom, e.modifiers.shift)
+        } else if self.editor.selection_mode == SelectionMode::Auto
+            && let Some((id, sign)) = self.badge_at(q)
+        {
             if let Err(msg) = self.editor.press_mark(id, sign) {
                 self.note = msg.into()
             }
         } else if matches!(self.tool, Tool::Select | Tool::Direct)
             && !(e.modifiers.alt || e.modifiers.shift)
+            && self.editor.selection_mode == SelectionMode::Auto
             && self.editor.press_axis(q, self.camera.zoom)
         {
             self.hover = None;
@@ -1734,7 +1788,7 @@ impl Studio {
                     .is_some_and(|id| !self.editor.item(id).kind.frame()))
         {
             self.editor.edit_radial_corner(None);
-            if self.tool == Tool::Direct {
+            if self.tool == Tool::Direct && self.editor.selection_mode == SelectionMode::Auto {
                 if self
                     .joint_badge()
                     .is_some_and(|(rect, _, _)| rect.contains(p))
@@ -1791,7 +1845,8 @@ impl Studio {
         } else if self.editor.press_grip(q, self.camera.zoom, false) {
             self.hover = None
         } else if e.modifiers.shift || !self.editor.press_turn(q, self.camera.zoom) {
-            self.editor.press(q, self.camera.zoom, e.modifiers.shift)
+            self.editor.press(q, self.camera.zoom, e.modifiers.shift);
+            self.layers.refollow()
         }
 
         cx.notify()
@@ -1858,7 +1913,9 @@ impl Studio {
                 .curve_at(self.cursor, self.camera.zoom)
                 .filter(|target| !matches!(target, CurveTarget::Segment(..)));
         } else if self.tool == Tool::Direct {
-            self.curve_hover = if (!e.modifiers.alt && self.over_round())
+            self.curve_hover = if self.editor.selection_mode != SelectionMode::Auto {
+                self.editor.curve_at(self.cursor, self.camera.zoom)
+            } else if (!e.modifiers.alt && self.over_round())
                 || self
                     .joint_badge()
                     .is_some_and(|(rect, _, _)| rect.contains(p))
@@ -1867,7 +1924,9 @@ impl Studio {
             } else {
                 self.editor.curve_at(self.cursor, self.camera.zoom)
             };
-            self.follow_tension(e.modifiers.alt)
+            self.follow_tension(
+                e.modifiers.alt || self.editor.selection_mode != SelectionMode::Auto,
+            )
         } else if matches!(self.tool, Tool::Build | Tool::Pivot) {
             let q = self.cursor;
             let busy = if self.tool == Tool::Build {
@@ -2018,7 +2077,10 @@ impl Studio {
             .drag_with_modifiers(self.cursor, m.shift, self.camera.grid(), m.control);
         cx.notify()
     }
-    fn wheel(&mut self, e: &ScrollWheelEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn wheel(&mut self, e: &ScrollWheelEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if self.view.contains(pt(e.position)) {
+            self.interrupt_review(w, cx);
+        }
         if self.variations.is_some() {
             return;
         }

@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="640" viewBox="0 0 900 640">
+<g id="Back row">
+<rect id="Tile 01" fill="#b82e2e" x="60" y="60" width="80" height="80" rx="10"/>
+<circle id="Dot 02" fill="#b8952e" cx="200" cy="100" r="36"/>
+<rect id="Tile 03" fill="#73b82e" x="260" y="60" width="80" height="80" rx="10"/>
+<circle id="Dot 04" fill="#2eb850" cx="400" cy="100" r="36"/>
+<rect id="Tile 05" fill="#2eb8b8" x="460" y="60" width="80" height="80" rx="10"/>
+<circle id="Dot 06" fill="#2e50b8" cx="600" cy="100" r="36"/>
+<rect id="Tile 07" fill="#732eb8" x="660" y="60" width="80" height="80" rx="10"/>
+<circle id="Dot 08" fill="#b82e95" cx="800" cy="100" r="36"/>
+</g>
+<circle id="Dot 09" fill="#cd5237" cx="100" cy="210" r="36"/>
+<rect id="Tile 10" fill="#cdc337" x="160" y="170" width="80" height="80" rx="10"/>
+<circle id="Dot 11" fill="#67cd37" cx="300" cy="210" r="36"/>
+<rect id="Tile 12" fill="#37cd78" x="360" y="170" width="80" height="80" rx="10"/>
+<circle id="Dot 13" fill="#37b2cd" cx="500" cy="210" r="36"/>
+<rect id="Tile 14" fill="#3742cd" x="560" y="170" width="80" height="80" rx="10"/>
+<circle id="Dot 15" fill="#9d37cd" cx="700" cy="210" r="36"/>
+<rect id="Tile 16" fill="#cd378d" x="760" y="170" width="80" height="80" rx="10"/>
+<rect id="Tile 17" fill="#d37f50" x="60" y="280" width="80" height="80" rx="10"/>
+<circle id="Dot 18" fill="#c5d350" cx="200" cy="320" r="36"/>
+<rect id="Tile 19" fill="#62d350" x="260" y="280" width="80" height="80" rx="10"/>
+<circle id="Dot 20" fill="#50d3a0" cx="400" cy="320" r="36"/>
+<rect id="Tile 21" fill="#50a4d3" x="460" y="280" width="80" height="80" rx="10"/>
+<circle id="Dot 22" fill="#5e50d3" cx="600" cy="320" r="36"/>
+<rect id="Tile 23" fill="#c150d3" x="660" y="280" width="80" height="80" rx="10"/>
+<circle id="Dot 24" fill="#d35083" cx="800" cy="320" r="36"/>
+<circle id="Dot 25" fill="#d9a568" cx="100" cy="430" r="36"/>
+<rect id="Tile 26" fill="#b8d968" x="160" y="390" width="80" height="80" rx="10"/>
+<circle id="Dot 27" fill="#68d96d" cx="300" cy="430" r="36"/>
+<rect id="Tile 28" fill="#68d9c1" x="360" y="390" width="80" height="80" rx="10"/>
+<circle id="Dot 29" fill="#689cd9" cx="500" cy="430" r="36"/>
+<rect id="Tile 30" fill="#8968d9" x="560" y="390" width="80" height="80" rx="10"/>
+<circle id="Dot 31" fill="#d968d5" cx="700" cy="430" r="36"/>
+<rect id="Tile 32" fill="#d96880" x="760" y="390" width="80" height="80" rx="10"/>
+<rect id="Tile 33" fill="#dfc581" x="60" y="500" width="80" height="80" rx="10"/>
+<circle id="Dot 34" fill="#b3df81" cx="200" cy="540" r="36"/>
+<rect id="Tile 35" fill="#81df95" x="260" y="500" width="80" height="80" rx="10"/>
+<circle id="Dot 36" fill="#81dfdd" cx="400" cy="540" r="36"/>
+<rect id="Tile 37" fill="#819bdf" x="460" y="500" width="80" height="80" rx="10"/>
+<circle id="Dot 38" fill="#ad81df" cx="600" cy="540" r="36"/>
+<rect id="Tile 39" fill="#df81cb" x="660" y="500" width="80" height="80" rx="10"/>
+<circle id="Dot 40" fill="#df8183" cx="800" cy="540" r="36"/>
+</svg>

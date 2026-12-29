@@ -1,5 +1,8 @@
 use super::*;
 use document::Index;
+use kurbo::ParamCurve;
+mod arrange;
+pub use arrange::Arrange;
 mod curves;
 mod variations;
 pub use variations::VariationGrid;
@@ -337,14 +340,27 @@ struct Drag {
     serif_face: bool,
     previous_points: Vec<usize>,
     previous_grips: Vec<CurveTarget>,
-    toggle_on_click: Option<usize>,
+    toggle_on_click: Vec<usize>,
     /// Anchors that lose their handles if this press stays a click.
     retract: Option<Vec<usize>>,
     fillet: Option<(usize, f64)>,
     falloff: Option<falloff::Falloff>,
 }
+fn edge_anchors(path: &BezPath, k: usize) -> [usize; 2] {
+    let (first, last, joined) = curve::contour(path.elements(), k);
+    [
+        k - 1,
+        if k > last || (joined && k == last) {
+            first
+        } else {
+            k
+        },
+    ]
+}
+
 #[derive(Default)]
 pub struct Editor {
+    pub selection_mode: SelectionMode,
     state: State,
     index: Index,
     undo: Vec<State>,
@@ -538,8 +554,32 @@ impl Editor {
             .contains(&t.anchor);
         Some((t.mode, t.handle(), locked))
     }
+    fn edge_selected(&self, path: &BezPath, k: usize) -> bool {
+        edge_anchors(path, k)
+            .iter()
+            .all(|i| self.points.binary_search(i).is_ok())
+    }
+    /// Highlight the spans whose two endpoints are selected.
+    pub fn selected_edges(&self) -> Option<BezPath> {
+        if self.selection_mode != SelectionMode::Edge || self.points.len() < 2 {
+            return None;
+        }
+        let path = &self.eval(self.curve_id()?).path;
+        let mut spans = BezPath::new();
+        for &start in &self.points {
+            let k = start + 1;
+            if let Some(seg) = path.get_seg(k)
+                && self.edge_selected(path, k)
+            {
+                spans.move_to(seg.start());
+                spans.push(seg.as_path_el());
+            }
+        }
+        Some(spans)
+    }
     pub fn curve_at(&self, p: Point, z: f64) -> Option<CurveTarget> {
-        curve_hit(&self.eval(self.curve_id()?).path, p, z)
+        self.selection_mode
+            .hit(&self.eval(self.curve_id()?).path, p, z)
     }
     pub fn selected_junctions(&self) -> Vec<Junction> {
         let Some(id) = self.curve_id() else {
@@ -703,6 +743,20 @@ impl Editor {
     }
     pub fn anchors(&self) -> &[usize] {
         &self.points
+    }
+    pub fn select_all_shapes(&mut self) {
+        let ids: Vec<_> = self
+            .doc()
+            .items()
+            .filter(|i| !i.kind.frame() && !self.hidden(i.id))
+            .map(|i| i.id)
+            .collect();
+        self.select(None, false);
+        for id in ids {
+            if !self.selected().contains(&id) {
+                self.select(Some(id), true);
+            }
+        }
     }
     pub fn clear_anchors(&mut self) {
         self.points.clear();
@@ -1022,7 +1076,11 @@ impl Editor {
             self.state.selection = id.into_iter().collect();
             self.enter_copy();
             hit = self.curve_at(p, z);
-            if hit.is_none() && id.is_some() && !extend {
+            if hit.is_none()
+                && id.is_some()
+                && !extend
+                && self.selection_mode == SelectionMode::Auto
+            {
                 self.begin_face(p, z, before);
                 if let Some(d) = &mut self.drag {
                     d.previous_points = previous;
@@ -1035,7 +1093,10 @@ impl Editor {
         let id = self.curve_id()?;
         self.enter_copy();
         let path = self.eval(id).path.clone();
-        if split && let CurveTarget::Segment(i, t) = target {
+        if self.selection_mode == SelectionMode::Auto
+            && split
+            && let CurveTarget::Segment(i, t) = target
+        {
             self.refresh_symmetry();
             let (result, i) = self.split_twins(&path, i, t)?;
             if !self.replace_curve(id, &result) {
@@ -1075,11 +1136,11 @@ impl Editor {
             }
             return Some(target);
         }
-        let mut toggle = None;
+        let mut toggle = vec![];
         if let CurveTarget::Anchor(i) = target {
             if self.points.contains(&i) {
                 if extend {
-                    toggle = Some(i)
+                    toggle.push(i)
                 }
             } else {
                 if !extend {
@@ -1091,14 +1152,29 @@ impl Editor {
         } else if let CurveTarget::Segment(k, _) = target
             && !independent
         {
-            let (first, last, joined) = curve::contour(path.elements(), k);
-            let end = if k > last || (joined && k == last) {
-                first
+            let edges = self.selection_mode == SelectionMode::Edge;
+            let edge = edge_anchors(&path, k);
+            if edges && self.edge_selected(&path, k) {
+                if extend {
+                    // Keep the ends that other selected edges still need.
+                    let kept: Vec<_> = (1..path.elements().len())
+                        .filter(|&i| i != k && path.get_seg(i).is_some())
+                        .filter(|&i| self.edge_selected(&path, i))
+                        .flat_map(|i| edge_anchors(&path, i))
+                        .collect();
+                    toggle.extend(edge.iter().filter(|i| !kept.contains(i)));
+                    if toggle.is_empty() {
+                        toggle.extend(edge)
+                    }
+                }
             } else {
-                k
-            };
-            self.points = vec![k - 1, end];
-            self.points.sort_unstable();
+                if !(edges && extend) {
+                    self.points.clear()
+                }
+                self.points.extend(edge);
+                self.points.sort_unstable();
+                self.points.dedup();
+            }
         } else {
             self.points.clear()
         }
@@ -1256,17 +1332,19 @@ impl Editor {
                 .reduce(|a, b| a.union(b))
         }
     }
+    /// A mask stands for everything that it clips. Hidden parts do not count
+    /// beside visible ones.
+    fn bounds_of(&self, all: &[Id]) -> Option<Rect> {
+        let any = all.iter().any(|&id| !self.hidden(id));
+        all.iter()
+            .filter(|&&id| !any || !self.hidden(id))
+            .filter(|&&id| self.masked_by(id).is_none_or(|m| !all.contains(&m)))
+            .map(|&id| self.eval(id).rect)
+            .reduce(|a, b| a.union(b))
+    }
     pub fn bounds(&self, selection: bool) -> Option<Rect> {
         if selection {
-            // A selected mask stands for everything that it clips. Hidden parts
-            // of a selection do not count beside visible ones.
-            let all = self.selected();
-            let any = all.iter().any(|&id| !self.hidden(id));
-            all.iter()
-                .filter(|&&id| !any || !self.hidden(id))
-                .filter(|&&id| self.masked_by(id).is_none_or(|m| !all.contains(&m)))
-                .map(|&id| self.eval(id).rect)
-                .reduce(|a, b| a.union(b))
+            self.bounds_of(self.selected())
         } else {
             self.index
                 .cache
@@ -1421,7 +1499,7 @@ impl Editor {
                 serif_face: false,
                 previous_points: self.points.clone(),
                 previous_grips: self.grips.clone(),
-                toggle_on_click: None,
+                toggle_on_click: vec![],
                 retract: None,
                 magnets: Default::default(),
                 before,
@@ -1515,7 +1593,9 @@ impl Editor {
         self.cancel();
         self.clear_anchors();
         let before = self.state.clone();
-        if let Some(h) = self.handle_at(p, z) {
+        if self.selection_mode != SelectionMode::Face
+            && let Some(h) = self.handle_at(p, z)
+        {
             if let Handle::Round(k) = h {
                 self.edit_radial_corner(Some(k));
             }
@@ -1668,7 +1748,7 @@ impl Editor {
         let r = d.bounds;
         let mut delta = p - d.start;
         if delta.hypot() > 1e-8 {
-            d.toggle_on_click = None
+            d.toggle_on_click.clear()
         }
         if let Gesture::Tangent(t, _) = &d.mode
             && !t.still(delta)
@@ -1686,19 +1766,31 @@ impl Editor {
             self.points = baseline.clone();
             self.grips = grips.clone();
             if let Some(id) = self.curve_id() {
-                let handles = curve_handles(&self.eval(id).path);
-                for h in handles.iter().filter(|_| grips.is_empty()) {
-                    if let CurveTarget::Anchor(k) = h.target
-                        && marquee.contains(h.at)
-                    {
-                        self.points.push(k)
+                let path = &self.index.cache[&id].path;
+                if self.selection_mode == SelectionMode::Edge {
+                    for k in 1..path.elements().len() {
+                        if let Some(seg) = path.get_seg(k)
+                            && marquee.contains(seg.start())
+                            && marquee.contains(seg.end())
+                        {
+                            self.points.extend(edge_anchors(path, k));
+                        }
+                    }
+                } else {
+                    let handles = curve_handles(path);
+                    for h in handles.iter().filter(|_| grips.is_empty()) {
+                        if let CurveTarget::Anchor(k) = h.target
+                            && marquee.contains(h.at)
+                        {
+                            self.points.push(k)
+                        }
                     }
                 }
                 self.points.sort_unstable();
                 self.points.dedup();
                 // Anchors carry their handles, so handles count only without them.
-                if self.points.is_empty() {
-                    for h in handles.iter().filter(|h| h.origin.is_some()) {
+                if self.selection_mode == SelectionMode::Auto && self.points.is_empty() {
+                    for h in curve_handles(path).iter().filter(|h| h.origin.is_some()) {
                         if marquee.contains(h.at) && !self.grips.contains(&h.target) {
                             self.grips.push(h.target)
                         }
@@ -1985,7 +2077,7 @@ impl Editor {
                                     path,
                                     &i.serifs,
                                     &self.points,
-                                    [self.points[0], self.points[1]],
+                                    edge_anchors(path, k),
                                     shift,
                                 )
                             }
@@ -2252,9 +2344,7 @@ impl Editor {
                 self.points = vec![k]
             }
         }
-        if let Some(k) = d.toggle_on_click {
-            self.points.retain(|&v| v != k)
-        }
+        self.points.retain(|k| !d.toggle_on_click.contains(k));
         if let Some(anchors) = d.retract.take()
             && self.state.doc == d.before.doc
             && let Gesture::Tangent(_, path) = &d.mode

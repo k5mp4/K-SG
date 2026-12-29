@@ -1,5 +1,6 @@
 // 操作レビューの台本を読み、GPUI 版の --review と同じ場面と Demo を再生する。
 import { english, t } from "./lang.js";
+import { catalog } from "./tutorials.js";
 const escape = (s) => String(s).replaceAll("&", "&amp;").replaceAll("<", "&lt;");
 const button = (label, step, title = "") =>
   `<button data-step="${step}" title="${t(title)}">${label}</button>`;
@@ -41,7 +42,11 @@ export function parse(name, text) {
 export function createReview(host) {
   const card = document.getElementById("review");
   const show = document.getElementById("script");
-  let scenes = [],
+  let shortcuts = [],
+    showingKeys = false,
+    genres = [],
+    tutorials = [],
+    scenes = [],
     art = {},
     at = -1,
     run = 0,
@@ -66,18 +71,33 @@ export function createReview(host) {
   function render() {
     const scene = scenes[at];
     card.hidden = !scenes.length;
-    if (!scene) {
+    if (showingKeys) {
       card.innerHTML =
-        `<strong>Tutorial</strong><p>${t(`${scenes.length} の場面で操作を試せます。場面を開くと Demo が流れ、操作すると止まります。どの場面からでも感想を送れます。`)}</p>` +
-        `<div class="steps">${button("Start tutorial", "start") + button("Feedback", "feedback", "感想を送る")}</div>`;
+        `<div class="title"><strong>Shortcuts</strong>${button("Back", "back")}</div>` +
+        `<div class="shortcuts">${shortcuts.map(([key, ja, en]) => ja
+          ? `<div><kbd>${escape(key)}</kbd><span>${escape(english() ? en : ja)}</span></div>`
+          : `<strong>${escape(key)}</strong>`).join("")}</div>`;
       return;
     }
+    if (!scene) {
+      card.innerHTML =
+        `<strong>Tutorial</strong><p>${t(`${genres.length} ジャンル、${tutorials.length} 本のチュートリアルで操作を試せます。ツールごとに一連の操作を Demo で再生します。操作すると止まります。`)}</p>` +
+        `<div class="steps">${button("Start tutorial", "start") + button("Shortcuts", "keys") + button("Feedback", "feedback", "感想を送る")}</div>`;
+      return;
+    }
+    const menu = genres.map(([genre, group]) =>
+      `<optgroup label="${t(genre)}">${group.map((entry) => {
+        const index = tutorials.indexOf(entry);
+        return `<option value="${index}" ${index === at ? "selected" : ""}>${escape(entry[0])}</option>`;
+      }).join("")}</optgroup>`,
+    ).join("");
     card.innerHTML =
-      `<div class="title"><strong>Tutorial ${at + 1} / ${scenes.length}</strong>${button("Close", "leave", "チュートリアルを終える")}</div>` +
-      `<select aria-label="${t("場面を選ぶ")}">${scenes.map((s, k) => `<option value="${k}" ${k === at ? "selected" : ""}>${k + 1}. ${escape(t(s.title))}</option>`).join("")}</select>` +
+      `<div class="title"><strong>${at < tutorials.length ? `Tutorial ${at + 1} / ${tutorials.length}` : "Review"}</strong>` +
+      `<div>${button("Shortcuts", "keys") + button("Feedback", "feedback", "この場面の感想を送る") + button("Close", "leave", "チュートリアルを終える")}</div></div>` +
+      `<select aria-label="${t("チュートリアルを選ぶ")}">${menu}</select>` +
       `<div class="steps">${button("Prev", "prev") + button("Next", "next")}` +
       `${button("Reset", "reset", "この場面を最初の状態に戻す") + button("Demo", "demo", "操作の手本を再生する")}</div>` +
-      `<div class="steps">${button("Feedback", "feedback", "この場面の感想を送る")}</div>` +
+      `<strong class="topic">${escape(t(scene.title))}</strong>` +
       `<ol>${scene.hints.map((h) => `<li>${escape(t(h)).replace(/`(.+?)`/g, "<kbd>$1</kbd>")}</li>`).join("")}</ol>`;
     mark(current);
   }
@@ -289,6 +309,8 @@ export function createReview(host) {
         return command("fill", parseInt(a, 16));
       case "align":
         return command("align", name);
+      case "arrange":
+        return command("arrange", name);
       case "kind":
         return command("anchor", name);
       case "balance":
@@ -321,6 +343,7 @@ export function createReview(host) {
   async function begin(next, demo = false) {
     stop();
     if (!fast) host.started();
+    showingKeys = false;
     at = next;
     const scene = scenes[at];
     playing = true;
@@ -361,6 +384,7 @@ export function createReview(host) {
   }
   function leave() {
     stop();
+    showingKeys = false;
     at = -1;
     history.replaceState(null, "", location.pathname + location.search);
     render();
@@ -371,7 +395,11 @@ export function createReview(host) {
     if (!op) return;
     e.stopPropagation();
     const turn = (d) => begin((at + d + scenes.length) % scenes.length, true);
-    if (op === "start") start();
+    if (op === "keys" || op === "back") {
+      interrupt();
+      showingKeys = op === "keys";
+      render();
+    } else if (op === "start") start();
     else if (op === "prev") turn(-1);
     else if (op === "next") turn(1);
     else if (op === "leave") host.leave();
@@ -382,7 +410,10 @@ export function createReview(host) {
     e.stopPropagation();
     begin(+e.target.value, true);
   };
-  const place = () => scenes.findIndex((s) => s.name === decodeURIComponent(location.hash.slice(1)));
+  const place = () => {
+    const name = decodeURIComponent(location.hash.slice(1));
+    return tutorials.findIndex(([, id, aliases]) => id === name || aliases.includes(name));
+  };
   window.onhashchange = () => {
     if (place() >= 0 && place() !== at) host.discard(() => begin(place(), true));
   };
@@ -412,11 +443,21 @@ export function createReview(host) {
       const response = await fetch("./scenes.json");
       if (!response.ok) throw Error(response.status);
       const data = await response.json();
+      shortcuts = data.shortcuts.trim().split(/\r?\n/).map((line) => line.split("\t"));
       art = data.art;
-      scenes = data.scenes.map(([name, text]) => parse(name, text));
+      ({ genres, tutorials } = catalog(data.catalog));
+      const scripts = new Map(data.scenes);
+      scenes = tutorials.map(([, name]) => parse(name, scripts.get(name)));
       render();
       const check = new URLSearchParams(location.search).get("check");
-      if (check !== null) return this.check(check);
+      if (check !== null) {
+        // 個別の回帰テストは旧台本の名前でも指定できる。
+        if (check && !scenes.some((scene) => scene.name === check)) {
+          if (!scripts.has(check)) failures.push(check);
+          else scenes.push(parse(check, scripts.get(check)));
+        }
+        return this.check(check);
+      }
       if (place() >= 0) await begin(place(), true);
     },
     /** 全場面を待ち時間なしで再生し、expect を確かめる。web/check.mjs から使う。 */
@@ -425,6 +466,14 @@ export function createReview(host) {
       for (let k = 0; k < scenes.length; k++) {
         if (name && scenes[k].name !== name) continue;
         await begin(k);
+        if (scenes[k].name === "56-direct") {
+          card.querySelector('[data-step="keys"]').click();
+          const list = card.querySelector(".shortcuts");
+          if (!list || list.querySelectorAll("kbd").length < 4) failures.push("Shortcuts");
+          await window.reviewShot?.(scenes[k].name, "shortcuts");
+          card.querySelector('[data-step="back"]').click();
+          if (+card.querySelector("select").value !== k) failures.push("Shortcuts Back");
+        }
         playing = true;
         await play(scenes[k].demo, 0, 0);
         playing = false;

@@ -268,6 +268,9 @@ h3 {
 .row > :only-child {
   grid-column: 1/-1;
 }
+.row.quad {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
 .row.triple {
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
@@ -657,8 +660,33 @@ nav {
 #review p {
   margin: 4px 0 10px;
 }
+#review .shortcuts {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  user-select: text;
+}
+#review .shortcuts strong {
+  display: block;
+  margin: 12px 0 4px;
+}
+#review .shortcuts div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+  padding: 4px 3px;
+  border-bottom: 1px solid var(--line);
+}
+#review .shortcuts kbd {
+  white-space: nowrap;
+}
+#review .topic {
+  margin-top: 10px;
+}
 #review ol {
-  margin: 10px 0 0;
+  margin: 5px 0 0;
   padding-left: 21px;
   flex: 0 1 auto;
   min-height: 0;
@@ -716,7 +744,12 @@ nav {
 #review select + .steps {
   margin-top: 8px;
 }
+#review .title div {
+  display: flex;
+  gap: 2px;
+}
 #review .title button {
+  padding-inline: 4px;
   height: 25px;
 }
 main > #review:not([hidden]) {

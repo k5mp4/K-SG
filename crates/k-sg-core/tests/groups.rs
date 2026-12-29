@@ -61,10 +61,22 @@ fn groups_nest_and_come_apart_by_level() {
     ];
     assert_eq!(layers, expected);
     assert_eq!(e.layers(None, &[inner].into()).len(), 4);
+    assert_eq!(e.selected_layer(), Some(Group(outer)));
 
     // Double clicks go deeper, and Escape comes back.
     assert!(e.enter_group(p(50., 50.), 1.));
     assert_eq!(e.selected(), [a, c]);
+    assert_eq!(e.selected_layer(), Some(Group(inner)));
+    assert!(e.enter_group(p(50., 50.), 1.));
+    assert_eq!(e.selected(), [a]);
+    assert_eq!(e.selected_layer(), Some(Item(a)));
+    // A group that is selected in part does not stand for its item.
+    e.select_item(b, false);
+    e.select_item(a, true);
+    assert_eq!(e.selected_layer(), Some(Item(a)));
+    e.select(None, false);
+    assert_eq!(e.selected_layer(), None);
+    assert!(e.enter_group(p(50., 50.), 1.));
     assert!(e.enter_group(p(50., 50.), 1.));
     assert_eq!(e.selected(), [a]);
     assert!(!e.enter_group(p(50., 50.), 1.));

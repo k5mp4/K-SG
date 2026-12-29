@@ -92,6 +92,15 @@ fn canvas_events(view: &gpui::Entity<Studio>, w: &mut Window, cx: &mut App) {
         s.tool = Tool::Direct;
         s.fit(true);
     });
+    for (key, mode) in [
+        ("1", SelectionMode::Vertex),
+        ("2", SelectionMode::Edge),
+        ("3", SelectionMode::Face),
+        ("a", SelectionMode::Auto),
+    ] {
+        w.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
+        assert_eq!(view.read(cx).editor.selection_mode, mode);
+    }
     let screen = |p: Point, cx: &App| {
         let s = view.read(cx);
         s.view.center() + s.camera.screen(p).to_vec2()
@@ -1081,6 +1090,60 @@ fn relation_events(view: &gpui::Entity<Studio>, w: &mut Window, cx: &mut App) {
     assert_eq!(doc(cx), before);
 }
 
+/// Clicks on the canvas bring the line of the shape into view.
+fn layer_events(view: &gpui::Entity<Studio>, w: &mut Window, cx: &mut App) {
+    let (e, ids, _) = workspace::tests::many();
+    let before = e.doc().clone();
+    view.update(cx, |s, _| {
+        s.replace(before.clone(), None);
+        s.editor.snap = false;
+    });
+    let shown = |w: &mut Window, cx: &mut App| {
+        view.update(cx, |_, cx| cx.notify());
+        w.draw(cx).clear();
+        view.read(cx).layers.window()
+    };
+    let click = |id: Id, w: &mut Window, cx: &mut App| {
+        view.update(cx, |s, cx| {
+            let p = s.view.center() + s.camera.screen(s.editor.eval(id).rect.center()).to_vec2();
+            let position = point(px(p.x as f32), px(p.y as f32));
+            let button = MouseButton::Left;
+            let down = MouseDownEvent {
+                button,
+                position,
+                click_count: 1,
+                ..Default::default()
+            };
+            s.down(&down, w, cx);
+            let up = MouseUpEvent {
+                button,
+                position,
+                modifiers: Default::default(),
+                click_count: 1,
+            };
+            s.up(&up, w, cx)
+        })
+    };
+    let (top, bottom) = shown(w, cx);
+    assert!(top == 0. && bottom < 27., "the list has to be too long");
+    // The third square from the back is on line 27, below the frontmost ones.
+    click(ids[2], w, cx);
+    let (top, bottom) = shown(w, cx);
+    assert!(top > 0. && top <= 27. && bottom >= 28., "{top} {bottom}");
+    // Scrolling by hand lasts until the next click on the canvas.
+    view.read(cx).layers.scroll_by_hand(0.);
+    assert_eq!(shown(w, cx).0, 0.);
+    click(ids[2], w, cx);
+    assert!(shown(w, cx).1 >= 28.);
+    // A line that is in view does not move the list.
+    let still = shown(w, cx);
+    click(ids[3], w, cx);
+    assert_eq!(shown(w, cx), still);
+    click(ids[29], w, cx);
+    assert_eq!(shown(w, cx).0, 0.);
+    assert_eq!(view.read(cx).editor.doc(), &before);
+}
+
 #[test]
 #[ignore = "opens a GPUI test window on a graphical desktop"]
 fn captured_motion_outside_window() {
@@ -1092,6 +1155,7 @@ fn captured_motion_outside_window() {
             let test = view.clone();
             w.on_next_frame(move |w, _| {
                 w.on_next_frame(move |w, cx| {
+                    test.update(cx, |s, cx| review::test_demo_input(s, w, cx));
                     scrub_events(&test, w, cx);
                     test.update(cx, |s, cx| {
                         let original = s.camera;
@@ -1121,6 +1185,7 @@ fn captured_motion_outside_window() {
                     serif_events(&test, w, cx);
                     tension_events(&test, w, cx);
                     relation_events(&test, w, cx);
+                    layer_events(&test, w, cx);
                     passed.store(true, Ordering::Relaxed);
                     cx.quit()
                 })

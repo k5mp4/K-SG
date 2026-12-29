@@ -46,6 +46,7 @@ enum Step {
     /// Edited points in use on a shape with numbers.
     Edits(usize),
     SetSide(Align),
+    Arrange(Arrange),
     Part(PartStep),
     Parts(usize),
     Effect(EffectEdit),
@@ -103,6 +104,8 @@ enum PartStep {
 #[derive(Clone, Debug, Default)]
 struct Scene {
     name: String,
+    genre: String,
+    tool: String,
     title: String,
     art: String,
     hints: Vec<String>,
@@ -381,6 +384,13 @@ impl Scene {
                     "outside" => Align::Outside,
                     _ => return Err(fail("unknown side")),
                 })),
+                // The last word of a name, or the axis: arrange left, arrange vertical
+                "arrange" => steps.push(Step::Arrange(
+                    Arrange::ALL
+                        .into_iter()
+                        .find(|a| format!("{a:?}").eq_ignore_ascii_case(rest))
+                        .ok_or_else(|| fail("unknown arrangement"))?,
+                )),
                 "anchors" => steps.push(Step::SetAnchors(rest.parse().map_err(|_| fail("count"))?)),
                 "angle" | "length" => {
                     let field = if word == "angle" {
@@ -451,29 +461,51 @@ fn modifiers(names: &str) -> Option<Modifiers> {
     }
     Some(m)
 }
-fn read_scenes(folder: &Path) -> Result<Vec<Scene>, String> {
-    let entries = std::fs::read_dir(folder)
-        .map_err(|e| format!("{}: {e}. Run from the repository root", folder.display()))?;
-    let mut files: Vec<_> = entries
-        .filter_map(|e| Some(e.ok()?.path()))
-        .filter(|p| p.extension().is_some_and(|e| e == "review"))
-        .collect();
-    // 10 comes after 9.
-    files.sort_by_key(|p| {
-        let name = p.file_stem().unwrap_or_default().to_string_lossy();
-        let number = name.split('-').next().and_then(|n| n.parse::<u32>().ok());
-        (number, p.clone())
-    });
-    if files.is_empty() {
-        return Err("No review scenes".into());
+fn read_scene(folder: &Path, name: &str) -> Result<Scene, String> {
+    let path = folder.join(format!("{name}.review"));
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    Scene::parse(name, &text)
+}
+
+// One row per tutorial, in the same order as the web menu. Old names are
+// shortcuts, except when capturing an individual regression script.
+fn tutorials(
+    folder: &Path,
+    requested: Option<&str>,
+    capture: bool,
+) -> Result<(Vec<Scene>, usize), String> {
+    let catalog = std::fs::read_to_string(folder.join("tutorials.tsv"))
+        .map_err(|e| format!("tutorials.tsv: {e}"))?;
+    let mut scenes = Vec::new();
+    let mut at = requested.is_none().then_some(0);
+    for line in catalog.lines() {
+        let fields: Vec<_> = line.split('\t').collect();
+        let [genre, tool, name, aliases @ ..] = fields.as_slice() else {
+            return Err(format!("チュートリアルの行を読めません。{line}"));
+        };
+        if let Some(id) = requested
+            && (id == *name || aliases.contains(&id))
+        {
+            if capture && id != *name {
+                return Ok((vec![read_scene(folder, id)?], 0));
+            }
+            at = Some(scenes.len());
+        }
+        let mut scene = read_scene(folder, name)?;
+        scene.genre = genre.to_string();
+        scene.tool = tool.to_string();
+        scenes.push(scene);
     }
-    files
-        .iter()
-        .map(|p| {
-            let text = std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?;
-            Scene::parse(&p.file_stem().unwrap_or_default().to_string_lossy(), &text)
-        })
-        .collect()
+    if scenes.is_empty() {
+        return Err("チュートリアルがありません。".into());
+    }
+    let at = at.ok_or_else(|| {
+        format!(
+            "チュートリアルが見つかりません。{}",
+            requested.unwrap_or_default()
+        )
+    })?;
+    Ok((scenes, at))
 }
 fn read_art(path: &Path) -> Result<Document, String> {
     let data = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -484,10 +516,15 @@ fn read_art(path: &Path) -> Result<Document, String> {
     }
 }
 
+#[derive(Default)]
 pub struct Review {
     scenes: Vec<Scene>,
     at: usize,
     pub capture: bool,
+    capture_one: bool,
+    menu: bool,
+    shortcuts: bool,
+    scroll: gpui::ScrollHandle,
     /// Replay one scene at a readable pace and quit.
     demo: bool,
     caption: String,
@@ -495,7 +532,7 @@ pub struct Review {
     hint: usize,
     /// The last key, until the next caption.
     pressed: String,
-    /// Real input is ignored while a script runs.
+    /// The script owns input until it finishes or the user takes over.
     playing: bool,
     injecting: bool,
     /// A restarted scene makes the previous script stop.
@@ -517,33 +554,15 @@ impl Review {
             return Ok(None);
         };
         let capture = args[i] == "--review-capture";
-        let mut scenes = read_scenes(Path::new(FOLDER))?;
-        let mut at = 0;
-        if let Some(name) = args.get(i + 1) {
-            at = scenes.iter().position(|s| s.name == *name).ok_or_else(|| {
-                let names: Vec<_> = scenes.iter().map(|s| s.name.as_str()).collect();
-                format!("Unknown scene {name}. Available: {}", names.join(", "))
-            })?;
-            if capture {
-                scenes = vec![scenes.swap_remove(at)];
-                at = 0;
-            }
-        }
+        let name = args.get(i + 1).map(String::as_str);
+        let (scenes, at) = tutorials(Path::new(FOLDER), name, capture)?;
         Ok(Some(Self {
             scenes,
             at,
             capture,
+            capture_one: capture && name.is_some(),
             demo: args[i] == "--review-demo",
-            caption: String::new(),
-            hint: 0,
-            pressed: String::new(),
-            playing: false,
-            injecting: false,
-            run: 0,
-            original: Document::default(),
-            held: Modifiers::default(),
-            pointer: None,
-            failures: vec![],
+            ..Self::default()
         }))
     }
 }
@@ -610,6 +629,9 @@ impl Player<'_> {
         // Several events, because strokes see more than the last position.
         const STEPS: u32 = 16;
         for i in 1..=STEPS {
+            if self.with(|r| r.run) != Some(self.run) {
+                return;
+            }
             let p = from + (at - from) * (f64::from(i) / f64::from(STEPS));
             self.with(|r| r.pointer = Some((p, pressed)));
             let Some(position) = self.read(|s| s.window_position(p)) else {
@@ -624,7 +646,11 @@ impl Player<'_> {
         }
     }
     fn button(&mut self, down: bool, click_count: usize) {
+        let run = self.run;
         let state = self.with(|r| {
+            if r.run != run {
+                return None;
+            }
             let (p, pressed) = r.pointer.as_mut()?;
             *pressed = down;
             Some((*p, r.held))
@@ -710,7 +736,12 @@ impl Player<'_> {
                 }
                 Step::Up => self.button(false, 1),
                 Step::Hint(k) => {
-                    self.with(|r| r.hint = k);
+                    self.with(|r| {
+                        r.hint = k;
+                        if k > 0 {
+                            r.scroll.scroll_to_item(k - 1);
+                        }
+                    });
                 }
                 Step::Say(text) => {
                     let pause = 1200 + 40 * text.chars().count() as u64;
@@ -729,7 +760,12 @@ impl Player<'_> {
                         self.sleep(60).await;
                         self.button(false, count)
                     }
-                    self.with(|r| r.pressed = "ダブルクリック".into());
+                    let run = self.run;
+                    self.with(|r| {
+                        if r.run == run {
+                            r.pressed = "ダブルクリック".into();
+                        }
+                    });
                 }
                 Step::Wheel(notches) => {
                     self.with(|r| r.pressed = "ホイール".into());
@@ -926,6 +962,11 @@ impl Player<'_> {
                 Step::SetSide(align) => {
                     self.read(|s| s.editor.command(Command::LineAlign(align)));
                 }
+                Step::Arrange(how) => {
+                    if let Some(Err(why)) = self.read(|s| s.editor.arrange(how)) {
+                        self.check(|_| Some(why.into()))
+                    }
+                }
                 Step::Angle(n) => self.check(|s| {
                     let found = s.editor.handle_value().map(|v| v.0);
                     found
@@ -979,7 +1020,42 @@ fn rotate(name: &str) -> std::io::Result<()> {
 }
 
 impl Studio {
-    /// Ignore the real mouse and keyboard while a script is running.
+    /// Only interactive playback yields to the user. Injected events and
+    /// automated captures must run to completion without interrupting themselves.
+    pub(crate) fn interrupt_review(&mut self, w: &Window, cx: &mut Context<Self>) -> bool {
+        let Some(r) = self.review.as_mut() else {
+            return false;
+        };
+        if !r.playing || r.injecting || r.capture || r.demo {
+            return false;
+        }
+        r.run += 1;
+        r.playing = false;
+        r.pointer = None;
+        r.held = Modifiers::default();
+        r.hint = 0;
+        r.caption.clear();
+        r.pressed.clear();
+
+        // Roll back only the gesture still in progress, keeping completed edits.
+        if self.pen.pressing() {
+            self.pen.undo();
+        }
+        if self.editor.dragging() || self.pan.is_some() || self.carried.is_some() {
+            self.abort();
+            self.target = None;
+        }
+        self.shaping = None;
+        self.cursor = self.world(pt(w.mouse_position()));
+        self.hover = None;
+        self.hot = None;
+        self.curve_hover = None;
+        self.note = "Demoを止めました。続きから操作できます。Resetで最初の状態に戻ります。".into();
+        cx.notify();
+        true
+    }
+
+    /// Ignore unrelated input while a script still owns the editor.
     pub(crate) fn scripted(&self) -> bool {
         self.review
             .as_ref()
@@ -1010,6 +1086,9 @@ impl Studio {
         let art = read_art(&Path::new(FOLDER).join(&scene.art));
         let r = self.review.as_mut()?;
         r.at = at;
+        r.menu = false;
+        r.shortcuts = false;
+        r.scroll.scroll_to_top_of_item(0);
         r.run += 1;
         r.playing = true;
         r.held = Modifiers::default();
@@ -1035,6 +1114,12 @@ impl Studio {
         };
         self.focus.focus(w);
         cx.notify();
+        if !demo && scene.setup.is_empty() {
+            if let Some(r) = &mut self.review {
+                r.playing = false;
+            }
+            return;
+        }
         cx.spawn_in(w, async move |this, cx| {
             let mut player = Player {
                 studio: &this,
@@ -1073,7 +1158,12 @@ impl Studio {
             self.begin_review(r.at, r.demo, w, cx);
             return;
         }
-        let count = r.scenes.len();
+        let range = if r.capture_one {
+            r.at..r.at + 1
+        } else {
+            0..r.scenes.len()
+        };
+        let count = range.len();
         cx.spawn_in(w, async move |this, cx| {
             let mut player = Player {
                 studio: &this,
@@ -1083,7 +1173,7 @@ impl Studio {
                 pause: 50,
                 capture: true,
             };
-            for at in 0..count {
+            for at in range {
                 let Some((run, scene)) = player.read(|s| s.stage(at)).flatten() else {
                     break;
                 };
@@ -1092,6 +1182,11 @@ impl Studio {
                     player.read(|s| s.fail(format!("output folder: {e}")));
                 }
                 player.sleep(200).await;
+                if scene.name == "56-direct" {
+                    player.with(|r| r.shortcuts = true);
+                    player.shoot("shortcuts").await;
+                    player.with(|r| r.shortcuts = false);
+                }
                 player.play([scene.setup, scene.demo].concat()).await;
             }
             let failures = player
@@ -1160,22 +1255,101 @@ impl Studio {
         paint::path(w, &arrow, map, None, if pressed { 0xe0218a } else { INK });
     }
     pub(crate) fn review_card(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
-        let r = self.review.as_ref().filter(|r| !r.capture)?;
+        let r = self.review.as_ref()?;
         let t = self.theme();
         let scene = &r.scenes[r.at];
+        if scene.tool.is_empty() {
+            return None;
+        }
         let count = r.scenes.len();
-        let mut buttons = div().flex().gap(px(4.)).mt(px(4.));
+        let header = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(if r.shortcuts {
+                        "Shortcuts".to_string()
+                    } else {
+                        format!("Tutorial {} / {count}", r.at + 1)
+                    }),
+            )
+            .child(
+                div()
+                    .id("tutorial-keys")
+                    .px(px(6.))
+                    .py(px(3.))
+                    .rounded(px(5.))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(rgb(t.panel)))
+                    .on_click(cx.listener(|s, _, w, cx| {
+                        s.interrupt_review(w, cx);
+                        if let Some(r) = &mut s.review {
+                            r.shortcuts = !r.shortcuts;
+                        }
+                        s.focus.focus(w);
+                        cx.notify();
+                    }))
+                    .child(if r.shortcuts { "Back" } else { "Shortcuts" }),
+            )
+            .child(
+                div()
+                    .id("close-tutorial")
+                    .px(px(8.))
+                    .py(px(3.))
+                    .rounded(px(5.))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(rgb(t.panel)))
+                    .on_click(cx.listener(|s, _, w, cx| {
+                        s.abort();
+                        s.review = None;
+                        s.close_ok = false;
+                        s.variations = None;
+                        s.glide = None;
+                        s.replace(Document::sample(), None);
+                        s.title = "Symbol studies".into();
+                        s.focus.focus(w);
+                        cx.notify();
+                    }))
+                    .child("Close"),
+            );
+        let picker = div()
+            .id("tutorial-picker")
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_between()
+            .h(px(32.))
+            .px(px(9.))
+            .rounded(px(5.))
+            .bg(rgb(t.panel))
+            .cursor_pointer()
+            .hover(move |s| s.bg(rgb(t.field)))
+            .on_click(cx.listener(|s, _, _, cx| {
+                if let Some(r) = &mut s.review {
+                    r.menu = !r.menu;
+                }
+                cx.notify();
+            }))
+            .child(scene.tool.clone())
+            .child(if r.menu { "▴" } else { "▾" });
+        let mut buttons = div().flex().flex_none().gap(px(5.));
         for (name, at, demo) in [
             ("Prev", (r.at + count - 1) % count, false),
-            ("Next", (r.at + 1) % count, false),
+            ("Next", (r.at + 1) % count, true),
             ("Reset", r.at, false),
             ("Demo", r.at, true),
         ] {
             buttons = buttons.child(
                 div()
                     .id(name)
-                    .px(px(9.))
-                    .py(px(4.))
+                    .flex()
+                    .flex_1()
+                    .items_center()
+                    .justify_center()
+                    .h(px(29.))
                     .rounded(px(5.))
                     .bg(rgb(t.panel))
                     .cursor_pointer()
@@ -1184,52 +1358,197 @@ impl Studio {
                     .child(name),
             )
         }
-        let hints = scene.hints.iter().enumerate();
-        Some(
-            div()
-                .flex_none()
+        let card = div()
+            .on_mouse_down_out(cx.listener(|s, _, w, cx| {
+                s.interrupt_review(w, cx);
+            }))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .max_h(gpui::relative(0.55))
+            .gap(px(6.))
+            .px(px(15.))
+            .py(px(13.))
+            .border_b_1()
+            .border_color(rgb(t.edge))
+            .bg(rgb(t.selected))
+            .text_size(px(12.))
+            .child(header);
+        if r.shortcuts {
+            let mut list = div()
+                .id("shortcut-list")
                 .flex()
                 .flex_col()
-                .gap(px(5.))
-                .p(px(16.))
-                .border_b_1()
-                .border_color(rgb(t.edge))
-                .bg(rgb(t.selected))
-                .text_size(px(12.))
-                .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(format!(
-                    "Review {} / {count}   ·   {}",
-                    r.at + 1,
-                    scene.title
-                )))
-                .children(hints.map(|(i, hint)| {
-                    let (text, keys) = marked(&format!("{}.  {hint}", i + 1));
-                    let (ink, back) = if r.hint == i + 1 {
-                        (t.accent, 0xffffff)
-                    } else {
-                        (t.accent, t.surface)
-                    };
+                .min_h_0()
+                .overflow_y_scroll();
+            for line in include_str!("../../../reviews/shortcuts.tsv").lines() {
+                let mut columns = line.split('\t');
+                let key = columns.next().unwrap();
+                let row = div().flex_none().py(px(4.));
+                list = list.child(if let Some(label) = columns.next() {
+                    row.flex()
+                        .items_center()
+                        .justify_between()
+                        .border_b_1()
+                        .border_color(rgb(t.edge))
+                        .child(div().px(px(4.)).bg(rgb(t.panel)).rounded(px(4.)).child(key))
+                        .child(label)
+                } else {
+                    row.mt(px(6.))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(key)
+                });
+            }
+            return Some(card.child(list));
+        }
+        let card = card.child(picker).child(buttons);
+        if r.menu {
+            let mut menu = div()
+                .id("tutorial-menu")
+                .flex()
+                .flex_col()
+                .min_h_0()
+                .overflow_y_scroll()
+                .bg(rgb(t.panel))
+                .rounded(px(5.));
+            let mut genre = "";
+            for (at, entry) in r.scenes.iter().enumerate() {
+                if genre != entry.genre {
+                    genre = &entry.genre;
+                    menu = menu.child(
+                        div()
+                            .flex_none()
+                            .px(px(8.))
+                            .py(px(5.))
+                            .text_color(rgb(t.muted))
+                            .child(entry.genre.clone()),
+                    );
+                }
+                menu = menu.child(
                     div()
-                        .mx(px(-6.))
-                        .px(px(6.))
-                        .rounded(px(5.))
-                        .when(r.hint == i + 1, |s| {
-                            s.bg(rgb(t.accent)).text_color(rgb(0xffffff))
-                        })
-                        .child(StyledText::new(text).with_highlights(keys.into_iter().map(
-                            move |range| {
-                                let key = HighlightStyle {
-                                    color: Some(rgb(ink).into()),
-                                    background_color: Some(rgb(back).into()),
-                                    font_weight: Some(gpui::FontWeight::BOLD),
-                                    ..Default::default()
-                                };
-                                (range, key)
-                            },
-                        )))
-                }))
-                .child(buttons),
+                        .id(("tutorial", at))
+                        .flex_none()
+                        .px(px(15.))
+                        .py(px(5.))
+                        .when(at == r.at, |d| d.text_color(rgb(t.accent)))
+                        .cursor_pointer()
+                        .hover(move |d| d.bg(rgb(t.field)))
+                        .on_click(cx.listener(move |s, _, w, cx| s.begin_review(at, false, w, cx)))
+                        .child(entry.tool.clone()),
+                );
+            }
+            return Some(card.child(menu));
+        }
+        let hints = div()
+            .id("tutorial-hints")
+            .flex()
+            .flex_col()
+            .gap(px(5.))
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&r.scroll)
+            .children(scene.hints.iter().enumerate().map(|(i, hint)| {
+                let (text, keys) = marked(&format!("{}.  {hint}", i + 1));
+                let (ink, back) = if r.hint == i + 1 {
+                    (t.accent, 0xffffff)
+                } else {
+                    (t.accent, t.surface)
+                };
+                div()
+                    .flex_none()
+                    .px(px(3.))
+                    .rounded(px(5.))
+                    .when(r.hint == i + 1, |s| {
+                        s.bg(rgb(t.accent)).text_color(rgb(0xffffff))
+                    })
+                    .child(StyledText::new(text).with_highlights(keys.into_iter().map(
+                        move |range| {
+                            let key = HighlightStyle {
+                                color: Some(rgb(ink).into()),
+                                background_color: Some(rgb(back).into()),
+                                font_weight: Some(gpui::FontWeight::BOLD),
+                                ..Default::default()
+                            };
+                            (range, key)
+                        },
+                    )))
+            }));
+        Some(
+            card.child(
+                div()
+                    .flex_none()
+                    .mt(px(4.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(scene.title.clone()),
+            )
+            .child(hints),
         )
     }
+}
+
+#[cfg(test)]
+pub(super) fn test_demo_input(s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) {
+    let start = |s: &mut Studio| {
+        s.review = Some(Review {
+            playing: true,
+            hint: 1,
+            pointer: Some((Point::ZERO, true)),
+            ..Review::default()
+        });
+    };
+    let key = |name| KeyDownEvent {
+        keystroke: Keystroke::parse(name).unwrap(),
+        is_held: false,
+    };
+    start(s);
+    let selected = s.editor.primary();
+    let before = s.editor.doc().clone();
+    s.editor.begin_scrub(Field::Twist, 0.);
+    s.editor.drag_to(Point::new(0.3, 0.), false, 0.);
+    assert!(s.editor.dragging());
+    assert_ne!(s.editor.doc(), &before);
+    s.key(&key("tab"), w, cx);
+    assert!(s.scripted());
+    s.key(&key("escape"), w, cx);
+    let r = s.review.as_ref().unwrap();
+    assert!(!r.playing && r.pointer.is_none() && r.hint == 0 && r.run == 1);
+    assert!(!s.editor.dragging());
+    assert_eq!(s.editor.doc(), &before);
+    assert_eq!(s.editor.primary(), selected);
+
+    start(s);
+    s.review.as_mut().unwrap().injecting = true;
+    s.key(&key("p"), w, cx);
+    assert!(s.tool == Tool::Pen);
+    s.review.as_mut().unwrap().injecting = false;
+    assert!(s.scripted());
+    s.pen.push(Point::new(10., 10.));
+    s.pen.release();
+    s.pen.push(Point::new(20., 20.));
+    s.key(&key("escape"), w, cx);
+    assert!(s.tool == Tool::Pen && !s.pen.pressing());
+    assert_eq!(s.pen.nodes().len(), 1);
+    s.pen = Pen::default();
+    start(s);
+    s.key(&key("v"), w, cx);
+    assert!(s.tool == Tool::Select && !s.scripted());
+
+    start(s);
+    let wheel = ScrollWheelEvent {
+        position: s.window_position(s.world(s.view.center())),
+        delta: gpui::ScrollDelta::Lines(point(0., 3.)),
+        modifiers: Default::default(),
+        touch_phase: Default::default(),
+    };
+    s.review.as_mut().unwrap().capture = true;
+    s.wheel(&wheel, w, cx);
+    assert!(s.scripted() && s.glide.is_none());
+    s.review.as_mut().unwrap().capture = false;
+    s.wheel(&wheel, w, cx);
+    assert!(!s.scripted() && s.goal().zoom > s.camera.zoom);
+    s.glide = None;
+    s.review = None;
+    s.editor.select(selected, false);
 }
 
 #[cfg(test)]
@@ -1239,7 +1558,12 @@ mod tests {
     #[test]
     fn every_scene_has_artwork_hints_and_pictures() {
         let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reviews");
-        for scene in read_scenes(&folder).unwrap() {
+        for file in std::fs::read_dir(&folder).unwrap() {
+            let path = file.unwrap().path();
+            if !path.extension().is_some_and(|ext| ext == "review") {
+                continue;
+            }
+            let scene = read_scene(&folder, path.file_stem().unwrap().to_str().unwrap()).unwrap();
             let doc = read_art(&folder.join(&scene.art)).unwrap();
             assert!(doc.items().next().is_some(), "{}", scene.name);
             assert!(!scene.hints.is_empty(), "{}", scene.name);
@@ -1251,6 +1575,18 @@ mod tests {
                 assert!(hint.matches('`').count() % 2 == 0, "{hint}");
             }
         }
+    }
+    #[test]
+    fn tutorial_order_and_legacy_names() {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reviews");
+        let (list, at) = tutorials(&folder, Some("12-modal"), false).unwrap();
+        assert_eq!(list.len(), 15);
+        assert_eq!(list[0].tool, "Select");
+        assert_eq!(at, 2);
+        assert_eq!(list[at].name, "56-direct");
+        assert_eq!(list.last().unwrap().tool, "Variation Grid");
+        let (old, _) = tutorials(&folder, Some("12-modal"), true).unwrap();
+        assert_eq!(old[0].name, "12-modal");
     }
     #[test]
     fn mistakes_name_the_line() {

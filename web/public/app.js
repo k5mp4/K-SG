@@ -1,5 +1,5 @@
 import { renderCanvas } from "./canvas.js";
-import { renderPanels, updateFields, fold } from "./panels.js";
+import { renderPanels, updateFields, fold, refollow, resetLayers } from "./panels.js";
 import { createReview } from "./review.js";
 import { openFeedback } from "./feedback.js";
 import { chooseLanguage, switchLanguage, t } from "./lang.js";
@@ -28,7 +28,8 @@ let width,
   state,
   gesture,
   scrub;
-let tool = "select",
+let mode = 0,
+  tool = "select",
   space = false,
   preview = false,
   grid = true;
@@ -107,7 +108,7 @@ function sync(light = false) {
   readScene();
   state.studio.comb = comb;
   state.studio.joints = joints;
-  details = tool === "edit" ? call("diagnostics", +comb + 2 * Number(joints), 0, 0, scale) : null;
+  details = !mode && tool === "edit" ? call("diagnostics", +comb + 2 * Number(joints), 0, 0, scale) : null;
   const drafting = tool === "pen" && (state.nodes.length || state.restore);
   look = observe();
   $("undo").disabled = drafting ? !state.nodes.length : !state.undo;
@@ -166,7 +167,7 @@ function draw() {
     palette: !$("presets").hidden,
   }))
     $(id).setAttribute("aria-pressed", on);
-  $("current").textContent = preview ? "Preview" : names[tool] || tool;
+  $("current").textContent = preview ? "Preview" : ["", "Vertex", "Edge", "Face"][mode] || names[tool] || tool;
   hint.textContent = t(
     notice ||
     (hand()
@@ -177,6 +178,7 @@ function draw() {
           ? "ポインターを動かして調整　·　Enter で確定　·　Escape で取り消す"
           : gesture || scrub
             ? "放して確定　·　Escape で取り消す"
+            : mode ? "1 で頂点　·　2 で辺　·　3 で面　·　A で自動判別"
             : tool === "select" && !state.bounds
               ? "余白からドラッグで範囲選択　·　Shift で追加"
               : hints[tool] || "ドラッグで作成　·　Shift で縦横同寸　·　Alt で中心から描画"),
@@ -267,7 +269,7 @@ function finishPen(closed) {
   tool = "edit";
   return true;
 }
-function choose(next) {
+function choose(next, selection = 0) {
   if (tool === "pen" && next !== "pen") {
     if (state.nodes.length >= 2 && !finishPen(false)) return;
     wasm.pen_cancel();
@@ -276,6 +278,8 @@ function choose(next) {
   if (next === "build" || next === "pivot") call("builder", next, ...pointer);
   if (next === "pen") call("clear");
   tunni = null;
+  mode = selection;
+  wasm.selection_mode(mode);
   if (next !== "edit") wasm.clear_anchors();
   preview = false;
   tool = next;
@@ -314,7 +318,7 @@ canvas.onpointerdown = (e) => {
     symmetry = plan = null;
     return sync();
   }
-  if (!pan && (tool === "select" || tool === "edit")) {
+  if (!mode && !pan && (tool === "select" || tool === "edit")) {
     for (const [id, , , signs] of state.studio.marks) {
       const index = signs.findIndex(([u, v]) => Math.hypot(u - x, v - y) * z < 11);
       if (index >= 0) {
@@ -334,12 +338,12 @@ canvas.onpointerdown = (e) => {
     const snap = (v) => (state.studio.snap ? Math.round(v / step) * step : v);
     wasm.pen_push(snap(x), snap(y));
   } else if (!pan) {
-    if (twice && tool === "select") {
+    if (!mode && twice && tool === "select") {
       if (!call("enter", 0, x, y, z) && state.studio.primary) choose("edit");
       return sync();
     }
     if (tool === "edit" && e.shiftKey && !e.altKey && call("pair", 0, x, y, z)) return sync();
-    const pull = tool === "edit" && !e.altKey && !e.shiftKey && call("tunni", tunni?.[0] || 0, x, y, z);
+    const pull = !mode && tool === "edit" && !e.altKey && !e.shiftKey && call("tunni", tunni?.[0] || 0, x, y, z);
     const active = pull?.[2]
       ? call("pull", pull[0], x, y, z, !!twice)
       : tool === "pivot"
@@ -386,7 +390,7 @@ function hover() {
     return sync(true);
   }
   const before = JSON.stringify([tunni, look]);
-  if (tool === "edit") tunni = held[1] ? null : call("tunni", tunni?.[0] || 0, ...pointer, scale);
+  if (!mode && tool === "edit") tunni = held[1] ? null : call("tunni", tunni?.[0] || 0, ...pointer, scale);
   look = observe();
   if (JSON.stringify([tunni, look]) !== before) draw();
 }
@@ -423,6 +427,8 @@ canvas.onpointerup = (e) => {
   if (gesture?.id !== e.pointerId) return;
   if (!gesture.pan && Math.hypot(e.clientX - gesture.x, e.clientY - gesture.y) < 5)
     lastClick = { time: e.timeStamp, x: e.clientX, y: e.clientY, tool };
+  // 選択中の図形をクリックし直したときも、Layers にその行を見せる。
+  if (lastClick && tool === "select") refollow();
   canvas.onpointermove(e);
   end(true);
 };
@@ -492,6 +498,9 @@ function discard(apply) {
   dialog.showModal();
 }
 function clear(next) {
+  resetLayers();
+  mode = 0;
+  wasm.selection_mode(0);
   gesture = scrub = modal = null;
   tool = next;
   preview = comb = false;
@@ -610,6 +619,7 @@ function action(op, arg = "", shift = false) {
         const id = op === "showLayers" ? "layers" : "inspector";
         $(id).classList.toggle("open");
         $(id === "layers" ? "inspector" : "layers").classList.remove("open");
+        refollow();
         break;
       }
       case "export":
@@ -990,7 +1000,16 @@ window.onkeydown = (e) => {
     $("rename").focus();
     return $("rename").select();
   }
-  if (key === "2") return fit(true, true);
+  if (/^[123]$/.test(key) && !gesture && !scrub) {
+    lastClick = notice = null;
+    choose(key === "3" ? "select" : "edit", Number(key));
+    return sync();
+  }
+  if (key === "f" && !shift) return fit(true, true);
+  if (key === "home") {
+    e.preventDefault();
+    return fit(false, true);
+  }
   if (key === "o" && tool === "serif" && state.studio.edges.length)
     return action(shift ? "swap" : "flipSerif");
   if (shift && key === "r") return action("pivot");
@@ -1005,7 +1024,7 @@ window.onkeydown = (e) => {
   if (["edit", "serif"].includes(tool) && !preview && "gsr".includes(key))
     return action("transform", { g: "Grab", s: "Stretch", r: "Rotate" }[key]);
   if (tool === "edit" && !preview) {
-    if (key === "a") {
+    if (key === "a" && !mode) {
       wasm.select_all(false);
       return sync();
     }
@@ -1044,7 +1063,6 @@ window.onkeydown = (e) => {
     x: "snap",
     o: shift ? "flipV" : "flipH",
     0: "zoom",
-    1: "fit",
     "+": "plus",
     "=": "plus",
     "-": "minus",

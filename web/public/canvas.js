@@ -185,6 +185,10 @@ export function renderCanvas(canvas, state, view) {
   } else if (tool === "edit") {
     const p = byId.get(s.primary);
     if (p) stroke(p.source || p.d, accent);
+    if (state.edges) {
+      stroke(state.edges, "white", 5);
+      stroke(state.edges, "#f07818", 3);
+    }
     if (look.influence) {
       const { range, centers, anchors, outline } = look.influence;
       const sky = "#00a5e0";

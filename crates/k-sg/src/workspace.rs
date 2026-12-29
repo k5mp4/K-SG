@@ -1,7 +1,7 @@
 //! Layer hierarchy and floating tool palette.
 use super::*;
 use crate::icons::*;
-use gpui::{Div, FontWeight, div, rgb, uniform_list};
+use gpui::{Div, FontWeight, ScrollStrategy, UniformListScrollHandle, div, rgb, uniform_list};
 use std::collections::HashSet;
 
 #[derive(Default)]
@@ -10,6 +10,11 @@ pub struct Layers {
     /// Each line with its depth.
     order: Vec<(Layer, usize)>,
     generation: Option<(u64, usize)>,
+    scroll: UniformListScrollHandle,
+    /// The selection that the list has last moved to, with its line.
+    followed: Vec<Id>,
+    target: Option<Layer>,
+    row: Option<usize>,
 }
 impl Layers {
     pub fn toggle(&mut self, id: Id) {
@@ -17,6 +22,61 @@ impl Layers {
             self.collapsed.remove(&id);
         }
         self.generation = None
+    }
+    /// Show the selection again, even if it stays the same.
+    pub fn refollow(&mut self) {
+        self.followed.clear();
+        self.target = None
+    }
+    /// Lines above and below which nothing is shown.
+    #[cfg(test)]
+    pub fn window(&self) -> (f32, f32) {
+        let state = self.scroll.0.borrow();
+        let top = -f32::from(state.base_handle.offset().y) / 31.;
+        let size = state.last_item_size.unwrap();
+        (top, top + f32::from(size.item.height) / 31.)
+    }
+    #[cfg(test)]
+    pub fn scroll_by_hand(&self, line: f32) {
+        let state = self.scroll.0.borrow();
+        state
+            .base_handle
+            .set_offset(gpui::point(px(0.), px(-31. * line)))
+    }
+    /// The pointer is on the list, so its lines must not move.
+    fn stay(&mut self, ed: &Editor) {
+        self.followed = ed.selected().to_vec();
+        self.target = ed.selected_layer()
+    }
+    /// Open what hides the line of the selection and return where to scroll.
+    /// Scrolling and folding by hand last until the selection or its line changes.
+    fn follow(&mut self, ed: &Editor) -> Option<usize> {
+        let edited = self
+            .generation
+            .is_some_and(|g| g != (ed.revision(), ed.roots().len()));
+        let mut chosen = false;
+        if edited || self.followed != ed.selected() {
+            let target = ed.selected_layer();
+            chosen = target != self.target;
+            self.stay(ed);
+            if chosen && let Some(id) = ed.primary() {
+                let item = ed.item(id);
+                let groups: Vec<_> = ed.doc().chain(item).collect();
+                let whole = groups.iter().position(|&g| target == Some(Layer::Group(g)));
+                let around = groups.into_iter().skip(whole.map_or(0, |k| k + 1));
+                for id in around.chain(item.parent) {
+                    if self.collapsed.contains(&id) {
+                        self.toggle(id)
+                    }
+                }
+            }
+        }
+        self.sync(ed);
+        let before = self.row;
+        self.row = self
+            .target
+            .and_then(|t| self.order.iter().position(|&(l, _)| l == t));
+        self.row.filter(|_| chosen || edited && self.row != before)
     }
     fn sync(&mut self, ed: &Editor) {
         let generation = (ed.revision(), ed.roots().len());
@@ -151,6 +211,7 @@ impl Studio {
                     let tool = if keep { s.tool } else { Tool::Select };
                     s.act(Action::Tool(tool), w, cx);
                     s.editor.select_group(id, e.modifiers.shift);
+                    s.layers.stay(&s.editor);
                     if e.click_count >= 2 {
                         s.act(Action::Rename, w, cx)
                     }
@@ -265,6 +326,7 @@ impl Studio {
                         cx,
                     );
                     s.editor.select_item(id, e.modifiers.shift);
+                    s.layers.stay(&s.editor);
                     if e.click_count >= 2 {
                         s.act(Action::Rename, w, cx)
                     }
@@ -276,7 +338,11 @@ impl Studio {
     }
     pub fn layer_panel(&mut self, cx: &mut Context<Self>) -> Div {
         let t = self.theme();
-        self.layers.sync(&self.editor);
+        if let Some(row) = self.layers.follow(&self.editor) {
+            self.layers
+                .scroll
+                .scroll_to_item(row, ScrollStrategy::Center)
+        }
         let n = self.layers.order.len();
         let chosen = self.editor.selected_group();
         let list = uniform_list(
@@ -295,6 +361,7 @@ impl Studio {
                     .collect()
             }),
         )
+        .track_scroll(self.layers.scroll.clone())
         .h_full()
         .w_full();
         let mut footer = row()
@@ -427,7 +494,7 @@ impl Studio {
             (Tool::Width, WIDTH, "W"),
             (Tool::Pan, HAND, "H"),
             (Tool::Pen, PEN, "P"),
-            (Tool::Frame, FRAME, "F"),
+            (Tool::Frame, FRAME, "Shift+F"),
             (Tool::Radial, RADIAL, "S"),
         ] {
             if tool == Tool::Pen {
@@ -469,16 +536,53 @@ impl Studio {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use gpui::AssetSource;
 
     #[test]
     fn glyphs_and_presets_produce_valid_svg_paths() {
         for key in [
-            DIRECT, PEN, CURVE, EYE, CLOSED, RAISE, LOWER, DUPLICATE, DOWN, UP, NEXT, STACK,
-            POINTER, FRAME, RECT, ELLIPSE, RADIAL, SUPER, HAND, UNDO, REDO, EXPORT, THEME, GRID,
-            SNAP, LOGO, BUILD, PIVOT, SERIF, MASK, METABALL, PART,
+            DIRECT,
+            PEN,
+            CURVE,
+            EYE,
+            CLOSED,
+            RAISE,
+            LOWER,
+            DUPLICATE,
+            DOWN,
+            UP,
+            NEXT,
+            STACK,
+            POINTER,
+            FRAME,
+            RECT,
+            ELLIPSE,
+            RADIAL,
+            SUPER,
+            HAND,
+            UNDO,
+            REDO,
+            EXPORT,
+            THEME,
+            GRID,
+            SNAP,
+            LOGO,
+            BUILD,
+            PIVOT,
+            SERIF,
+            MASK,
+            METABALL,
+            PART,
+            ALIGN_LEFT,
+            ALIGN_CENTER,
+            ALIGN_RIGHT,
+            ALIGN_TOP,
+            ALIGN_MIDDLE,
+            ALIGN_BOTTOM,
+            SPREAD_X,
+            SPREAD_Y,
         ]
         .into_iter()
         .chain(PRESETS.map(Tool::name))
@@ -526,5 +630,63 @@ mod tests {
         ed.undo();
         layers.sync(&ed);
         assert_eq!(layers.order, original);
+    }
+
+    /// Thirty squares in a frame. The two at the back are a group.
+    pub(crate) fn many() -> (Editor, Vec<Id>, Id) {
+        let mut e = Editor::default();
+        for k in 0..30 {
+            let at = Point::new((k % 6) as f64 * 100., (k / 6) as f64 * 100.);
+            let r = Rect::from_origin_size(at, (80., 80.));
+            e.insert(
+                vec![Item::new(Kind::Rectangle { radius: 0. }, r, INK)],
+                Vec2::ZERO,
+            )
+        }
+        let ids: Vec<_> = e.doc().items().map(|i| i.id).collect();
+        e.select(Some(ids[0]), false);
+        e.select(Some(ids[1]), true);
+        e.group().unwrap();
+        let group = e.selected_group().unwrap();
+        e.select(None, false);
+        (e, ids, group)
+    }
+
+    #[test]
+    fn layers_follow_the_selection_but_not_folding() {
+        let (mut e, ids, group) = many();
+        let mut layers = Layers::default();
+        assert_eq!(layers.follow(&e), None);
+        e.select(Some(ids[29]), false);
+        assert_eq!(layers.follow(&e), Some(0));
+        // Nothing happens until the selection or its line changes.
+        assert_eq!(layers.follow(&e), None);
+        e.nudge(Vec2::new(1., 0.), false);
+        assert_eq!(layers.follow(&e), None);
+        e.command(Command::Lower);
+        assert_eq!(layers.follow(&e), Some(1));
+        layers.refollow();
+        assert_eq!(layers.follow(&e), Some(1));
+        // The whole group is one line and stays folded. A member opens it.
+        layers.toggle(group);
+        e.select(Some(ids[0]), false);
+        assert_eq!(layers.follow(&e), Some(28));
+        assert!(layers.collapsed.contains(&group));
+        e.select_item(ids[0], false);
+        assert_eq!(layers.follow(&e), Some(30));
+        assert!(!layers.collapsed.contains(&group));
+        // Folding by hand lasts, also while the shape is edited.
+        layers.toggle(group);
+        assert_eq!(layers.follow(&e), None);
+        e.nudge(Vec2::new(1., 0.), false);
+        assert_eq!(layers.follow(&e), None);
+        assert!(layers.collapsed.contains(&group));
+        // A click on the list never moves it.
+        e.select(Some(ids[5]), false);
+        layers.stay(&e);
+        assert_eq!(layers.follow(&e), None);
+        e.select(None, false);
+        assert_eq!(layers.follow(&e), None);
+        assert_eq!(layers.follow(&e), None);
     }
 }

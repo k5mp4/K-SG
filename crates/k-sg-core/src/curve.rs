@@ -459,23 +459,45 @@ pub fn curve_handles(path: &BezPath) -> Vec<CurveHandle> {
     handles
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SelectionMode {
+    #[default]
+    Auto,
+    Vertex,
+    Edge,
+    Face,
+}
+
 pub fn curve_hit(path: &BezPath, p: Point, zoom: f64) -> Option<CurveTarget> {
-    let handles = curve_handles(path);
-    if let Some(h) = handles
-        .iter()
-        .filter(|h| h.at.distance(p) * zoom <= 7.)
-        .min_by(|a, b| a.at.distance(p).total_cmp(&b.at.distance(p)))
-    {
-        return Some(h.target);
+    SelectionMode::Auto.hit(path, p, zoom)
+}
+
+impl SelectionMode {
+    pub(crate) fn hit(self, path: &BezPath, p: Point, zoom: f64) -> Option<CurveTarget> {
+        if self == Self::Face {
+            return None;
+        }
+        if self != Self::Edge
+            && let Some(h) = curve_handles(path)
+                .iter()
+                .filter(|h| self == Self::Auto || matches!(h.target, CurveTarget::Anchor(_)))
+                .filter(|h| h.at.distance(p) * zoom <= 7.)
+                .min_by(|a, b| a.at.distance(p).total_cmp(&b.at.distance(p)))
+        {
+            return Some(h.target);
+        }
+        if self == Self::Vertex {
+            return None;
+        }
+        (1..path.elements().len())
+            .filter_map(|i| {
+                let h = path.get_seg(i)?.nearest(p, 0.01 / zoom);
+                (h.distance_sq * zoom * zoom <= 36.)
+                    .then_some((h.distance_sq, CurveTarget::Segment(i, h.t)))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, h)| h)
     }
-    (1..path.elements().len())
-        .filter_map(|i| {
-            let h = path.get_seg(i)?.nearest(p, 0.01 / zoom);
-            (h.distance_sq * zoom * zoom <= 36.)
-                .then_some((h.distance_sq, CurveTarget::Segment(i, h.t)))
-        })
-        .min_by(|a, b| a.0.total_cmp(&b.0))
-        .map(|(_, h)| h)
 }
 
 pub(crate) fn move_anchor(el: &mut [PathEl], i: usize, delta: Vec2) {

@@ -339,7 +339,7 @@ pub fn panel(e: &Editor, z: f64, cursor: Point) -> Value {
         })
         .collect();
     let mut result = json!({
-    "parts":parts,"groups":groups,"marks":marks,"connected":e.proportional_mode==ProportionalMode::Connected,
+    "arrange":e.arrangeable(),"parts":parts,"groups":groups,"marks":marks,"connected":e.proportional_mode==ProportionalMode::Connected,
     "pivots":e.pivots().into_iter().map(point).collect::<Vec<_>>(),
     "center":CENTER.get().map(point),"smoothTurn":e.turning().is_empty().then(||e.turns_smoothly()),
     "copy":e.selected_copy().map(|c|(c.uses,c.recolored)),
@@ -865,6 +865,12 @@ fn run(e: &mut Editor, args: &Value) -> Result<Value, String> {
         "expandBlend" => e.expand_morph()?,
         "spread" => e.spread_morph(n)?,
         "flip" => e.flip(n != 0)?,
+        "arrange" => {
+            let how = Arrange::ALL
+                .into_iter()
+                .find(|a| format!("{a:?}").eq_ignore_ascii_case(label));
+            e.arrange(how.ok_or("項目を選び直してください")?)?
+        }
         "nudge" => {
             let d = Vec2::new(v, args[3].as_f64().unwrap_or_default());
             if n == 1 {

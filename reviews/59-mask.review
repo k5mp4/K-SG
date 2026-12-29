@@ -1,0 +1,63 @@
+title 風景をまとめて円形に切り抜く
+open landscape.svg
+try 左の山を選び、`Shift`＋クリックで右の山を追加します。`Ctrl+G`でまとめると、どちらを動かしても両方の山が動きます。
+try 山をダブルクリックしてグループの中に入り、片方だけ動かします。`Esc`でグループに戻ります。
+try `Shift`＋クリックで草原を加え、`Ctrl+G`でグループを入れ子にします。Layersでグループの開閉や表示の切り替え、名前の変更ができます。
+try 風景全体をドラッグで囲み、`Ctrl+M`を押します。一番手前の円に沿って風景が切り抜かれます。
+try 山や太陽をダブルクリックして動かします。切り抜く円の形は変わりません。
+try 円を動かしたり変形したりするときは、左のLayersでMaskの付いた行を選びます。
+try `Ctrl+Shift+M`でマスクを外します。手前の円が再び表示されます。
+demo
+step 1
+click 200 400
+hold shift
+click 700 420
+hold none
+expect selected 2
+key ctrl-g
+down 200 400
+drag 210 385
+up
+shot mountains
+step 2
+double 210 385
+expect selected 1
+down 210 385
+drag 220 375
+up
+key escape
+expect selected 2
+shot peaks
+step 3
+hold shift
+click 720 510
+hold none
+key ctrl-g
+expect selected 3
+shot nested
+step 4
+down 60 60
+drag 800 600
+up
+expect selected 6
+key ctrl-m
+expect selected 6
+shot cropped
+step 5
+double 540 230
+expect selected 1
+down 540 230
+drag 380 205
+up
+key escape
+shot sun
+step 6
+down 450 400
+drag 480 400
+up
+shot moved
+step 7
+key ctrl-shift-m
+shot released
+key ctrl-z
+shot landscape

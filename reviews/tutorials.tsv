@@ -1,0 +1,15 @@
+基本操作	Select	55-select	54-playground	11-zoom	8-marquee	9-copy	15-turn	19-flip	43-numbers	66-layers
+基本操作	Pen	53-pen
+パスと曲線	Direct selection	56-direct	52-wave	1-tip	41-open	6-points	20-proportional	38-kinds	10-handles	12-modal	13-rotate	14-values	16-corners	39-tension	40-harmonize	42-inspect
+パスと曲線	Stroke & Width	57-stroke	17-lines	36-width
+パスと曲線	Pivot	58-pivot	4-pivot	7-lobe	45-turn
+図形の組み合わせ	Group & Mask	59-mask	21-group	22-mask
+図形の組み合わせ	Shape builder	60-builder	3-merge	2-split	5-islands	44-lines
+図形の組み合わせ	Metaball	61-metaball	24-metaball	25-squircle
+図形の組み合わせ	Blend	33-blend
+変形と装飾	Corners & Effects	62-effects	23-corners	26-effects	27-more-effects	29-min-width
+変形と装飾	Serif	63-serif	28-serif	30-slant	31-serif-select	32-side	34-curl	35-spiral	36-spacing
+連動とバリエーション	Symmetry	64-symmetry	49-axis	18-symmetry	50-radial
+連動とバリエーション	Relations	65-relations	46-equal	47-ties	48-strength
+連動とバリエーション	Parts	37-parts
+連動とバリエーション	Variation Grid	51-variations

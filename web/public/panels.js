@@ -5,6 +5,29 @@ const escape = (s) =>
 const button = (label, op, arg = "", on = false, off = false) =>
   `<button data-action="${op}" data-arg="${escape(arg)}" class="${on ? "active" : ""}" ${off ? "disabled" : ""}>${escape(label)}</button>`;
 const row = (...items) => `<div class="row">${items.join("")}</div>`;
+const icons = {
+  Left: ["Align left", "左端をそろえます", "M3 2V22M7 5H21V10H7ZM7 14H15V19H7Z"],
+  Center: ["Align center", "左右の中央をそろえます", "M12 2V5M12 10V14M12 19V22M4 5H20V10H4ZM8 14H16V19H8Z"],
+  Right: ["Align right", "右端をそろえます", "M21 2V22M3 5H17V10H3ZM9 14H17V19H9Z"],
+  Horizontal: ["Distribute horizontally", "左右の間隔を均等にします", "M3 2V22M21 2V22M9 6H15V18H9Z"],
+  Top: ["Align top", "上端をそろえます", "M2 3H22M5 7H10V21H5ZM14 7H19V15H14Z"],
+  Middle: ["Align middle", "上下の中央をそろえます", "M2 12H5M10 12H14M19 12H22M5 4H10V20H5ZM14 8H19V16H14Z"],
+  Bottom: ["Align bottom", "下端をそろえます", "M2 21H22M5 3H10V17H5ZM14 9H19V17H14Z"],
+  Vertical: ["Distribute vertically", "上下の間隔を均等にします", "M2 3H22M2 21H22M6 9H18V15H6Z"],
+};
+/** 整列と等間隔のアイコン。上段が左右、下段が上下。 */
+function alignment(count) {
+  if (!count) return "";
+  const buttons = Object.entries(icons).map(([how, [name, text, path]]) => {
+    const spreads = name.startsWith("Distribute");
+    const on = count > 2 || !spreads;
+    const more = on ? (count === 1 && !spreads ? "フレームに合わせます" : "") : "図形を3つ以上選択すると使えます";
+    const title = [name, t(text), more && t(more)].filter(Boolean).join("\n");
+    return `<button data-action="arrange" data-arg="${how}" title="${title}" aria-label="${name}" ${on ? "" : "disabled"}>
+      <svg viewBox="0 0 24 24"><path d="${path}" /></svg></button>`;
+  });
+  return `<div class="row quad">${buttons.join("")}</div>`;
+}
 const section = (label, content) =>
   content ? `<section><h3>${escape(label)}</h3>${content}</section>` : "";
 const choices = (op, list, active) =>
@@ -13,23 +36,76 @@ const pair = (label, op, other, op2) => row(button(label, op), button(other, op2
 const colors = ["#1b1c21", "#fffefb", "#ff572e", "#ffb228", "#26ac82", "#4147eb", "#a64ae4"];
 const folded = new Set();
 let previous = {};
+/** 最後に一覧を合わせた行の data-row と、上からの順番。 */
+let followed = {};
+// 一覧の行を押したときは、ポインターの下の行を動かさない。
+let pressed = false;
+$("tree").addEventListener(
+  "click",
+  () => {
+    pressed = true;
+    setTimeout(() => (pressed = false));
+  },
+  true,
+);
+
+/** グループ全体が選ばれているもの。マスクは隠れていても数える。 */
+function filledGroups(paths, parents) {
+  const partial = new Set(),
+    filled = new Set();
+  for (const p of paths) {
+    if (p.hidden && !p.mask) continue;
+    for (const id of chainOf(p, parents)) (p.selected ? filled : partial).add(id);
+  }
+  return new Set([...filled].filter((id) => !partial.has(id)));
+}
+/** 図形を囲むグループの ID を外側から並べる。 */
+function chainOf(p, parents) {
+  const chain = [];
+  for (let id = p.group; parents.has(id); id = parents.get(id)[2]) chain.unshift(id);
+  return chain;
+}
+/** 選択を表す行を決め、選択が変わったときは、その行を隠している親を開く。 */
+function follow(paths, groups, primary) {
+  const p = paths.find((p) => p.id === primary);
+  if (!p) return {};
+  const parents = new Map(groups.map((g) => [g[0], g]));
+  const filled = filledGroups(paths, parents);
+  const chain = chainOf(p, parents);
+  const whole = chain.findIndex((id) => filled.has(id));
+  const row = whole < 0 ? String(p.id) : "g" + chain[whole];
+  if (row !== followed.row && !pressed) {
+    folded.delete(p.parent);
+    for (const id of whole < 0 ? chain : chain.slice(0, whole)) folded.delete("g" + id);
+  }
+  return { row };
+}
+/** 選択中の行が一覧の外にあるときだけ、中央まで動かす。 */
+function revealLayer() {
+  const node = $("tree");
+  const line = followed.row && node.querySelector(`[data-row="${followed.row}"]`);
+  if (!line) return;
+  const box = node.getBoundingClientRect(),
+    { top, bottom, height } = line.getBoundingClientRect();
+  if (top < box.top || bottom > box.bottom) node.scrollTop += top - box.top - (box.height - height) / 2;
+}
 
 function tree(paths, groups) {
   const shown = new Set();
   const parents = new Map(groups.map((g) => [g[0], g]));
+  const filled = filledGroups(paths, parents);
   const branch = (parent, depth) =>
     paths
       .filter((p) => p.parent === parent)
       .reverse()
       .map((p) => {
         let level = depth;
-        const chain = [];
-        for (let id = p.group; parents.has(id); id = parents.get(id)[2]) chain.unshift(parents.get(id));
+        const chain = chainOf(p, parents).map((id) => parents.get(id));
         let prefix = "";
         for (const [id, name, , hidden] of chain) {
           if (!shown.has(id)) {
             prefix +=
-              '<div class="layer" style="padding-left:' +
+              `<div class="layer ${filled.has(id) ? "active" : ""}" data-row="g${id}" style="padding-left:` +
               level * 20 +
               'px">' +
               button(folded.has("g" + id) ? "›" : "⌄", "foldGroup", id) +
@@ -51,7 +127,7 @@ function tree(paths, groups) {
             : { Ellipse: "◯", Rectangle: "□", Radial: "✳", Superellipse: "▢", Path: "∿" }[p.kind];
         return (
           prefix +
-          `<div class="layer ${p.selected ? "active" : ""}" style="padding-left:${level * 20}px">
+          `<div class="layer ${p.selected ? "active" : ""}" data-row="${p.id}" style="padding-left:${level * 20}px">
       ${frame ? button(expand ? "⌄" : "›", "fold", p.id) : ""}
       <button class="name" data-action="layer" data-arg="${p.id}" title="${escape(p.name)}">
         <b style="color:${frame ? "inherit" : p.fill || p.stroke || "inherit"};font-size:17px">${icon}</b>
@@ -197,6 +273,7 @@ function contents(s, tool, p, count, options) {
                 ))
         : `<p>${t("接している図形を2つ選択してください。")}</p>`,
     );
+  if (tool === "select") html += section("Align", alignment(s.arrange));
   if (count > 1 || p.group) {
     html += section(
       "Selection",
@@ -343,6 +420,7 @@ export function renderPanels(state, tool, options) {
         )
         .join("")
     : "";
+  const next = follow(paths, s.groups, s.primary);
   const html = {
     tree: tree(paths, s.groups),
     parts,
@@ -352,12 +430,26 @@ export function renderPanels(state, tool, options) {
   for (const [id, markup] of Object.entries(html)) {
     if (previous[id] === markup) continue;
     const node = $(id);
-    const scroll = previous.primary === s.primary ? node.scrollTop : 0;
+    const scroll = id === "tree" || previous.primary === s.primary ? node.scrollTop : 0;
     node.innerHTML = markup;
     node.scrollTop = scroll;
   }
   previous = { ...html, primary: s.primary };
+  next.place = [...$("tree").querySelectorAll("[data-row]")].findIndex((line) => line.dataset.row === next.row);
+  const moved = next.row !== followed.row || next.place !== followed.place;
+  followed = next;
+  if (moved && !pressed) revealLayer();
   updateFields(s.fields);
+}
+/** 選択が同じままでも、次の描画でその行を見せる。 */
+export function refollow() {
+  followed = {};
+}
+/** 別の図面を開いたとき、開閉と位置を最初に戻す。 */
+export function resetLayers() {
+  folded.clear();
+  refollow();
+  $("tree").scrollTop = 0;
 }
 export function fold(id) {
   if (folded.has(id)) folded.delete(id);

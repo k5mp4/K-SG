@@ -26,6 +26,8 @@ cargo run --locked -p k-sg
 
 A で直接選択し、Shift＋クリックや範囲選択で複数の点をまとめて動かせます。Shift ドラッグで方向固定、Ctrl で吸着を一時解除します。M でスマートガイド、K で曲率表示を切り替えます。開いたパスを2本選択して Ctrl+J で結合できます。
 
+図形を複数選択すると、右の Align のアイコンで端や中央をそろえたり、等間隔に並べたりできます。フレームの中の図形を1つ選んだときは、フレームに合わせます。
+
 図形を複数選択すると右の Pathfinder で塗りと線を独立して演算できます。元の図形は左の Layers に残ります。演算を取り外すには Release を押します。再編集には .ksg を保存してください。
 
 ## 先端・交点の編集
@@ -47,7 +49,9 @@ A で直接選択し、Shift＋クリックや範囲選択で複数の点をま�
 
 サンプルのオレンジ色の花を選択した状態で起動します。金色の点をドラッグして花弁の深さを変更し、右の Count を左右にドラッグして数を変えます。白い余白をクリックして Ctrl+D でフレームを複製すると、別案を並べて比較できます。
 
-New で空のキャンバスを開きます。F でフレーム、S で放射形状、R で矩形、O で楕円、U で超楕円を選びドラッグします。Ctrl+S は編集用の .ksg、Ctrl+E はフレーム SVG、Ctrl+Shift+E は選択 SVG の保存です。Open は現在のプロジェクトを置き換えます。
+1・2・3 で頂点・辺・面の選択を切り替えます。F で選択対象にフォーカスし、Home で全体を表示します。チュートリアルの Shortcuts でキー操作を一覧できます。
+
+New で空のキャンバスを開きます。Shift+F でフレーム、S で放射形状、R で矩形、E で楕円、U で超楕円を選びドラッグします。Ctrl+S は編集用の .ksg、Ctrl+E はフレーム SVG、Ctrl+Shift+E は選択 SVG の保存です。Open は現在のプロジェクトを置き換えます。
 
 ## 開発
 
@@ -59,7 +63,7 @@ cargo test --workspace
 cargo run --release -p k-sg-core --example measure
 ```
 
-操作レビューの場面は `cargo run --locked -p k-sg -- --review` で開けます。[操作レビュー](docs/REVIEW.md) を参照してください。
+Web 版と共通の5ジャンル・15本の操作レビューは `cargo run --locked -p k-sg -- --review` で開けます。[操作レビュー](docs/REVIEW.md) を参照してください。
 
 初回は GPUI と Windows 関連の依存関係のビルドに時間がかかります。ビルド済みの開発版は target/debug/k-sg.exe です。描画環境を必要としないテストは cargo test -p k-sg-core で実行できます。
 
@@ -88,16 +92,16 @@ npm run dev
 
 [ブラウザで開く](http://127.0.0.1:7812/)。Rust、`reviews/` の台本や図形を変更したら `web/build.ps1` で再ビルドします。配信するのは `web/public/` の中身だけです。プロジェクトの読み書きはありません。再読み込みで初期状態に戻ります。
 
-起動時は GPUI 版と同じ Symbol studies が開きます。左上のメニューで Bézier に切り替えると波形を編集できます。New で空のキャンバスから始めます。右上の Start tutorial から、操作レビューと同じ場面を順に試せます。http://127.0.0.1:7812/#51-variations のように場面の名前を付けると、その場面から始まります。
+起動時は GPUI 版と同じ Symbol studies が開きます。左上のメニューで Bézier に切り替えると波形を編集できます。New で空のキャンバスから始めます。右上の Start tutorial から、5ジャンル・15本のチュートリアルを選べます。各 Demo は最初に開いた図形を使い、前の手順の結果を次の操作に引き継ぎます。http://127.0.0.1:7812/#51-variations のように場面の名前を付けると、対応するチュートリアルの先頭から始まります。
 
 Feedback を押すと、感想と画面の画像を `web/worker.js` が受け取り、データベース（Cloudflare D1）に1件1行で保存します。`npm run dev` で動かしている間の保存先は手元の `web/.wrangler/` で、Cloudflare には送りません。届いた感想は `web` フォルダーで次のように扱います。
 
 ```powershell
-npm run feedback                        # まだない感想を feedback/local/ にダウンロードする
+npm run feedback                        # まだない感想を feedback/local/ にダウンロードし、見るページを作る
 npm run feedback delete <受付番号>      # 1件をデータベースと保存先の両方から削除する
 ```
 
-1件ごとに `<受付番号>/` へ `feedback.json` と `screenshot.png` を保存します。受付番号は送信した人の画面にも表示され、削除の依頼を受けたときに使います。公開中のデータベースには `feedback` の代わりに `feedback:public` を使い、保存先は `feedback/public/` になります。画像には画面に出ている図形や名前が写るので、`feedback/` と `.wrangler/` は Git に含めません。
+1件ごとに `<受付番号>/` へ `feedback.json` と `screenshot.png` を保存します。同じ場所の `index.html` をブラウザで開くと、感想と画像を新しい順に見られます。このページは上のコマンドを実行するたびに作り直します。受付番号は送信した人の画面にも表示され、削除の依頼を受けたときに使います。公開中のデータベースには `feedback` の代わりに `feedback:public` を使い、保存先は `feedback/public/` になります。画像には画面に出ている図形や名前が写るので、`feedback/` と `.wrangler/` は Git に含めません。
 
 感想はデータベースから1年後に自動で削除します。ダウンロードした写しも、1年を過ぎたものは次に `npm run feedback` か `npm run feedback:public` を実行したときに、それぞれの保存先から削除します。残したい内容は別の場所に書き写してください。
 
