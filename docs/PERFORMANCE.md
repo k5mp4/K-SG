@@ -183,6 +183,18 @@ Squircle の追加後、同じ日に3回実行した、1つの円の移動の時
 
 最初の実装では、1,000個のときに中の1点のドラッグが 27.4 ms かかった（1回）。コピーを1つ直すたびに全図形を調べていたため、格納位置を直接使うように変えた。開発ビルドでは1,000個で 6.8 ms（1回）。
 
+## Ornament
+
+2026-12-30、Windows 11 Home、Core i7-12700。`cargo run --locked -p k-sg-core --release --example measure` を1回実行した CPU 時間。長さ約1,900の波形に組み込みのブラシを並べ、50回のドラッグの平均と、Expand の1回の時間を測った。描画用の領域をまとめる処理は含み、メッシュの作成、GPU の描画、履歴の確定は含まない。
+
+| ブラシ | コピー | Size のハンドル | 曲線の点 | Expand |
+|---|---:|---:|---:|---:|
+| Leaf | 20 | 0.03 ms | 0.03 ms | 0.15 ms |
+| Leaf | 200 | 0.21 ms | 0.20 ms | 0.63 ms |
+| Leaf と Mirror XY | 800 | 0.73 ms | 0.66 ms | 2.08 ms |
+| Victorian | 200 | 1.75 ms | 1.62 ms | 6.00 ms |
+| Calligraphy（全体に引き伸ばす） | 1 | 0.15 ms | 0.16 ms | 0.03 ms |
+
 ## 図形どうしの関係
 
 2026-12-28、Windows 11 Home、Core i7-12700。`cargo run --locked -p k-sg-core --release --example measure` を3回実行した CPU 時間。縦線に Equal width と Equal spacing を付け、1本の幅を200回ドラッグした平均と、離したときの1回の時間を測った。描画は含まない。

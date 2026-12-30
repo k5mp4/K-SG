@@ -10,7 +10,10 @@ mod ime {
 #[cfg(test)]
 mod interaction_tests;
 mod letters;
+mod library;
 mod measure;
+mod ornament_panel;
+mod ornaments;
 mod paint;
 mod parts;
 mod relations;
@@ -59,6 +62,17 @@ enum Tool {
     Serif,
     Width,
     Text,
+    Ornament,
+    Pencil,
+}
+/// What a typed color is for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Paint {
+    Item(Channel),
+    /// An ornament of the selected path.
+    Layer(usize),
+    /// The chosen copy of a brush.
+    Copy,
 }
 impl Tool {
     fn name(self) -> &'static str {
@@ -81,6 +95,8 @@ impl Tool {
             Self::Serif => "Serif",
             Self::Width => "Width",
             Self::Text => "Text",
+            Self::Ornament => "Ornament",
+            Self::Pencil => "Pencil",
         }
     }
     fn shape(self) -> Option<Kind> {
@@ -189,7 +205,7 @@ enum Action {
     Divide,
     Outline,
     Simplify,
-    Hex(Channel),
+    Hex(Paint),
     Boolean(Channel, Option<Operation>),
     /// What the selected anchors keep.
     Anchor(AnchorKind),
@@ -215,6 +231,7 @@ enum Action {
     /// Select what a relation connects.
     RelationShapes(Id),
     Letters(letters::LetterStep),
+    Ornament(ornaments::OrnamentAction),
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum ProblemStep {
@@ -290,7 +307,7 @@ struct Studio {
     title: String,
     rename: Option<letters::Entry>,
     number: Option<NumberInput>,
-    hex: Option<(Channel, String)>,
+    hex: Option<(Paint, String)>,
     comb: bool,
     diagnostics: bool,
     /// Whether the effects to choose from are shown.
@@ -315,6 +332,8 @@ struct Studio {
     /// Crossing that the pivot tool turns artwork around.
     center: Option<Point>,
     letters: letters::Letters,
+    ornaments: ornaments::Ornaments,
+    inspector: gpui::ScrollHandle,
     cache: paint::Cache,
     close_ok: bool,
     initial: bool,
@@ -399,6 +418,8 @@ impl Studio {
             shaping: None,
             center: None,
             letters: Default::default(),
+            ornaments: Default::default(),
+            inspector: Default::default(),
             cache: Default::default(),
             close_ok: false,
             initial: true,
@@ -407,6 +428,9 @@ impl Studio {
     fn abort(&mut self) {
         self.letters.selecting = false;
         self.editor.cancel();
+        self.ornaments.pull = None;
+        self.ornaments.stroke.clear();
+        self.ornaments.naming = None;
         self.carried = None;
         self.pairing = None;
         self.shaping = None;
@@ -504,11 +528,20 @@ impl Studio {
         self.glide = None;
         if let Some(r) = self.editor.artwork_bounds(selection) {
             let dock = if self.palette { 102. } else { 58. };
+            // The small picture of the canvas stays beside the artwork.
+            let side = self.inset().map_or(0., |b| self.view.x1 - b.x0);
             self.camera.fit(
                 r,
-                Vec2::new(self.view.width() + 36., self.view.height() - dock + 24.),
+                Vec2::new(
+                    self.view.width() - side + 36.,
+                    self.view.height() - dock + 24.,
+                ),
             );
-            self.camera.center.y += dock * 0.5 / self.camera.zoom;
+            if self.benched() {
+                // Room for handles, and for the surroundings of the artwork.
+                self.camera.zoom *= 0.62
+            }
+            self.camera.center += Vec2::new(side, dock) * 0.5 / self.camera.zoom;
         }
     }
     /// Bring one place of the last inspection into view.
@@ -619,6 +652,18 @@ impl Studio {
         true
     }
     fn act(&mut self, a: Action, w: &mut Window, cx: &mut Context<Self>) {
+        // Files contain the document, never only the artwork of a brush.
+        if matches!(
+            a,
+            Action::New
+                | Action::Open
+                | Action::Save(_)
+                | Action::Export(_)
+                | Action::ExportAll
+                | Action::Variations
+        ) {
+            self.close_benches()
+        }
         if self.tool == Tool::Pen {
             let handled = match a {
                 Action::Undo => self.pen.undo(),
@@ -678,6 +723,7 @@ impl Studio {
                     | Action::Unrelate(_)
                     | Action::RelationShapes(_)
                     | Action::Letters(_)
+                    | Action::Ornament(_)
             ) {
                 if self.pen.nodes().len() >= 2 && !self.finish_pen(false) {
                     cx.notify();
@@ -1129,6 +1175,7 @@ impl Studio {
                 if t == Tool::Pen {
                     self.editor.clear_selection()
                 }
+                self.enter_ornaments()
             }
             Action::Edit(cmd) => {
                 self.editor.command(cmd);
@@ -1151,6 +1198,7 @@ impl Studio {
                     self.note = msg.into()
                 }
             }
+            Action::Ornament(a) => self.ornament_action(a, cx),
             Action::Collapse(id) => self.layers.toggle(id),
             Action::Visibility(id) => self.editor.toggle_visible(id),
             Action::Palette => self.palette = !self.palette,
@@ -1317,11 +1365,21 @@ impl Studio {
                 }
                 "enter" if text.len() == 6 => {
                     if let Ok(c) = u32::from_str_radix(text, 16) {
-                        self.editor.command(if *channel == Channel::Fill {
-                            Command::Fill(Some(c))
-                        } else {
-                            Command::Stroke(Some(c))
-                        });
+                        let done = match *channel {
+                            Paint::Item(Channel::Fill) => {
+                                self.editor.command(Command::Fill(Some(c)));
+                                Ok(())
+                            }
+                            Paint::Item(Channel::Stroke) => {
+                                self.editor.command(Command::Stroke(Some(c)));
+                                Ok(())
+                            }
+                            Paint::Layer(k) => self.editor.edit_decor(DecorEdit::Color(k, Some(c))),
+                            Paint::Copy => self.editor.edit_spot(SpotEdit::Color(Some(c))),
+                        };
+                        if let Err(msg) = done {
+                            self.note = msg.into()
+                        }
                     }
                     self.hex = None;
                 }
@@ -1367,10 +1425,17 @@ impl Studio {
         if let Some(name) = &mut self.rename {
             match key {
                 "enter" => {
-                    self.editor.command(Command::Rename(name.text.clone()));
-                    self.rename = None
+                    let text = std::mem::take(&mut name.text);
+                    self.rename = None;
+                    match self.ornaments.naming.take() {
+                        Some(what) => self.give_name(what, &text),
+                        None => self.editor.command(Command::Rename(text)),
+                    }
                 }
-                "escape" => self.rename = None,
+                "escape" => {
+                    self.rename = None;
+                    self.ornaments.naming = None
+                }
                 "backspace" => {
                     name.pop();
                 }
@@ -1423,6 +1488,17 @@ impl Studio {
                 cx.notify();
                 return;
             }
+            if self.tool == Tool::Ornament
+                && !self.editor.dragging()
+                && self.pan.is_none()
+                && self.leave_ornament()
+            {
+                // The next Escape leaves the tool.
+                self.abort();
+                self.note.clear();
+                cx.notify();
+                return;
+            }
             if self.tool == Tool::Direct
                 && !self.editor.dragging()
                 && self.pan.is_none()
@@ -1437,7 +1513,10 @@ impl Studio {
                 && self.pan.is_none()
                 && self.shaping.is_none()
                 && self.tool == Tool::Select;
-            let canceled = self.editor.dragging() || self.pan.is_some() || self.shaping.is_some();
+            let canceled = self.editor.dragging()
+                || self.pan.is_some()
+                || self.shaping.is_some()
+                || !self.ornaments.stroke.is_empty();
             self.abort();
             self.target = None;
             if !canceled {
@@ -1449,7 +1528,12 @@ impl Studio {
             }
             self.note.clear();
             if idle && !self.editor.leave_group() {
-                self.editor.select(None, false)
+                // Like a group, the bench is left once nothing is selected.
+                if self.benched() && self.editor.selected().is_empty() {
+                    self.close_bench(true)
+                } else {
+                    self.editor.select(None, false)
+                }
             }
             cx.notify();
             return;
@@ -1483,7 +1567,15 @@ impl Studio {
             cx.notify();
             return;
         }
-        if self.editor.dragging() || self.pan.is_some() {
+        if self.editor.dragging() || self.pan.is_some() || !self.ornaments.stroke.is_empty() {
+            return;
+        }
+        if key == "enter" && ctrl && self.benched() {
+            self.act(
+                Action::Ornament(ornaments::OrnamentAction::Close(true)),
+                w,
+                cx,
+            );
             return;
         }
         if let Some(kind) = transform_key(key)
@@ -1541,6 +1633,12 @@ impl Studio {
                 cx.notify();
                 return;
             }
+        }
+        if !ctrl && self.tool == Tool::Ornament && matches!(key, "backspace" | "delete") {
+            self.note.clear();
+            self.delete_ornament();
+            cx.notify();
+            return;
         }
         if !ctrl && self.tool == Tool::Direct && matches!(key, "backspace" | "delete") {
             if !self.editor.anchors().is_empty() {
@@ -1606,7 +1704,7 @@ impl Studio {
                 "j" if self.tool == Tool::Direct => Action::Continuity,
                 "l" if self.tool == Tool::Direct => Action::LockG2,
                 "c" if self.tool == Tool::Direct => Action::OpenPath,
-                "n" if self.tool == Tool::Direct => Action::Inspect,
+                "n" if self.tool == Tool::Direct && !m.shift => Action::Inspect,
                 "y" if self.tool == Tool::Direct => Action::Harmonize,
                 "b" if self.tool == Tool::Direct && m.shift => Action::NextSymmetry,
                 "b" if self.tool == Tool::Direct => Action::Symmetry,
@@ -1658,6 +1756,8 @@ impl Studio {
                 "m" if m.shift => Action::Tool(Tool::Build),
                 "r" if m.shift => Action::Tool(Tool::Pivot),
                 "s" if m.shift => Action::Tool(Tool::Serif),
+                "f" if m.shift => Action::Tool(Tool::Ornament),
+                "n" => Action::Tool(Tool::Pencil),
                 "w" => Action::Tool(Tool::Width),
                 // Never the whole shape while its endings or width profiles are edited.
                 "delete" | "backspace" if self.tool == Tool::Serif => Action::RemoveSerif,
@@ -1720,6 +1820,9 @@ impl Studio {
             self.pan = Some((p, self.camera))
         } else if self.shaping.is_some() {
             self.apply_plan(q)
+        } else if self.press_brush_anchor(q) {
+            self.hover = None;
+            self.curve_hover = None
         } else if let Some((id, sign)) = self.badge_at(q) {
             if let Err(msg) = self.editor.press_mark(id, sign) {
                 self.note = msg.into()
@@ -1752,6 +1855,10 @@ impl Studio {
             self.press_pivot(q, e.modifiers.shift)
         } else if self.tool == Tool::Serif {
             self.press_serif(q, e.modifiers)
+        } else if self.tool == Tool::Ornament {
+            self.press_ornament(q, e)
+        } else if self.tool == Tool::Pencil {
+            self.ornaments.stroke = vec![q]
         } else if self.tool == Tool::Width {
             self.hover = None;
             let radius = 11. / self.camera.zoom;
@@ -1880,7 +1987,11 @@ impl Studio {
             cx.notify();
             return;
         }
-        if !self.view.contains(p) && self.pan.is_none() && !self.editor.dragging() {
+        if !self.view.contains(p)
+            && self.pan.is_none()
+            && !self.editor.dragging()
+            && self.ornaments.stroke.is_empty()
+        {
             let crossings = matches!(self.tool, Tool::Build | Tool::Pivot | Tool::Serif);
             // The highlighted part and the direction of O follow the pointer, so
             // let it leave. A transform may also start while it is outside.
@@ -1896,6 +2007,10 @@ impl Studio {
         } else if self.pen.pressing() {
             self.pen
                 .drag(self.cursor, self.camera.zoom, e.modifiers.shift)
+        } else if !self.ornaments.stroke.is_empty() {
+            self.ornaments.stroke.push(self.cursor)
+        } else if let Some(pull) = self.ornaments.pull {
+            self.editor.drag_to(pull.place(p), false, 0.)
         } else if let Some(scrub) = &mut self.scrub {
             self.editor
                 .drag_to(scrub.advance(p.x, e.modifiers.shift), false, 0.);
@@ -1954,6 +2069,8 @@ impl Studio {
             let busy = self.editor.serif_handle_at(q, z).is_some()
                 || self.editor.serif_edge_at(q, z).is_some();
             self.hover = if busy { None } else { self.shape_at(q) };
+        } else if self.tool == Tool::Ornament {
+            self.hover_ornament()
         } else if self.tool == Tool::Width {
             let (q, z) = (self.cursor, self.camera.zoom);
             let radius = 11. / z;
@@ -1996,6 +2113,14 @@ impl Studio {
                 0.,
             );
         }
+        if let Some(pull) = self.ornaments.pull.take() {
+            self.editor.drag_to(pull.place(pt(e.position)), false, 0.)
+        }
+        if !self.ornaments.stroke.is_empty() {
+            self.finish_stroke();
+            cx.notify();
+            return;
+        }
         self.letters.selecting = false;
         self.pen.release();
         if let Some((handle, _)) = self.pairing.take() {
@@ -2034,7 +2159,14 @@ impl Studio {
             self.scrub = None;
             if !matches!(
                 self.tool,
-                Tool::Direct | Tool::Build | Tool::Pivot | Tool::Serif | Tool::Width | Tool::Text
+                Tool::Direct
+                    | Tool::Build
+                    | Tool::Pivot
+                    | Tool::Serif
+                    | Tool::Width
+                    | Tool::Text
+                    | Tool::Ornament
+                    | Tool::Pencil
             ) {
                 self.tool = Tool::Select;
             }
@@ -2150,6 +2282,9 @@ fn main() {
                 },
                 move |w, cx| {
                     let view = cx.new(|cx| Studio::new(w, cx));
+                    if review.is_none() {
+                        view.update(cx, |s, _| s.open_library())
+                    }
                     if review.is_some() {
                         view.update(cx, |s, _| {
                             s.review = review;
@@ -2170,7 +2305,7 @@ fn main() {
                         };
                         let s = view.read(cx);
                         let typed = s.editor.typing().is_some_and(|t| t.count() > 0);
-                        if (!s.editor.dirty() && !s.pen.active() && !typed) || s.close_ok {
+                        if (!s.unsaved() && !s.pen.active() && !typed) || s.close_ok {
                             return true;
                         }
                         let answer = w.prompt(

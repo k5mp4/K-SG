@@ -645,6 +645,9 @@ impl Item {
         for k in &mut self.kept {
             k.at = by * k.at
         }
+        if let Some(d) = &mut self.decor {
+            d.carry(by, motion)
+        }
     }
 }
 
@@ -903,6 +906,25 @@ impl<A: Fn(f64) -> Point, T: Fn(f64) -> Vec2> Fit<'_, A, T> {
         self.part(a, mid, depth + 1, least, out);
         self.part(mid, b, depth + 1, least, out);
     }
+}
+
+/// Curves along a moving point, given by its place and speed for 0 to 1.
+pub(crate) fn trace(
+    at: &impl Fn(f64) -> Point,
+    tangent: &impl Fn(f64) -> Vec2,
+    tolerance: f64,
+    least: u32,
+) -> Vec<PathEl> {
+    let mut out = Layer::default();
+    let fit = Fit {
+        at,
+        tangent,
+        tolerance,
+        soft: false,
+    };
+    out.push(PathEl::MoveTo(at(0.)), false);
+    fit.part(0., 1., 0, least, &mut out);
+    out.path.elements()[1..].to_vec()
 }
 
 /// Direction at an end, even where a handle has no length.

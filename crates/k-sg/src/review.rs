@@ -2,6 +2,7 @@
 //! Run with `--review [scene]` to try them by hand or `--review-capture [scene]`
 //! to save pictures. Normal editing never reads the scripts.
 use super::*;
+use crate::ornaments::{NewOrnament, OrnamentAction, Reach};
 use gpui::{
     AsyncWindowContext, HighlightStyle, Keystroke, PlatformInput, StyledText, WeakEntity, div,
     point, rgb,
@@ -68,6 +69,21 @@ enum Step {
     Font(bool, String),
     Letters(letters::LetterStep),
     Content(String),
+    Ornament(OrnamentAction),
+    /// A built-in brush by its key, as in `presets`.
+    Brush(String),
+    /// Take a file as if it was dropped on the window.
+    BrushFile(String),
+    /// Save and open the document again.
+    Reload,
+    /// Scroll the inspector down by this much.
+    Panel(f64),
+    Theme,
+    Ornaments(usize),
+    /// Visible copies of brushes on the selected path, and those with changes.
+    Copies(usize),
+    Changed(usize),
+    Brushes(usize),
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum BlendStep {
@@ -147,6 +163,8 @@ impl Scene {
                 "title" => scene.title = rest.into(),
                 "open" => scene.art = rest.into(),
                 "try" => scene.hints.push(rest.into()),
+                // web/build.ps1 leaves these scenes out of the browser version.
+                "desktop" if !demo => {}
                 "demo" => demo = true,
                 "key" => {
                     Keystroke::parse(rest).map_err(|_| fail("unknown key"))?;
@@ -436,7 +454,34 @@ impl Scene {
                     let value = rest.parse().map_err(|_| fail("value"))?;
                     steps.push(Step::SetField(field, value))
                 }
+                "ornament" => steps.push(Step::Ornament(
+                    ornament(rest).ok_or_else(|| fail("unknown ornament step"))?,
+                )),
+                // The name of the number, the ornament from 0, and the value.
+                "amount" => {
+                    let words: Vec<_> = rest.split(' ').collect();
+                    let [name, k, value] = words[..] else {
+                        return Err(fail("name place value"));
+                    };
+                    let param = amount(name).ok_or_else(|| fail("unknown number"))?;
+                    let k = k.parse().map_err(|_| fail("place"))?;
+                    let value = value.parse().map_err(|_| fail("value"))?;
+                    steps.push(Step::SetField(Field::Decor(k, param), value))
+                }
+                "brush" if presets().iter().any(|p| p.key == rest) => {
+                    steps.push(Step::Brush(rest.into()))
+                }
+                "import" => steps.push(Step::BrushFile(rest.into())),
+                "reload" => steps.push(Step::Reload),
+                "panel" => steps.push(Step::Panel(rest.parse().map_err(|_| fail("pixels"))?)),
+                "theme" => steps.push(Step::Theme),
                 "expect" => steps.push(match rest.split_once(' ') {
+                    Some(("ornaments", n)) => {
+                        Step::Ornaments(n.parse().map_err(|_| fail("count"))?)
+                    }
+                    Some(("copies", n)) => Step::Copies(n.parse().map_err(|_| fail("count"))?),
+                    Some(("changed", n)) => Step::Changed(n.parse().map_err(|_| fail("count"))?),
+                    Some(("brushes", n)) => Step::Brushes(n.parse().map_err(|_| fail("count"))?),
                     None if rest == "unchanged" => Step::Unchanged,
                     // Line breaks are written as \n.
                     Some(("text", v)) => Step::Content(v.replace("\\n", "\n")),
@@ -463,6 +508,98 @@ impl Scene {
         }
         Ok(scene)
     }
+}
+/// Buttons of the Ornament tool.
+fn ornament(text: &str) -> Option<OrnamentAction> {
+    use OrnamentAction as A;
+    let words: Vec<_> = text.split(' ').collect();
+    let place = |n: usize| words.get(n)?.parse::<usize>().ok();
+    let last = words.last()?.to_lowercase();
+    let same = |name: &str| name.replace(' ', "").eq_ignore_ascii_case(&last);
+    Some(match words[0] {
+        "width" => A::Add(NewOrnament::Width),
+        "offset" => A::Add(NewOrnament::Offset),
+        "spiral" => A::Add(NewOrnament::Spiral),
+        "branch" => A::Add(NewOrnament::Branch),
+        "symmetry" => A::Add(NewOrnament::Symmetry),
+        "choose" => A::Choose(place(1)),
+        "edit-brush" => A::Open(Reach::Brush),
+        "edit-copy" => A::Open(Reach::Copy),
+        "edit-branch" => A::Open(Reach::Branch),
+        "done" => A::Close(true),
+        "cancel" => A::Close(false),
+        "push" => A::Push,
+        "relink" => A::Spot(SpotEdit::Relink),
+        "reset" => A::Spot(SpotEdit::Reset),
+        "expand" => A::Expand,
+        "release" => A::Release,
+        "guide" => A::Guide,
+        "path" => A::Edit(DecorEdit::Bare),
+        "swap" => A::Swap,
+        "create" => A::Library(library::LibraryAction::Create),
+        "own" => A::Apply(library::BrushKey::Mine(place(1)?)),
+        "toggle" => A::Edit(DecorEdit::Toggle(place(1)?)),
+        "colors" => A::Edit(DecorEdit::Colors(place(1)?)),
+        "attach" => A::Edit(DecorEdit::Attach(place(1)?)),
+        "inherit" => A::Edit(DecorEdit::Inherit(place(1)?)),
+        "swirl" => A::Edit(DecorEdit::Swap(place(1)?, place(2)?)),
+        "curl" => A::Edit(DecorEdit::Curl(place(1)?, place(2)?)),
+        "mode" => {
+            let mode = BrushMode::ALL.into_iter().find(|m| same(m.name()))?;
+            A::Edit(DecorEdit::Mode(place(1)?, mode))
+        }
+        "side" => {
+            let side = BrushSide::ALL.into_iter().find(|s| same(s.name()))?;
+            A::Edit(DecorEdit::Side(place(1)?, side))
+        }
+        "mirror" => {
+            let kind = MirrorKind::ALL.into_iter().find(|m| same(m.name()))?;
+            A::Edit(DecorEdit::Mirror(place(1)?, kind))
+        }
+        "shape" => {
+            use RampKind as K;
+            let kinds = [
+                K::Size,
+                K::Spacing,
+                K::Rotation,
+                K::Offset,
+                K::Width,
+                K::Opacity,
+            ];
+            let kind = kinds
+                .into_iter()
+                .find(|k| k.name().eq_ignore_ascii_case(words[2.min(words.len() - 1)]))?;
+            let shape = RampShape::ALL.into_iter().find(|s| same(s.name()))?;
+            A::Edit(DecorEdit::Ramp(place(1)?, kind, Ramp::shape(shape)))
+        }
+        _ => return None,
+    })
+}
+/// A number of an ornament by its name without spaces. Those of a curl at the
+/// end have a 2 behind them.
+fn amount(name: &str) -> Option<DecorParam> {
+    let all = NewOrnament::ALL
+        .map(|n| n.make())
+        .into_iter()
+        .chain(BrushMode::ALL.map(|mode| {
+            Make::Brush(Box::new(CurveBrush {
+                mode,
+                ..Default::default()
+            }))
+        }))
+        .flat_map(|m| DecorLayer::new(m).params())
+        .flat_map(|(_, params)| params)
+        .chain([DecorParam::WidthRatio]);
+    let (name, end) = match name.strip_suffix('2') {
+        Some(name) => (name, true),
+        None => (name, false),
+    };
+    let second = |p: &DecorParam| {
+        use DecorParam::*;
+        matches!(p, Radius(1) | Turns(1) | Decay(1) | Turn(1))
+    };
+    let mut all = all.filter(|p| second(p) == end);
+    all.find(|p| p.name().replace(' ', "").eq_ignore_ascii_case(name))
 }
 /// The text of a hint and the ranges of its keys, which are written in backticks.
 fn marked(hint: &str) -> (String, Vec<std::ops::Range<usize>>) {
@@ -995,6 +1132,76 @@ impl Player<'_> {
                 Step::Content(text) => self.check(|s| {
                     let found = s.editor.letters().0.content;
                     (found != text).then(|| format!("expected the text {text}, found {found}"))
+                }),
+                Step::Ornament(a) => {
+                    let done = self.read(|s| {
+                        s.hover = None;
+                        let done = s.run_ornament(a);
+                        s.leave_tools();
+                        done
+                    });
+                    if let Some(Err(why)) = done {
+                        self.check(|_| Some(why))
+                    }
+                }
+                Step::Brush(key) => {
+                    let done = self.read(|s| {
+                        s.hover = None;
+                        let k = presets().iter().position(|p| p.key == key).unwrap();
+                        s.run_ornament(OrnamentAction::Apply(library::BrushKey::Preset(k)))
+                    });
+                    if let Some(Err(why)) = done {
+                        self.check(|_| Some(why))
+                    }
+                }
+                Step::BrushFile(name) => {
+                    self.read(|s| s.take_brush_files(&[Path::new(FOLDER).join(name)]));
+                }
+                Step::Reload => {
+                    let done = self.read(|s| {
+                        let doc = Document::decode(&s.editor.doc().encode()?)?;
+                        let (camera, tool) = (s.camera, s.tool);
+                        s.replace(doc, None);
+                        (s.camera, s.tool) = (camera, tool);
+                        Ok::<_, String>(())
+                    });
+                    if let Some(Err(why)) = done {
+                        self.check(|_| Some(why))
+                    }
+                }
+                Step::Theme => {
+                    self.read(|s| s.dark = !s.dark);
+                }
+                Step::Panel(y) => {
+                    self.read(|s| {
+                        let at = point(px(0.), px(-y as f32));
+                        s.inspector.set_offset(at)
+                    });
+                }
+                Step::Ornaments(n) => self.check(|s| {
+                    let item = s.editor.primary().map(|id| s.editor.item(id));
+                    let found = item.and_then(|i| i.decor()).map_or(0, |d| d.layers.len());
+                    (found != n).then(|| format!("expected {n} ornaments, found {found}"))
+                }),
+                Step::Copies(n) => self.check(|s| {
+                    let shown = s
+                        .editor
+                        .primary()
+                        .and_then(|id| s.editor.eval(id).decorated());
+                    let found = shown.map_or(0, |d| d.spots.iter().filter(|s| !s.hidden).count());
+                    (found != n).then(|| format!("expected {n} copies, found {found}"))
+                }),
+                Step::Changed(n) => self.check(|s| {
+                    let shown = s
+                        .editor
+                        .primary()
+                        .and_then(|id| s.editor.eval(id).decorated());
+                    let found = shown.map_or(0, |d| d.spots.iter().filter(|s| s.edited).count());
+                    (found != n).then(|| format!("expected {n} changed copies, found {found}"))
+                }),
+                Step::Brushes(n) => self.check(|s| {
+                    let found = s.editor.doc().brushes().len();
+                    (found != n).then(|| format!("expected {n} brushes, found {found}"))
                 }),
                 Step::Unchanged => self.check(|s| {
                     let r = s.review.as_ref()?;

@@ -84,6 +84,13 @@ impl Editor {
                 };
                 let sides = e.sides().iter().filter(|s| !s.area.is_empty());
                 let rect = sides.fold(rect, |r, s| r.union(s.area.bounding_box()));
+                let ornaments = e.ornaments(i).map(|b| b.bounds);
+                let bare = i.decor().is_some_and(|d| d.bare);
+                let rect = if bare {
+                    ornaments.reduce(|a, b| a.union(b)).unwrap_or(rect)
+                } else {
+                    ornaments.fold(rect, |r, b| r.union(b))
+                };
                 extent = Some(extent.map_or(rect, |e| e.union(rect)));
                 ids.push(i.id);
             }
@@ -120,10 +127,11 @@ impl Editor {
             }
             open = around;
             let i = self.item(id);
-            if i.fill.is_none() && i.stroke.is_none() {
+            let e = self.eval(id);
+            let decor = e.decor.as_ref().filter(|_| merged.is_none());
+            if i.fill.is_none() && i.stroke.is_none() && decor.is_none() {
                 continue;
             }
-            let e = self.eval(id);
             let (fill_area, stroke_area) = match e.unmasked.as_deref() {
                 Some([fill, stroke]) => (fill, stroke),
                 None => (&e.fill_area, &e.stroke_area),
@@ -157,36 +165,62 @@ impl Editor {
             let fill = fill_area
                 .as_ref()
                 .map_or(i.fill, |p| (!p.is_empty()).then_some(i.fill).flatten());
-            let mut emit = |p: &BezPath, f: Option<u32>, alpha: f64, s: Option<u32>| {
-                if p.is_empty() || (f.is_none() && s.is_none()) {
-                    return;
-                }
-                let path = shift * p;
-                write!(out,"\n  <path d=\"{}\" fill=\"{}\" fill-rule=\"evenodd\" stroke=\"{}\" stroke-width=\"{}\" fill-opacity=\"{}\" stroke-opacity=\"{}\" stroke-linecap=\"{}\" stroke-linejoin=\"{}\"/>",path.to_svg(),paint(f),paint(s),i.width,alpha,a.stroke_alpha,cap,join).unwrap();
-            };
-            if merged.is_none() && fill_area.is_none() {
-                for s in &e.relief {
-                    emit(&s.area, i.fill.map(|c| s.color(c)), a.fill_alpha, None)
-                }
+            // The path itself, and again wherever symmetry shows it.
+            let mut places = vec![Affine::IDENTITY];
+            places.extend(decor.iter().flat_map(|d| d.twins.iter().copied()));
+            if i.decor().is_some_and(|d| d.bare) {
+                places.clear()
             }
-            if outline.is_some() {
-                if i.fill.is_some() {
-                    emit(shape, i.fill, a.fill_alpha, raw_stroke);
+            for place in places {
+                let shift = shift * place;
+                let mut emit = |p: &BezPath, f: Option<u32>, alpha: f64, s: Option<u32>| {
+                    if p.is_empty() || (f.is_none() && s.is_none()) {
+                        return;
+                    }
+                    let path = shift * p;
+                    write!(out,"\n  <path d=\"{}\" fill=\"{}\" fill-rule=\"evenodd\" stroke=\"{}\" stroke-width=\"{}\" fill-opacity=\"{}\" stroke-opacity=\"{}\" stroke-linecap=\"{}\" stroke-linejoin=\"{}\"/>",path.to_svg(),paint(f),paint(s),i.width,alpha,a.stroke_alpha,cap,join).unwrap();
+                };
+                if merged.is_none() && fill_area.is_none() {
+                    for s in &e.relief {
+                        emit(&s.area, i.fill.map(|c| s.color(c)), a.fill_alpha, None)
+                    }
+                }
+                if outline.is_some() {
+                    if i.fill.is_some() {
+                        emit(shape, i.fill, a.fill_alpha, raw_stroke);
+                    } else {
+                        emit(shape, i.stroke, a.stroke_alpha, None);
+                        continue;
+                    }
+                } else if let Some(area) = fill_area {
+                    emit(area, fill, a.fill_alpha, None);
+                    emit(e.outline(), None, 1., raw_stroke);
                 } else {
-                    emit(shape, i.stroke, a.stroke_alpha, None);
-                    continue;
+                    emit(e.outline(), fill, a.fill_alpha, raw_stroke);
                 }
-            } else if let Some(area) = fill_area {
-                emit(area, fill, a.fill_alpha, None);
-                emit(e.outline(), None, 1., raw_stroke);
-            } else {
-                emit(e.outline(), fill, a.fill_alpha, raw_stroke);
+                if stroke_fx && let Some(area) = stroke_area {
+                    emit(area, i.stroke, a.stroke_alpha, None);
+                }
+                if one_sided && i.stroke.is_some() {
+                    emit(&stroke_shape(i, shape), i.stroke, a.stroke_alpha, None);
+                }
             }
-            if stroke_fx && let Some(area) = stroke_area {
-                emit(area, i.stroke, a.stroke_alpha, None);
-            }
-            if one_sided && i.stroke.is_some() {
-                emit(&stroke_shape(i, shape), i.stroke, a.stroke_alpha, None);
+            if let Some(d) = decor.filter(|d| !d.pieces.is_empty()) {
+                write!(out, "\n  <g id=\"ornament{id}\">").unwrap();
+                for p in &d.pieces {
+                    let path = (shift * &p.path).to_svg();
+                    write!(
+                        out,
+                        "\n    <path d=\"{path}\" fill=\"{}\" fill-rule=\"evenodd\"",
+                        paint(Some(p.color))
+                    )
+                    .unwrap();
+                    if p.alpha < 1. {
+                        write!(out, " fill-opacity=\"{}\"", p.alpha).unwrap()
+                    }
+                    out.push_str("/>")
+                }
+                out.push_str("\n  </g>")
             }
         }
         for _ in open {

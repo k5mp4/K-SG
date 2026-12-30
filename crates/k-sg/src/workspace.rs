@@ -426,8 +426,10 @@ impl Studio {
             (Tool::Pivot, PIVOT, "Shift R"),
             (Tool::Serif, SERIF, "Shift S"),
             (Tool::Width, WIDTH, "W"),
+            (Tool::Ornament, ORNAMENT, "Shift F"),
             (Tool::Pan, HAND, "H"),
             (Tool::Pen, PEN, "P"),
+            (Tool::Pencil, PENCIL, "N"),
             (Tool::Text, TEXT, "T"),
             (Tool::Frame, FRAME, "F"),
             (Tool::Radial, RADIAL, "S"),
@@ -480,7 +482,7 @@ mod tests {
         for key in [
             DIRECT, PEN, CURVE, EYE, CLOSED, RAISE, LOWER, DUPLICATE, DOWN, UP, NEXT, STACK,
             POINTER, FRAME, RECT, ELLIPSE, RADIAL, SUPER, HAND, UNDO, REDO, EXPORT, THEME, GRID,
-            SNAP, LOGO, BUILD, PIVOT, SERIF, MASK, METABALL, PART,
+            SNAP, LOGO, BUILD, PIVOT, SERIF, MASK, METABALL, PART, ORNAMENT, PENCIL, STAR, RESET,
         ]
         .into_iter()
         .chain(PRESETS.map(Tool::name))

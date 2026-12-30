@@ -1,0 +1,45 @@
+title 曲線に飾りを並べる
+open ornament.svg
+desktop
+try `Shift F` を押して曲線をクリックします。右の Brushes で Leaf をクリックすると、葉が並びます。
+try 四角いハンドルで大きさ、丸いハンドルで向き、金色の輪で間隔とパスからの距離を変えます。
+try 葉を1枚クリックしてドラッグします。その葉だけがオレンジになり、位置が変わります。`Delete` で消せます。
+try `A` を押して曲線の点を動かします。葉は曲線に付いて動き、個別の変更も残ります。
+try `Ctrl Z` を何度か押して、1操作ずつ戻ることを確かめます。
+demo
+step 1
+key shift-f
+click 400 260
+shot 1-tool
+say 右の Brushes から Leaf を選ぶと、曲線に沿って葉が並びます
+brush leaf
+expect ornaments 1
+shot 2-leaves
+step 2
+say 大きさや間隔は、数値でも変えられます
+amount size 0 64
+amount spacing 0 46
+ornament shape 0 size swell
+shot 3-size
+step 3
+say 1枚だけをクリックして動かします
+amount offset 0 0
+panel 0
+down 262 150
+drag 262 105
+up
+expect changed 1
+shot 4-one-copy
+step 4
+say 曲線を変えても、飾りと個別の変更は付いてきます
+key a
+down 400 260
+drag 420 330
+up
+expect changed 1
+shot 5-curve
+step 5
+key ctrl-z
+key ctrl-z
+expect changed 0
+shot 6-undo

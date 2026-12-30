@@ -37,6 +37,10 @@ pub const SERIF: &str = "M2 6C6 6 8 7 8 12V21H16V12C16 7 18 6 22 6L20 3H4Z";
 pub const WIDTH: &str =
     "M3 12C6 4 10 4 12 10C14 16 18 16 21 12M3 12C6 20 10 20 12 14C14 8 18 8 21 12M9 4V20M15 8V16";
 pub const TEXT: &str = "M4 7V4H20V7M12 4V20M8.5 20H15.5";
+pub const ORNAMENT: &str = "M3 21C6 12 12 7 21 5M9 13C5 12 4 8 6 4C10 6 11 9 9 13M13 9C12 5 14 2 18 1C19 5 17 8 13 9M11 11C14 11 17 13 18 17C14 18 11 15 11 11";
+pub const PENCIL: &str = "M3 21L5 15L16 4L20 8L9 19ZM13.5 6.5L17.5 10.5";
+pub const STAR: &str = "M12 2L15 9L22 9.5L16.5 14L18.5 21L12 17L5.5 21L7.5 14L2 9.5L9 9Z";
+pub const RESET: &str = "M5 4V10H11M5.5 10A8 8 0 1 1 4.5 14";
 pub const LOGO: &str = "M2 2H8V22H2ZM9 12L16 2H23L16 12L23 22H16Z";
 /// GPUI rasterizes these static glyphs once per size and DPI into its sprite atlas.
 pub struct Icons;
@@ -52,7 +56,7 @@ impl gpui::AssetSource for Icons {
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || " .,-".contains(c))
         {
-            (key.to_string(), matches!(key, LOGO | POINTER))
+            (key.to_string(), matches!(key, LOGO | POINTER | STAR))
         } else {
             return Ok(None);
         };

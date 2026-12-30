@@ -14,6 +14,7 @@ pub use deform::{Deformer, Effect, Param, Side};
 mod fillet;
 pub(crate) use fillet::LineCorner;
 pub use fillet::{RoundCorner, RoundGrip};
+mod decor;
 mod diagnose;
 mod document;
 mod editor;
@@ -23,10 +24,18 @@ mod path_tools;
 mod planar;
 mod recipe;
 mod relations;
+pub(crate) use decor::Shown;
+pub use decor::{
+    Batch, Branch, Brush, BrushMode, BrushSide, Brushes, CurveBrush, CurveSample, Decor,
+    DecorLayer, DecorParam, Decorated, Edit, Imported, Library, LibraryBrush, LiveSymmetry, Make,
+    MirrorKind, OffsetLines, Piece, Plan, Preset, Profile, Rail, Ramp, RampKind, RampShape,
+    RampStop, Spiral, SpiralEnd, Spot, SpotStop, WidthLine, import_brush, presets,
+};
 pub use diagnose::{Problem, ProblemKind, Report};
 pub use parts::{Part, Parts, Placed, Swatch};
 pub use path_tools::{curvature_comb, open_gaps};
 pub use relations::{Mark, RelationKind, Strength, Tie};
+mod freehand;
 mod simplify;
 mod skeleton;
 pub(crate) use skeleton::Skeleton;
@@ -39,6 +48,7 @@ mod tips;
 mod track;
 pub(crate) use track::Track;
 mod tunni;
+pub use freehand::freehand;
 pub use simplify::anchor_count;
 pub use smooth::{Continuity, Junction, junctions};
 pub use snap::Guide;

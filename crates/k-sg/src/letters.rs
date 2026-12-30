@@ -167,6 +167,11 @@ pub struct Letters {
     /// Fonts that are not installed.
     gone: HashSet<(String, String)>,
 }
+impl From<String> for Entry {
+    fn from(text: String) -> Self {
+        Self { text, marked: 0 }
+    }
+}
 impl Entry {
     fn put(&mut self, text: &str, marked: bool) {
         self.text.truncate(self.text.len() - self.marked);

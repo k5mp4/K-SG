@@ -1,0 +1,82 @@
+title 手描きの線を曲線にして飾る
+open ornament.svg
+desktop
+try `N` を押し、キャンバスをドラッグして自由に描きます。離すと、点の少ない曲線になります。
+try 描き始めの位置に戻ってから離すと、閉じた形になります。
+try `Shift F` を押し、Stroke の Calligraphy か Geometric の Beads をクリックします。
+demo
+step 1
+key n
+down 119 110
+drag 134 98
+drag 149 86
+drag 162 79
+drag 177 71
+drag 192 70
+drag 206 71
+drag 220 76
+drag 235 86
+drag 249 97
+drag 263 110
+drag 278 125
+drag 291 138
+drag 306 152
+drag 320 163
+drag 335 170
+drag 348 174
+drag 363 174
+drag 378 168
+drag 391 161
+drag 407 151
+drag 420 139
+drag 434 127
+drag 448 116
+drag 463 106
+drag 478 99
+drag 492 94
+drag 506 92
+drag 521 97
+shot 1-drawing
+up
+expect shapes 2
+shot 2-curve
+step 2
+down 711 430
+drag 707 443
+drag 695 455
+drag 680 461
+drag 668 467
+drag 656 470
+drag 647 475
+drag 636 485
+drag 623 490
+drag 606 493
+drag 590 490
+drag 579 481
+drag 573 467
+drag 573 451
+drag 576 439
+drag 576 430
+drag 576 419
+drag 572 409
+drag 572 395
+drag 579 379
+drag 590 369
+drag 606 366
+drag 623 369
+drag 637 376
+drag 647 385
+drag 656 390
+drag 668 394
+drag 681 397
+drag 695 405
+drag 705 416
+drag 711 429
+up
+expect shapes 3
+shot 3-closed
+step 3
+key shift-f
+click 263 110
+brush calligraphy
+shot 4-calligraphy

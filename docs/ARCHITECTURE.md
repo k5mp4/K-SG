@@ -218,6 +218,24 @@ Pen はワールド座標の点と接線を持つ下書き。入力途中の見�
 - Extrude の側面は `Evaluated.relief` に、マスクで切った後の側面は `clipped` に持ち、`sides()` で読む。塗りの後ろに描き、範囲、ヒット判定、範囲選択、SVG に含める。塗りが半透明のときは、前面に隠れる部分を取り除く。Pathfinder の Fill とメタボールの中では描かない。
 - 4つの点の表示は `Editor.pinned` が選択と一覧の番号を持つ。保存も履歴への記録もしない。後ろに別の変形があるとき、点は Corner pin 自体の結果の位置に表示する。
 
+## Ornament
+
+パスに沿った装飾。`Item.decor` が `Decor` を持ち、空なら保存しない。元のパスは変えず、`decor/show.rs` が元のパスと設定から毎回作り直す。
+
+- `Decor.layers` は下から順の一覧で、1つが `Make`（Width profile、Offset curve、Spiral、Curve brush、Branch、Live symmetry）を1つ持つ。`Decor.bare` は元のパスの塗りと線を描かないかどうか。装飾の元になる曲線は、Effects をかけた後の輪郭。
+- 曲線上の位置は `decor/rail.rs` の `Rail` だけが答える。弧長の表を1度作り、`CurveSample` として位置、接線、法線、曲率、弧長、全長に対する割合を返す。ブラシの配置、太さ、平行線、渦、枝、キャンバスのハンドルがすべてこれを使うので、頂点の偏りや曲率で間隔が変わらない。
+- 太さ、大きさ、間隔、回転、距離、不透明度の変化は `Ramp`（位置と値の点の並び）で表す。右パネルの Curves は、どの項目でも同じ編集画面を使う。
+- 線の輪郭は `decor/ribbon.rs` が作る。中心線から左右にずらした曲線を三次ベジェで近似し、誤差を超えた区間だけを半分に分ける。Expand の頂点数が増えにくいのはこのため。
+- ブラシは、塗られた領域の並びとアンカーポイントからなる `Brush`。`Document` が使っているブラシを ID で持ち、装飾は ID で参照する。ファイルだけで同じ見た目になり、ライブラリがない環境でも開ける。組み込みの27種類も同じ `Brush` で、専用の描画はない。
+- 個別の変更は `CurveBrush` が、輪郭の番号と、その中での順番と左右を合わせた `slot` をキーに持つ。曲線の形を変えても同じ順番のコピーに残る。Count や Spacing で減ったコピーの変更は、数を戻すと再び現れる。
+- Live symmetry は、それより下のすべての装飾と元のパスを写す。元のパスの写しだけは線のまま描くことがある。それ以外はすべて塗りの領域になる。
+- 描画は、色と不透明度が同じ領域を `Batch` にまとめる。k-sg は Batch ごとにメッシュを保持し、パンと拡大では作り直さない。
+- ブラシ、1つのコピー、枝の形の編集（bench）では、その形だけを入れた別の `Editor` を `open_bench` で作り、画面の Editor と入れ替える。Pen、Direct selection、Pathfinder などをそのまま使える。変更のたびに `show_bench` が元のドキュメントへ仮の結果を渡し、`close_bench` が履歴を1件だけ増やす。
+- `decor/import.rs` はブラシ用の SVG の読み込み。ドキュメントの読み込みと違い、扱えない要素は飛ばして名前を返す。script は実行せず、外部のファイルや URL は読まない。塗りと線は偶奇規則の領域に変換する。
+- `decor/library.rs` は利用者のブラシと保存した Curves。`%APPDATA%/K-SG/brushes.json` に置き、書き出した `.ksgbrush` も同じ形式。k-sg の library.rs は、別のウィンドウがファイルを変えていたら、読み直してから変更を加える。
+- 手描きの線は `freehand.rs` が、角を見つけてから、その間を少ない三次ベジェで近似する。
+- 1つのパスに装飾24個、コピー2,000個、領域60,000個まで。
+
 ## Serif
 
 - Spacing は半径の減衰率に掛ける倍率。緑の点を半径方向に射影し、Arch は一次式、Log は対数で開始時の半径から倍率を逆算する。旧データの `pitch_offset` は 0（倍率 1）。Arc width は 0 のとき Width を引き継ぎ、指定時は巻き始めから五次式で太さを移行する。
@@ -290,7 +308,7 @@ k-sg-core の example playground を cdylib として WASM にビルドする。
 - playground/letters.rs は文字の入力を受け持つ。書体のファイルは font が確保した領域に書き、addFont で登録する。必要な書体がまだないときは wait で名前を返し、web/public/app.js が web/public/fonts.js で読んでからやり直す。
 - web/public/typing.js は、見えない textarea に入力中の文字と選択範囲を写す。日本語入力や貼り付けでブラウザが textarea を書き換えたら、違う部分を Editor に渡し、結果を textarea に戻す。変換中は textarea を書き換えない。書体を待つ間も textarea にフォーカスを置き、読み込みが済んだら確定済みの文字と変換中の範囲を分けて Editor に渡す。
 - overlay は、ポインターの位置とドラッグの状態に応じて重ねる表示（Shape builder の領域、回転の矢印、G / S / R の値、連動の範囲、Part のコピーなど）を返す。ドキュメントは変更しない。
-- web/build.ps1 は reviews の台本と、台本が開く図形を web/public/scenes.json にまとめる。web/public/review.js が台本を読み、app.js のポインターとキーの処理に合成した入力を渡して再生する。合成した入力は処理を直接呼び、DOM のイベントとしては流さない。Demo 中に本物の pointerdown、wheel、keydown が届くと、window のキャプチャ段階で再生とドラッグを取り消し、同じイベントを通常の処理に渡す。止めた再生の続きは、待ち時間の後に再開しない。準備中は本物の入力を無視する。場面は scene で開き、expect は count で確かめる。
+- web/build.ps1 は reviews の台本（`desktop` の行があるものを除く）と、台本が開く図形を web/public/scenes.json にまとめる。web/public/review.js が台本を読み、app.js のポインターとキーの処理に合成した入力を渡して再生する。合成した入力は処理を直接呼び、DOM のイベントとしては流さない。Demo 中に本物の pointerdown、wheel、keydown が届くと、window のキャプチャ段階で再生とドラッグを取り消し、同じイベントを通常の処理に渡す。止めた再生の続きは、待ち時間の後に再開しない。準備中は本物の入力を無視する。場面は scene で開き、expect は count で確かめる。
 - web/public/feedback.js はページの要素の複製を SVG の foreignObject に入れて画像にする。画面共有の許可は求めない。作れないブラウザではキャンバスだけを画像にする。web/public/marks.js は画像の上に手書き、円、矢印を重ねる。印は画像の画素の座標で持ち、変更のたびに元の画像から描き直す。拡大は canvas の CSS の transform だけで行い、印の座標には影響しない。画像は拡大に備えて表示の2倍（幅2880画素まで）で作る。送るときは幅1600画素までに縮め、拡大して印を付けたときだけ細部が見えるように元の大きさで送る。950,000バイトを超えたら、収まるまで縮める。送るときに印を含めて1枚の PNG にするので、Worker と D1 は印の有無を区別しない。
 - 画面の文は、台本と編集エンジンの通知も含めて日本語で書く。英語は web/public/en.js に、日本語の原文をキーにして置く。web/public/lang.js の t() が表示の直前に置き換えるので、編集エンジンと GPUI 版は言語を扱わない。値を含む文は {} で書く。訳がない文は日本語のまま出る。web/lang.test.mjs は原文と訳を照合し、漏れと使われていない訳を見つける。感想と一緒に送る場面の題名は、集計しやすいように日本語のままにする。
 - web/worker.js は Cloudflare Workers で動き、POST /feedback を D1 の feedback 表に1件1行で保存する。画面のファイルは web/public から静的アセットとして直接配信され、Worker を通らない。表の定義は web/migrations、設定は web/wrangler.jsonc に置く。

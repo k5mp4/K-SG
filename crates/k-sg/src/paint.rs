@@ -3,7 +3,8 @@ use gpui::{
     App, BorderStyle, Bounds, ContentMask, PathBuilder, Pixels, TextRun, Window, fill, font,
     outline, point, px, quad, rgb, rgba, size,
 };
-use k_sg_core::{BezPath, PathEl};
+use k_sg_core::{Batch, BezPath, PathEl};
+use std::sync::Arc;
 
 pub(crate) fn grade_color(grade: Continuity, dark: bool) -> u32 {
     match (grade, dark) {
@@ -35,16 +36,47 @@ pub(crate) fn bounds(r: Rect) -> Bounds<Pixels> {
         size(px(r.width() as f32), px(r.height() as f32)),
     )
 }
+/// An ornament, what the window paints for it, and the last frame that did.
+type Mesh = (Arc<Batch>, Option<gpui::Path<Pixels>>, u64);
 #[derive(Default)]
 pub struct Cache {
     view: Option<(Camera, Point)>,
     meshes: std::collections::HashMap<(Id, bool), (BezPath, f64, gpui::Path<Pixels>)>,
+    /// Ornaments by their address, and the frame that used them last.
+    batches: std::collections::HashMap<usize, Mesh>,
+    frame: u64,
 }
 impl Cache {
     fn begin(&mut self, camera: Camera, center: Point) {
         if self.view != Some((camera, center)) {
             self.meshes.clear();
+            self.batches.clear();
             self.view = Some((camera, center));
+        }
+        // Whatever the last frame did not show is out of view or out of date.
+        let last = self.frame;
+        self.batches.retain(|_, b| b.2 == last);
+        self.frame += 1
+    }
+    fn ornament(
+        &mut self,
+        w: &mut Window,
+        batch: &Arc<Batch>,
+        map: impl Fn(Point) -> Point,
+        zoom: f64,
+    ) {
+        let frame = self.frame;
+        let known = self
+            .batches
+            .entry(Arc::as_ptr(batch) as usize)
+            .or_insert_with(|| {
+                let mesh = build(&batch.path, map, batch.line.map(|v| v * zoom));
+                (batch.clone(), mesh, frame)
+            });
+        known.2 = frame;
+        if let Some(mesh) = &known.1 {
+            let alpha = (batch.alpha * 255.).round() as u32;
+            w.paint_path(mesh.clone(), rgba((batch.color << 8) | alpha))
         }
     }
     fn draw(
@@ -249,10 +281,11 @@ impl Studio {
             f32::from(b.size.height) as f64,
         );
         let view = Rect::from_center_size(cam.center, ((size.x + 80.) / z, (size.y + 80.) / z));
-        let theme = self.theme();
+        let theme = self.ground();
         w.with_content_mask(Some(ContentMask { bounds: b }), |w| {
             let ed = &self.editor;
             self.cache.begin(cam, center);
+            self.draw_backdrop(w, map);
             let visible = ed.visible(view);
             if self.grid {
                 // Opaque frames cover the dots underneath. Only inspect a bounded set.
@@ -330,7 +363,9 @@ impl Studio {
                     |w| {
                         let tint =
                             |c: u32, alpha: f64| rgba((c << 8) | (alpha * 255.).round() as u32);
-                        if let Some(c) = i.fill {
+                        // Only the ornaments of a guide are painted.
+                        let bare = i.decor().is_some_and(|d| d.bare);
+                        if let Some(c) = i.fill.filter(|_| !bare) {
                             for (k, side) in e.sides().iter().enumerate() {
                                 if !side.area.is_empty() {
                                     let ink = tint(side.color(c), i.appearance.fill_alpha);
@@ -370,7 +405,7 @@ impl Studio {
                                 _ => self.cache.draw(w, id, &e.path, map, None, ink),
                             }
                         }
-                        if let Some(c) = i.stroke {
+                        if let Some(c) = i.stroke.filter(|_| !bare) {
                             let ink = tint(c, i.appearance.stroke_alpha);
                             if let Some(area) = &e.stroke_area {
                                 // Document IDs use the low 60 bits. Reserve a separate fill mesh for outlines.
@@ -380,6 +415,11 @@ impl Studio {
                             } else {
                                 self.cache
                                     .draw(w, id, e.outline(), map, Some(i.width * z), ink)
+                            }
+                        }
+                        for b in e.ornaments(i) {
+                            if b.bounds.overlaps(view) {
+                                self.cache.ornament(w, b, map, z)
                             }
                         }
                         if hovered.contains(&id) && !ed.selected().contains(&id) && !ed.dragging() {
@@ -434,6 +474,14 @@ impl Studio {
             }
             if self.tool == Tool::Text {
                 self.draw_letters(w, map);
+                return;
+            }
+            if self.tool == Tool::Ornament {
+                self.draw_ornament(w, cx, map);
+                return;
+            }
+            if self.tool == Tool::Pencil {
+                self.draw_stroke(w, map);
                 return;
             }
             if matches!(
@@ -529,7 +577,7 @@ impl Studio {
                         let color = if conflict {
                             0xd51b50
                         } else {
-                            grade_color(j.continuity, self.dark)
+                            grade_color(j.continuity, self.night())
                         };
                         let d = if locked { 20. } else { 16. };
                         // The heavy ring plus a separate square marks a persisted lock.
@@ -868,7 +916,7 @@ impl Studio {
                 }
                 self.draw_rings(w, cx, map);
                 if ed.scope().is_none() && !ed.morph_kinks().is_empty() {
-                    let color = if self.dark { 0xff7684 } else { 0xd51b50 };
+                    let color = if self.night() { 0xff7684 } else { 0xd51b50 };
                     for kink in ed.morph_kinks() {
                         let p = map(kink.at);
                         w.paint_quad(quad(
@@ -920,7 +968,7 @@ impl Studio {
 /// Colors of the two ends of a side, on the canvas and in the inspector.
 pub(crate) const SERIF_ENDS: [u32; 2] = [0xd97e00, 0x5566e8];
 /// The handle of a corner that can be rounded.
-fn ring(w: &mut Window, center: Point, size: f64) {
+pub(crate) fn ring(w: &mut Window, center: Point, size: f64) {
     w.paint_quad(quad(
         bounds(Rect::from_center_size(center, (size, size))),
         px(9.),
@@ -930,7 +978,7 @@ fn ring(w: &mut Window, center: Point, size: f64) {
         BorderStyle::Solid,
     ))
 }
-fn tag(w: &mut Window, cx: &mut App, p: Point, text: String) {
+pub(crate) fn tag(w: &mut Window, cx: &mut App, p: Point, text: String) {
     let width = 24. + text.chars().count() as f64 * 6.8;
     let area = Rect::from_origin_size(p, (width, 24.));
     w.paint_quad(fill(bounds(area), rgb(0x332c21)).corner_radii(px(5.)));
@@ -954,7 +1002,7 @@ pub(crate) fn flag(w: &mut Window, cx: &mut App, p: Point, text: String, color: 
     w.paint_quad(fill(bounds(area), rgb(color)).corner_radii(px(5.)));
     let _ = line.paint(pos(area.origin() + Vec2::new(8., 2.)), px(18.), w, cx);
 }
-fn marker(w: &mut Window, p: Point, round: bool, active: bool, accent: u32) {
+pub(crate) fn marker(w: &mut Window, p: Point, round: bool, active: bool, accent: u32) {
     let size = if active { 10. } else { 8. };
     let (inside, edge) = if active || round {
         (accent, 0xffffff)
@@ -1015,7 +1063,7 @@ fn kind_marker(w: &mut Window, p: Point, kind: AnchorKind, active: bool, accent:
     path(w, &shape, |p| p, Some(1.7), edge)
 }
 /// A round pin that stands out from the square handles of a box.
-fn marker_sized(w: &mut Window, p: Point, size: f64, active: bool, accent: u32) {
+pub(crate) fn marker_sized(w: &mut Window, p: Point, size: f64, active: bool, accent: u32) {
     let (inside, edge) = if active {
         (accent, 0xffffff)
     } else {
@@ -1107,7 +1155,7 @@ impl Studio {
             return;
         };
         if self.guides {
-            let ink = if self.dark { 0x6fb7ff } else { 0x1177cc };
+            let ink = if self.night() { 0x6fb7ff } else { 0x1177cc };
             for &p in &report.extremes {
                 let p = map(p);
                 let mut cross = BezPath::new();
@@ -1155,9 +1203,9 @@ impl Studio {
             let p = map(problem.at);
             let chosen = self.problem == Some(k);
             let ink = if problem.kept {
-                self.theme().muted
+                self.ground().muted
             } else {
-                problem_color(problem.kind, self.dark)
+                problem_color(problem.kind, self.night())
             };
             let d = if chosen { 30. } else { 22. };
             w.paint_quad(quad(
@@ -1209,7 +1257,7 @@ impl Studio {
         }
     }
     fn draw_serifs(&self, w: &mut Window, cx: &mut App, map: impl Fn(Point) -> Point + Copy) {
-        let theme = self.theme();
+        let theme = self.ground();
         let (ed, z) = (&self.editor, self.camera.zoom);
         // The sides belong to the source.
         for &id in ed.selected() {
@@ -1315,7 +1363,7 @@ impl Studio {
         }
     }
     fn draw_widths(&self, w: &mut Window, cx: &mut App, map: impl Fn(Point) -> Point + Copy) {
-        let (ed, z, theme) = (&self.editor, self.camera.zoom, self.theme());
+        let (ed, z, theme) = (&self.editor, self.camera.zoom, self.ground());
         let radius = 11. / z;
         let idle = !ed.dragging() && self.pan.is_none() && self.pointing();
         let active_drag = ed.active_width_handle();

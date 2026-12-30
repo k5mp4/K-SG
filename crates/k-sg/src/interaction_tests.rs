@@ -1205,6 +1205,193 @@ fn letter_events(view: &gpui::Entity<Studio>, w: &mut Window, cx: &mut App) {
     assert!(view.read(cx).tool == Tool::Select)
 }
 
+/// Ornaments on the canvas: grips, single copies, both benches and the pencil.
+fn ornament_events(view: &gpui::Entity<Studio>, w: &mut Window, cx: &mut App) {
+    use ornaments::{OrnamentAction, Reach};
+    let mut e = Editor::default();
+    let path = BezPath::from_svg("M0 0.5C0.3 -0.2 0.7 1.2 1 0.5").unwrap();
+    let mut item = Item::new(Kind::Path(path), Rect::new(0., 0., 600., 200.), INK);
+    (item.fill, item.stroke) = (None, Some(INK));
+    e.insert(vec![item], Vec2::ZERO);
+    e.snap = false;
+    e.smart = false;
+    let leaf = presets().iter().find(|p| p.key == "leaf").unwrap().brush();
+    e.add_brush(&leaf).unwrap();
+    view.update(cx, |s, _| {
+        s.editor = e;
+        s.tool = Tool::Ornament;
+        s.fit(false);
+    });
+    let key = |k: &str, w: &mut Window, cx: &mut App| {
+        w.dispatch_keystroke(gpui::Keystroke::parse(k).unwrap(), cx);
+    };
+    let send = |p: Point, what: &str, w: &mut Window, cx: &mut App| {
+        view.update(cx, |s, cx| {
+            let p = s.view.center() + s.camera.screen(p).to_vec2();
+            let position = point(px(p.x as f32), px(p.y as f32));
+            let button = MouseButton::Left;
+            let alt = gpui::Modifiers {
+                alt: true,
+                ..Default::default()
+            };
+            match what {
+                "move" => s.motion(
+                    &MouseMoveEvent {
+                        position,
+                        pressed_button: Some(button),
+                        modifiers: Default::default(),
+                    },
+                    w,
+                    cx,
+                ),
+                "up" => s.up(
+                    &MouseUpEvent {
+                        button,
+                        position,
+                        modifiers: Default::default(),
+                        click_count: 1,
+                    },
+                    w,
+                    cx,
+                ),
+                _ => s.down(
+                    &MouseDownEvent {
+                        button,
+                        position,
+                        click_count: if what == "down" { 1 } else { 2 },
+                        modifiers: if what == "alt" {
+                            alt
+                        } else {
+                            Default::default()
+                        },
+                        ..Default::default()
+                    },
+                    w,
+                    cx,
+                ),
+            }
+        })
+    };
+    let doc = |cx: &App| view.read(cx).editor.doc().clone();
+    let changes = |cx: &App| {
+        let e = &view.read(cx).editor;
+        let shown = e.eval(e.primary().unwrap()).decorated().unwrap();
+        shown.spots.iter().filter(|s| s.edited).count()
+    };
+    // One press, a pull that Escape takes back, and one that Undo takes back.
+    let drag = |from: Point, w: &mut Window, cx: &mut App| {
+        let before = doc(cx);
+        send(from, "down", w, cx);
+        send(from + Vec2::new(20., 30.), "move", w, cx);
+        assert_ne!(doc(cx), before);
+        key("escape", w, cx);
+        assert_eq!(doc(cx), before);
+        send(from, "up", w, cx);
+        send(from, "down", w, cx);
+        send(from + Vec2::new(10., 10.), "move", w, cx);
+        send(from + Vec2::new(20., 30.), "up", w, cx);
+        assert_ne!(doc(cx), before);
+        key("ctrl-z", w, cx);
+        assert_eq!(doc(cx), before);
+    };
+    let size = {
+        let s = view.read(cx);
+        let mut grips = s.editor.decor_grips(s.camera.zoom).into_iter();
+        grips.find(|g| g.handle == DecorHandle::Size).unwrap().at
+    };
+    drag(size, w, cx);
+    // The middle of a copy that has no grips of its own.
+    let body = {
+        let s = view.read(cx);
+        let id = s.editor.primary().unwrap();
+        let spots = &s.editor.eval(id).decorated().unwrap().spots;
+        let spot = &spots[spots.len() / 2];
+        let mut line = (0..=40).map(|k| spot.anchor.lerp(spot.tip, f64::from(k) / 40.));
+        let slot = spot.slot;
+        line.rfind(|p| {
+            let hit = s.editor.spot_at(*p, s.camera.zoom);
+            hit.is_some_and(|(_, found, _)| found == slot)
+                && !s
+                    .editor
+                    .decor_grips(1.)
+                    .iter()
+                    .any(|g| g.at.distance(*p) < 14.)
+        })
+        .expect("a copy without a body")
+    };
+    drag(body, w, cx);
+    // The brush itself: a double click, a point, and Ctrl Enter.
+    let before = doc(cx);
+    let anchor = |cx: &App| {
+        let e = &view.read(cx).editor;
+        let k = e.curve_id().unwrap();
+        e.eval(k).path.elements()[1].end_point().unwrap()
+    };
+    let alter = |w: &mut Window, cx: &mut App| {
+        assert!(view.read(cx).tool == Tool::Direct);
+        let p = anchor(cx);
+        send(p, "down", w, cx);
+        send(p + Vec2::new(9., -14.), "move", w, cx);
+        send(p + Vec2::new(9., -14.), "up", w, cx);
+        assert!(anchor(cx).distance(p) > 5.)
+    };
+    send(body, "double", w, cx);
+    send(body, "up", w, cx);
+    assert!(view.read(cx).benched_brush());
+    alter(w, cx);
+    key("ctrl-enter", w, cx);
+    assert!(!view.read(cx).benched());
+    assert_ne!(doc(cx).brushes(), before.brushes());
+    assert_eq!(changes(cx), 0);
+    key("ctrl-z", w, cx);
+    assert_eq!(doc(cx), before);
+    // Only this copy.
+    send(body, "alt", w, cx);
+    send(body, "up", w, cx);
+    assert!(view.read(cx).benched() && !view.read(cx).benched_brush());
+    alter(w, cx);
+    key("ctrl-enter", w, cx);
+    assert_eq!(doc(cx).brushes(), before.brushes());
+    assert_eq!(changes(cx), 1);
+    key("ctrl-z", w, cx);
+    assert_eq!(doc(cx), before);
+    // Cancel leaves nothing behind.
+    view.update(cx, |s, _| {
+        s.run_ornament(OrnamentAction::Open(Reach::Brush))
+    })
+    .unwrap();
+    alter(w, cx);
+    view.update(cx, |s, _| s.run_ornament(OrnamentAction::Close(false)))
+        .unwrap();
+    assert_eq!(doc(cx), before);
+    // The pencil.
+    view.update(cx, |s, _| s.tool = Tool::Pencil);
+    let stroke = (0..=30).map(|k| {
+        let x = f64::from(k) * 10.;
+        Point::new(100. + x, 260. + 30. * (x / 60.).sin())
+    });
+    let stroke: Vec<_> = stroke.collect();
+    let draw = |w: &mut Window, cx: &mut App| {
+        send(stroke[0], "down", w, cx);
+        for p in &stroke[1..] {
+            send(*p, "move", w, cx)
+        }
+    };
+    draw(w, cx);
+    key("escape", w, cx);
+    send(stroke[30], "up", w, cx);
+    assert_eq!(doc(cx), before);
+    draw(w, cx);
+    send(stroke[30], "up", w, cx);
+    assert_eq!(doc(cx).items().count(), before.items().count() + 1);
+    let e = &view.read(cx).editor;
+    let count = e.eval(e.primary().unwrap()).path.elements().len();
+    assert!(count < 12, "{count} points");
+    key("ctrl-z", w, cx);
+    assert_eq!(doc(cx), before);
+    view.update(cx, |s, _| s.tool = Tool::Select)
+}
+
 #[test]
 #[ignore = "opens a GPUI test window on a graphical desktop"]
 fn captured_motion_outside_window() {
@@ -1246,6 +1433,7 @@ fn captured_motion_outside_window() {
                     tension_events(&test, w, cx);
                     relation_events(&test, w, cx);
                     letter_events(&test, w, cx);
+                    ornament_events(&test, w, cx);
                     passed.store(true, Ordering::Relaxed);
                     cx.quit()
                 })

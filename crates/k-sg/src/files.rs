@@ -6,6 +6,7 @@ impl Studio {
     /// Show another document with a fresh history and view.
     pub(crate) fn replace(&mut self, doc: Document, source: Option<PathBuf>) {
         let (smart, mirror) = (self.editor.smart, self.editor.mirror);
+        self.drop_benches();
         self.editor = Editor::new(doc);
         self.editor.smart = smart;
         self.editor.mirror = mirror;
@@ -53,7 +54,7 @@ impl Studio {
         .detach()
     }
     pub fn open(&mut self, blank: bool, w: &mut Window, cx: &mut Context<Self>) {
-        let prompt = self.editor.dirty().then(|| {
+        let prompt = self.unsaved().then(|| {
             w.prompt(
                 PromptLevel::Warning,
                 "保存していない変更を破棄しますか？",

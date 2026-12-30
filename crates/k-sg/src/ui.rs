@@ -1,6 +1,11 @@
 use super::*;
-use crate::{icons::*, parts::PartAction, workspace::tip};
-use gpui::{CursorStyle, Div, FontWeight, KeyUpEvent, Stateful, canvas, div, rgb};
+use crate::{
+    icons::*,
+    ornaments::{OrnamentAction, Reach},
+    parts::PartAction,
+    workspace::tip,
+};
+use gpui::{CursorStyle, Div, FontWeight, KeyUpEvent, Stateful, canvas, div, rgb, rgba};
 use std::collections::BTreeMap;
 pub struct Theme {
     pub panel: u32,
@@ -46,7 +51,19 @@ fn relation(s: Symmetry) -> &'static str {
 }
 impl Studio {
     pub fn theme(&self) -> Theme {
-        if self.dark {
+        Self::colors_of(self.dark)
+    }
+    /// Whether the canvas is dark. Brushes are mostly black, so they are edited
+    /// on a light ground in both themes.
+    pub(crate) fn night(&self) -> bool {
+        self.dark && !self.benched()
+    }
+    /// The colors on the canvas.
+    pub(crate) fn ground(&self) -> Theme {
+        Self::colors_of(self.night())
+    }
+    fn colors_of(dark: bool) -> Theme {
+        if dark {
             Theme {
                 panel: 0x222428,
                 surface: 0x17181c,
@@ -79,17 +96,20 @@ impl Studio {
         action: Action,
     ) -> Stateful<Div> {
         let t = self.theme();
-        let hover = if matches!(action, Action::Export(false)) {
-            0x3337ce
-        } else if matches!(action,Action::Tool(v) if self.tool==v) {
-            t.accent
-        } else {
-            t.selected
+        // Buttons on a coloured ground stay on it. Alpha is in the last byte.
+        let hover = match action {
+            Action::Export(false) => 0x3337ceff,
+            Action::Tool(v) if self.tool == v => t.accent << 8 | 0xff,
+            Action::Ornament(OrnamentAction::Open(Reach::Brush)) => 0x7529b8ff,
+            Action::Ornament(OrnamentAction::Open(Reach::Copy)) => 0xc26800ff,
+            Action::Ornament(OrnamentAction::Close(true)) => 0xffffffdd,
+            Action::Ornament(OrnamentAction::Close(false)) => 0xffffff55,
+            _ => t.selected << 8 | 0xff,
         };
         cell()
             .id(gpui::SharedString::from(key.into()))
             .cursor_pointer()
-            .hover(move |s| s.bg(rgb(hover)))
+            .hover(move |s| s.bg(rgba(hover)))
             .on_click(cx.listener(move |s, _, w, cx| s.act(action.clone(), w, cx)))
     }
     pub(crate) fn text_button(
@@ -162,7 +182,7 @@ impl Studio {
                     .child(format!(
                         "{}{}",
                         self.title,
-                        if self.editor.dirty() { "  •" } else { "" }
+                        if self.unsaved() { "  •" } else { "" }
                     )),
             )
             .child(self.separator())
@@ -246,11 +266,7 @@ impl Studio {
         value: f64,
         scale: f64,
     ) -> Stateful<Div> {
-        let t = self.theme();
-        let editing = self.number.as_ref().filter(|n| n.field == f);
-        let v = if let Some(n) = editing {
-            format!("{}│{}", n.text, if n.percent { "%" } else { "" })
-        } else if matches!(
+        let v = if matches!(
             f,
             Field::HandleAngle | Field::HandleLength | Field::Turn | Field::AxisAngle
         ) {
@@ -265,6 +281,26 @@ impl Studio {
             format!("{value:.0}")
         } else {
             format!("{value:.1}")
+        };
+        self.cell(cx, Some(name), f, value, scale, scale < 0.1, v)
+    }
+    /// A number that is changed by dragging or typing.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn cell(
+        &self,
+        cx: &mut Context<Self>,
+        name: Option<&'static str>,
+        f: Field,
+        value: f64,
+        scale: f64,
+        percent: bool,
+        shown: String,
+    ) -> Stateful<Div> {
+        let t = self.theme();
+        let editing = self.number.as_ref().filter(|n| n.field == f);
+        let v = match editing {
+            Some(n) => format!("{}│{}", n.text, if n.percent { "%" } else { "" }),
+            None => shown,
         };
         row()
             .id(gpui::SharedString::from(format!("{f:?}")))
@@ -283,14 +319,20 @@ impl Studio {
             .justify_between()
             .cursor(CursorStyle::ResizeLeftRight)
             .hover(move |s| s.bg(rgb(t.selected)))
-            .child(
+            .children(name.map(|name| {
                 div()
                     .text_color(rgb(t.muted))
                     .text_size(px(11.))
                     .pl(px(5.))
-                    .child(name),
+                    .child(name)
+            }))
+            .when(name.is_none(), |b| b.justify_center())
+            .child(
+                div()
+                    .truncate()
+                    .when(name.is_some(), |b| b.pr(px(5.)))
+                    .child(v),
             )
-            .child(div().truncate().pr(px(5.)).child(v))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |s, e: &MouseDownEvent, w, cx| {
@@ -303,7 +345,7 @@ impl Studio {
                         }
                         s.number = Some(NumberInput {
                             field: f,
-                            percent: scale < 0.1,
+                            percent,
                             text: String::new(),
                         });
                     } else {
@@ -428,7 +470,12 @@ impl Studio {
             }
         }
         let serifs: usize = items().map(|i| i.serifs().len()).sum();
-        for (tool, count) in [(Tool::Serif, serifs), (Tool::Width, ed.width_count())] {
+        let ornaments = items().filter_map(|i| Some(i.decor()?.layers.len())).sum();
+        for (tool, count) in [
+            (Tool::Serif, serifs),
+            (Tool::Width, ed.width_count()),
+            (Tool::Ornament, ornaments),
+        ] {
             if count > 0 && self.tool != tool {
                 panel = panel.child(
                     self.button(cx, tool.name(), Action::Tool(tool))
@@ -670,7 +717,7 @@ impl Studio {
         let t = self.theme();
         let is_fill = ch == Channel::Fill;
         let color = item.color(ch);
-        let editing = self.hex.as_ref().filter(|(c, _)| *c == ch);
+        let editing = self.hex.as_ref().filter(|(c, _)| *c == Paint::Item(ch));
         let value = if let Some((_, text)) = editing {
             format!("#{text}│")
         } else {
@@ -681,7 +728,7 @@ impl Studio {
             .child(
                 line()
                     .child(
-                        self.button(cx, "hex", Action::Hex(ch))
+                        self.button(cx, "hex", Action::Hex(Paint::Item(ch)))
                             .flex_1()
                             .justify_start()
                             .text_size(px(12.))
@@ -1498,6 +1545,12 @@ impl Studio {
                 "Make part",
                 "コピーが連動する Part にします\nCtrl K",
                 Action::Part(PartAction::Make),
+            ));
+            all.push(self.tile(
+                cx,
+                "Create brush",
+                "Ornament でパスに並べられるブラシにします",
+                crate::library::act(crate::library::LibraryAction::Create),
             ))
         }
         // Texts have the same button in their own panel.
@@ -1540,6 +1593,8 @@ impl Studio {
                 ("Pivot rotate", "Shift R"),
                 ("Serif", "Shift S"),
                 ("Width", "W"),
+                ("Ornament", "Shift F"),
+                ("Pencil", "N"),
                 ("Frame", "F"),
                 ("Rectangle", "R"),
                 ("Ellipse", "E"),
@@ -1572,7 +1627,8 @@ impl Studio {
         let count = self.editor.selected().len();
         let group = self.editor.selected_group();
         let one = count == 1 || group.is_some();
-        let name = if let Some(name) = &self.rename {
+        let naming = self.ornaments.naming.is_some();
+        let name = if let Some(name) = self.rename.as_ref().filter(|_| !naming) {
             format!("{}│", name.text)
         } else if let Some(g) = group {
             self.editor.doc().groups()[&g].name.clone()
@@ -1609,12 +1665,27 @@ impl Studio {
             })
     }
     fn panel(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let mut panel = col().id("inspector").overflow_y_scroll().flex_1().min_h_0();
+        let mut panel = col()
+            .id("inspector")
+            .overflow_y_scroll()
+            .track_scroll(&self.inspector)
+            .flex_1()
+            .min_h_0();
         if self.tool == Tool::Pen {
             return panel.child(self.pen_panel(cx));
         }
+        panel = panel.children(self.anchor_section(cx));
         let item = self.editor.primary().map(|id| self.editor.item(id));
         panel = panel.children(item.map(|item| self.name_row(cx, item)));
+        if self.tool == Tool::Ornament {
+            panel = panel.child(self.ornament_panel(cx));
+            let Some(item) = item.filter(|_| self.editor.spot().is_none()) else {
+                return panel;
+            };
+            return panel
+                .child(self.paint_panel(cx, item, Channel::Stroke))
+                .child(self.paint_panel(cx, item, Channel::Fill));
+        }
         // With several points chosen, relations are what comes next.
         let ties = self.tool == Tool::Direct
             && (self.editor.anchors().len() > 1 || !self.editor.clashing().is_empty());
@@ -1848,6 +1919,7 @@ impl Render for Studio {
             self.shaping = None
         }
         self.sync_crossings();
+        self.sync_bench();
         self.load_fonts();
         if self.tool == Tool::Direct {
             self.editor.refresh_symmetry()
@@ -1888,7 +1960,8 @@ impl Render for Studio {
             CursorStyle::OpenHand
         } else if self.shaping.is_some() {
             CursorStyle::Crosshair
-        } else if self.badge_at(self.cursor).is_some()
+        } else if self.over_anchor()
+            || self.badge_at(self.cursor).is_some()
             || self.over_axis()
             || (self.tool == Tool::Direct || preview)
                 && (self.curve_hover.is_some()
@@ -1936,6 +2009,8 @@ impl Render for Studio {
             } else {
                 CursorStyle::Crosshair
             }
+        } else if self.tool == Tool::Ornament {
+            self.ornament_cursor()
         } else if self.tool == Tool::Text {
             CursorStyle::IBeam
         } else if self.tool != Tool::Select {
@@ -1974,6 +2049,10 @@ impl Render for Studio {
                 entity.update(cx, |s, cx| {
                     s.listen(b, w, cx);
                     s.draw(w, cx, b);
+                    s.draw_bench(w, cx);
+                    if cx.has_active_drag() {
+                        Self::drop_frame(w, s.view.inflate(-6., -6.), s.theme().accent)
+                    }
                     s.draw_turn_cursor(w);
                     s.draw_script_pointer(w, cx)
                 })
@@ -1983,7 +2062,7 @@ impl Render for Studio {
         let center = div()
             .flex_1()
             .h_full()
-            .bg(rgb(t.surface))
+            .bg(rgb(self.ground().surface))
             .cursor(cursor)
             .on_mouse_down(MouseButton::Left, cx.listener(Self::down))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::down))
@@ -2010,6 +2089,8 @@ impl Render for Studio {
             });
         let hint = if self.variations.is_some() {
             "軸名で項目を切替   ·   − / + で間隔を調整   ·   クリックで選択   ·   Enter で追加"
+        } else if cx.has_active_drag() {
+            "SVG をドロップすると My brushes に登録"
         } else if !self.note.is_empty() {
             self.note.as_str()
         } else if let Some(text) = &range {
@@ -2019,11 +2100,21 @@ impl Render for Studio {
         } else if self.number.is_some() {
             "数値を入力   ·   Enter で確定   ·   Esc で取り消し"
         } else if self.rename.is_some() {
-            "名前を入力   ·   Enter で確定"
+            "名前を入力   ·   Enter で確定   ·   Esc で取り消し"
         } else if self.scrub.is_some() {
             "Shift で5倍速   ·   ダブルクリックで数値入力   ·   Esc で取り消し"
         } else if self.shaping.is_some() {
             self.plan_hint()
+        } else if self.editor.pulling_ramp().is_some() {
+            "左右で位置、上下で強さを変更   ·   Esc で取り消し"
+        } else if self.editor.dragging_anchor() {
+            "パスに乗せる位置を移動   ·   Ctrl で吸着を解除   ·   Esc で取り消し"
+        } else if self.over_anchor() {
+            "ドラッグで、ブラシがパスに乗る位置を変更"
+        } else if self.tool == Tool::Ornament && self.editor.marquee().is_none() {
+            self.ornament_hint()
+        } else if self.tool == Tool::Pencil {
+            "ドラッグで自由に描くと、点の少ない曲線に変換します   ·   始点に戻ると閉じる   ·   Esc で終了"
         } else if self.editor.dragging_axis() {
             "残した側は動かず、反対側が動きます   ·   Esc で取り消し"
         } else if self.over_axis() {
@@ -2260,7 +2351,8 @@ impl Render for Studio {
             .min_w_0()
             .h_full()
             .child(center)
-            .children(dock);
+            .children(dock)
+            .children(self.bench_banner(cx));
         col()
             .size_full()
             .font_family("Segoe UI")
@@ -2269,6 +2361,13 @@ impl Render for Studio {
             .text_color(rgb(t.ink))
             .track_focus(&self.focus)
             .on_modifiers_changed(cx.listener(Self::modifiers))
+            .on_drop(cx.listener(|s, files: &gpui::ExternalPaths, _, cx| {
+                if !s.scripted() && s.variations.is_none() {
+                    s.abort();
+                    s.take_brush_files(files.paths());
+                    cx.notify()
+                }
+            }))
             .on_key_down(cx.listener(Self::key))
             .on_key_up(cx.listener(|s, e: &KeyUpEvent, _, cx| {
                 if e.keystroke.key == "space" {

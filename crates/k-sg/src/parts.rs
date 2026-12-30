@@ -3,7 +3,7 @@
 use super::*;
 use crate::{icons::*, paint, workspace::tip};
 use gpui::{Div, FontWeight, Stateful, canvas, div, rgb, rgba};
-use k_sg_core::{BezPath, LinkedCopy, Part, Swatch};
+use k_sg_core::{BezPath, Brushes, LinkedCopy, Part, Swatch};
 use std::{collections::HashMap, rc::Rc, sync::Arc};
 
 /// Buttons and keys for parts.
@@ -37,11 +37,11 @@ impl Carried {
 #[derive(Default)]
 pub struct Pictures(HashMap<Id, (Arc<Part>, Rc<Vec<Swatch>>)>);
 impl Pictures {
-    fn get(&mut self, id: Id, part: &Arc<Part>) -> Rc<Vec<Swatch>> {
+    fn get(&mut self, id: Id, part: &Arc<Part>, brushes: &Brushes) -> Rc<Vec<Swatch>> {
         match self.0.get(&id) {
             Some((known, picture)) if Arc::ptr_eq(known, part) => picture.clone(),
             _ => {
-                let picture = Rc::new(part.picture());
+                let picture = Rc::new(part.picture(brushes));
                 self.0.insert(id, (part.clone(), picture.clone()));
                 picture
             }
@@ -55,7 +55,7 @@ fn row() -> Div {
     div().flex().items_center()
 }
 /// The picture of a part, as large as fits.
-fn thumb(picture: Rc<Vec<Swatch>>) -> impl IntoElement {
+pub(crate) fn thumb(picture: Rc<Vec<Swatch>>) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |b, _, w, _| {
@@ -146,7 +146,7 @@ impl Studio {
     fn part_row(&mut self, id: Id, part: &Arc<Part>, chosen: bool, cx: &mut Context<Self>) -> Div {
         let t = self.theme();
         let uses = self.editor.doc().copies(id).count();
-        let picture = self.pictures.get(id, part);
+        let picture = self.pictures.get(id, part, self.editor.doc().brushes());
         let title = row()
             .id(("part", id))
             .h_full()

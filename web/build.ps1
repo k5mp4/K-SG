@@ -14,6 +14,8 @@ try {
     $files = Get-ChildItem reviews/*.review | Sort-Object { [int]($_.BaseName -split '-')[0] }, BaseName
     foreach ($file in $files) {
         $text = [IO.File]::ReadAllText($file.FullName)
+        # desktop の行がある台本は、ブラウザ版にない操作を使う。
+        if ($text -match '(?m)^desktop\s*$') { continue }
         $scenes.Add(@($file.BaseName, $text))
         if ($text -notmatch '(?m)^open (.+?)\s*$') { throw "open がありません: $($file.Name)" }
         $name = $Matches[1]

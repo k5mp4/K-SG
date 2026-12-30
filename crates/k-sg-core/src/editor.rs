@@ -3,6 +3,10 @@ use document::Index;
 mod curves;
 mod variations;
 pub use variations::VariationGrid;
+mod bench;
+pub use bench::BenchTarget;
+mod decor;
+pub use decor::{DecorEdit, DecorGrip, DecorHandle, SpotEdit, SpotParam};
 mod deform;
 pub use deform::EffectEdit;
 mod falloff;
@@ -94,6 +98,10 @@ pub enum Field {
     Rotation,
     /// A number of one effect, counted from the first.
     Effect(usize, Param),
+    /// A number of one ornament of the selected path.
+    Decor(usize, DecorParam),
+    /// A number of one copy of a brush, by its ornament and its own number.
+    Spot(usize, u32, SpotParam),
     /// The least width of strokes in the filled area.
     MinWidth,
     /// A number of the chosen endings, for one of their ends.
@@ -246,6 +254,12 @@ impl Item {
                     d.effect.set(param, v)
                 }
             }
+            (Decor(k, param), _) => {
+                if let Some(l) = self.decor.as_mut().and_then(|d| d.layers.get_mut(k)) {
+                    l.set(param, v)
+                }
+            }
+            (Spot(k, slot, param), _) => self.set_spot(k, slot, param, v),
             (MinWidth, kind) if !kind.frame() => self.min_width = v.clamp(0., Self::WIDEST),
             (
                 SkeletonVertical | SkeletonHorizontal | SkeletonHarai | SkeletonHane
@@ -349,6 +363,11 @@ enum Gesture {
     WidthDrag(profile::Pull),
     /// Moving the axis of a symmetric shape.
     Axis(Axis),
+    Decor(Box<decor::Pull>),
+    /// A stop of a curve in the inspector.
+    Ramp(decor::RampPull),
+    /// The anchor point of a brush that is being edited.
+    Anchor(Point),
 }
 /// Selecting objects with a rectangle. Until it moves, the press is a click.
 struct Marquee {
@@ -435,6 +454,10 @@ pub struct Editor {
     turned: Option<shape::Turned>,
     ties: relations::Ties,
     typing: Option<Box<Typing>>,
+    /// The ornament of a path that is being edited, and one copy in it.
+    chosen: Option<decor::Chosen>,
+    /// An edit of artwork that is open beside this document.
+    bench: Option<Box<bench::Bench>>,
     /// How the next text is set.
     letters: Text,
     letter_size: Option<f64>,
@@ -483,13 +506,22 @@ impl Editor {
         if pen.nodes().len() < 2 || (closed && !pen.can_close()) {
             return None;
         }
+        self.insert_path(&pen.path(closed, None), pen.nodes()[0].point, closed)
+    }
+    /// Turn a freehand stroke into a path. Nearly the same precision on the
+    /// screen at every zoom.
+    pub fn add_freehand(&mut self, stroke: &[Point], z: f64) -> Option<Id> {
+        let (path, closed) = freehand(stroke, 1.6 / z)?;
+        self.insert_path(&path, stroke[0], closed)
+    }
+    fn insert_path(&mut self, path: &BezPath, start: Point, closed: bool) -> Option<Id> {
         self.cancel();
-        let (kind, r) = normalize_path(&pen.path(closed, None))?;
+        let (kind, r) = normalize_path(path)?;
         self.clear_anchors();
         let host = self.host();
         let parent = match host {
             Some(g) => self.frame_of(g),
-            None => self.frame_at(pen.nodes()[0].point),
+            None => self.frame_at(start),
         };
         let mut item = Item::new(kind, r - self.index.offset(self.doc(), parent), INK);
         item.parent = parent;
@@ -1191,12 +1223,13 @@ impl Editor {
         Arc::make_mut(&mut self.state.doc.items[self.index.slots[&id]])
     }
     fn rebuild(&mut self) {
-        let blobs = std::mem::take(&mut self.index.blobs);
-        self.index = Index::reusing(self.doc(), blobs)
+        let old = std::mem::take(&mut self.index);
+        self.index = Index::reusing(self.doc(), old)
     }
     fn commit(&mut self, before: State) {
         let turned = self.turned.take();
         self.state.doc.prune_groups();
+        self.state.doc.prune_brushes();
         let mut same = before.doc == self.state.doc;
         let mut followed = false;
         if !same && !(before.doc.relations.is_empty() && self.state.doc.relations.is_empty()) {
@@ -1453,8 +1486,11 @@ impl Editor {
             .filter(|_| anchors)
             .and_then(|id| self.falloff(&self.eval(id).path, &self.points));
         // Only a marquee may start without a selection.
-        let empty = matches!(mode, Gesture::Marquee(_) | Gesture::SerifMarquee(_))
-            .then(|| Rect::from_points(start, start));
+        let empty = matches!(
+            mode,
+            Gesture::Marquee(_) | Gesture::SerifMarquee(_) | Gesture::Anchor(_)
+        )
+        .then(|| Rect::from_points(start, start));
         if let Some(bounds) = self.bounds(true).or(empty) {
             self.drag = Some(Drag {
                 start,
@@ -1480,6 +1516,13 @@ impl Editor {
             self.begin_points()
         }
         self.begin(Point::ZERO, Gesture::Scrub(f, v), self.state.clone())
+    }
+    /// The number that is being scrubbed.
+    pub fn scrubbing(&self) -> Option<Field> {
+        match self.drag.as_ref().map(|d| &d.mode) {
+            Some(Gesture::Scrub(f, _)) => Some(*f),
+            _ => None,
+        }
     }
     pub fn in_combination(&self, id: Id) -> bool {
         self.effects().iter().any(|fx| fx.sources.contains(&id))
@@ -1626,6 +1669,11 @@ impl Editor {
                     }
                 }
                 let e = self.eval(id);
+                if e.ornaments(item)
+                    .any(|b| b.bounds.overlaps(area) && meets(&b.path, area, b.line.is_none()))
+                {
+                    return true;
+                }
                 if e.merged.is_some() && item.fill.is_some() && meets(e.outline(), area, true) {
                     return true;
                 }
@@ -1811,6 +1859,28 @@ impl Editor {
             self.drag = Some(d);
             return;
         }
+        if let Gesture::Anchor(from) = d.mode {
+            let grid_delta = if self.snap && !bypass && grid > 0. {
+                let v = from + delta;
+                Point::new((v.x / grid).round() * grid, (v.y / grid).round() * grid) - from
+            } else {
+                delta
+            };
+            let by = d.magnets.adjust(&[from], delta, grid_delta, shift, bypass);
+            self.state.doc.anchor = Some(from + by);
+            self.drag = Some(d);
+            return;
+        }
+        if let Gesture::Ramp(pull) = &d.mode {
+            self.drag_ramp(pull, delta);
+            self.drag = Some(d);
+            return;
+        }
+        if matches!(d.mode, Gesture::Decor(_)) {
+            self.drag_decor(&mut d, p, shift, grid, bypass);
+            self.drag = Some(d);
+            return;
+        }
         if let Gesture::Axis(from) = d.mode {
             self.drag_axis(&d.before, from, delta);
             self.drag = Some(d);
@@ -1968,6 +2038,9 @@ impl Editor {
                 | Gesture::Serif(_)
                 | Gesture::WidthSelect(_)
                 | Gesture::Axis(_)
+                | Gesture::Decor(_)
+                | Gesture::Ramp(_)
+                | Gesture::Anchor(_)
                 | Gesture::WidthDrag(_) => unreachable!(),
                 Gesture::Tangent(ref t, ref path) => {
                     self.rewind(id, &d.before.doc);
@@ -2220,6 +2293,9 @@ impl Editor {
     pub fn finish(&mut self) {
         self.finish_drag();
         if std::mem::take(&mut self.index.draft) {
+            for id in self.index.drafts() {
+                self.index.update(&self.state.doc, id)
+            }
             self.index.refresh_effects(&self.state.doc)
         }
     }

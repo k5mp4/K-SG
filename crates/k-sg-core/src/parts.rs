@@ -138,15 +138,24 @@ impl Part {
             .or_else(|| all.reduce(|a, b| a.union(b)))
     }
     /// What the part looks like, from the back to the front.
-    pub fn picture(&self) -> Vec<Swatch> {
+    pub fn picture(&self, brushes: &Brushes) -> Vec<Swatch> {
+        self.areas(brushes, false)
+    }
+    /// The same with exact outlines of lines, for further use.
+    pub(crate) fn shapes(&self) -> Vec<Swatch> {
+        self.areas(&Brushes::new(), true)
+    }
+    fn areas(&self, brushes: &Brushes, exact: bool) -> Vec<Swatch> {
         let mut doc = Document::default();
         doc.items = self.items.clone();
         doc.combinations = self.combinations.clone();
         doc.groups = self.groups.clone();
+        doc.brushes = brushes.clone();
         let index = document::Index::new(&doc);
         let mut result = Vec::new();
         for i in doc.items().filter(|i| !i.hidden) {
             let e = &index.cache[&i.id];
+            let bare = i.decor().is_some_and(|d| d.bare);
             let mut add = |path: BezPath, color, alpha| {
                 let bounds = path.bounding_box();
                 if !path.is_empty() && alpha > 0. && bounds.is_finite() {
@@ -158,22 +167,30 @@ impl Part {
                     })
                 }
             };
-            if let Some(color) = i.fill {
+            if let Some(color) = i.fill.filter(|_| !bare) {
                 for s in e.sides() {
                     add(s.area.clone(), s.color(color), i.appearance.fill_alpha)
                 }
                 let area = e.fill_area.as_ref().unwrap_or(e.outline());
                 add(area.clone(), color, i.appearance.fill_alpha)
             }
-            if let Some(color) = i.stroke.filter(|_| i.width > 0.) {
-                let line = e.stroke_area.clone();
-                let line = line.unwrap_or_else(|| stroke_outline(i, e.outline()));
+            if let Some(color) = i.stroke.filter(|_| i.width > 0. && !bare) {
+                let plain = e.fill_area.is_none() && e.merged.is_none() && !e.combined;
+                let line = if exact && plain {
+                    stroke_shape(i, e.outline())
+                } else {
+                    let line = e.stroke_area.clone();
+                    line.unwrap_or_else(|| stroke_outline(i, e.outline()))
+                };
                 add(line, color, i.appearance.stroke_alpha)
+            }
+            for b in e.ornaments(i) {
+                add(b.area(), b.color, b.alpha)
             }
         }
         result
     }
-    fn valid(&self, next: Id) -> bool {
+    pub(crate) fn valid(&self, next: Id) -> bool {
         let mut ids = HashSet::new();
         let known = |id: Id| id != 0 && id < next;
         let items = self.items.iter().all(|i| {
@@ -403,6 +420,7 @@ impl Item {
         self.serifs == other.serifs
             && self.widths == other.widths
             && self.deformers == other.deformers
+            && self.decor == other.decor
     }
     pub(crate) fn same_paint(&self, other: &Self) -> bool {
         self.fill == other.fill
@@ -480,6 +498,7 @@ impl Item {
         i.serifs = new_here.serifs;
         i.widths = new_here.widths;
         i.deformers = new_here.deformers;
+        i.decor = new_here.decor;
         i.valid().then_some(i)
     }
 }

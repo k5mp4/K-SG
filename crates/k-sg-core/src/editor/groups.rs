@@ -18,6 +18,7 @@ pub(super) struct Copied {
     pub effects: Vec<Combination>,
     pub groups: Groups,
     pub relations: Vec<Tie>,
+    pub brushes: Brushes,
 }
 
 impl Editor {
@@ -467,6 +468,7 @@ impl Editor {
             effects,
             groups,
             relations,
+            brushes: self.doc().brushes.clone(),
         }
     }
     /// The point that decides which frame a group belongs to.
@@ -515,12 +517,20 @@ impl Editor {
             effects,
             mut groups,
             relations,
+            brushes,
         } = copied;
         if items.is_empty() || items.iter().any(|i| !i.valid()) {
             return false;
         }
         self.clear_anchors();
         let doc = &mut self.state.doc;
+        // The brushes may be gone here by now.
+        let mut used = Default::default();
+        for d in items.iter().filter_map(|i| i.decor.as_ref()) {
+            d.brushes(&mut used)
+        }
+        let brushes = brushes.into_iter().filter(|(id, _)| used.contains(id));
+        let known = doc.adopt_brushes(&brushes.collect());
         // Items from elsewhere may name a group that nobody has described.
         for g in items.iter().filter_map(|i| i.group) {
             if !groups.contains_key(&g) && !doc.groups.contains_key(&g) {
@@ -582,6 +592,9 @@ impl Editor {
             let (top, host) = around(i.group);
             let start = i.rect.origin();
             i.id = ids[&i.id];
+            if let Some(d) = &mut i.decor {
+                d.rename(&known)
+            }
             if i.kind.frame() && i.name.len() < 230 {
                 i.name = format!("{} · {}", i.name, i.id)
             }

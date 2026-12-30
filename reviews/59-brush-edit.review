@@ -1,0 +1,48 @@
+title ブラシの形を、全部か1つだけ直す
+open ornament.svg
+desktop
+try `Shift F` で曲線をクリックし、Brushes の Leaf をクリックします。
+try 葉をダブルクリックします。紫の帯が出ている間は、ブラシそのものの編集です。点を動かすと、右上の小さな画面で全部の葉が変わります。
+try 帯の Done か `Ctrl Enter` で戻ります。`Ctrl Z` を1回押すと、編集全体が元に戻ります。
+try 葉を `Alt` ＋ダブルクリックします。帯がオレンジのときは、その1枚だけが変わります。
+try 変えた葉を選んで、右の Push to brush で全部に広げるか、Relink で元の形に戻します。
+demo
+step 1
+key shift-f
+click 400 260
+brush leaf
+amount size 0 74
+amount spacing 0 62
+shot 1-start
+step 2
+say 紫の帯はブラシの編集です。点を動かすと、リンクした葉がすべて変わります
+ornament edit-brush
+shot 2-brush
+down 67 -35
+drag 104 -62
+up
+shot 3-brush-changed
+step 3
+key ctrl-enter
+expect changed 0
+shot 4-all-changed
+key ctrl-z
+key ctrl-z
+key ctrl-shift-z
+step 4
+say オレンジの帯は、この1枚だけの編集です
+click 290 103
+shot 5-copy-chosen
+ornament edit-copy
+down 67 -35
+drag 60 -90
+up
+shot 6-copy
+key ctrl-enter
+expect changed 1
+shot 7-one-changed
+step 5
+say 1枚の形を、ブラシに反映することもできます
+ornament push
+expect changed 0
+shot 8-pushed
