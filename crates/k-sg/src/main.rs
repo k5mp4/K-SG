@@ -2080,6 +2080,7 @@ impl Studio {
         } else if self.tool == Tool::Direct
             || (self.tool == Tool::Select
                 && e.modifiers.alt
+                && self.editor.frame_handle_at(q, self.camera.zoom).is_none()
                 && matches!(
                     self.editor.curve_at(q, self.camera.zoom),
                     Some(CurveTarget::Anchor(_) | CurveTarget::Control(..))
@@ -2235,7 +2236,7 @@ impl Studio {
             self.curve_hover = None
         } else if self.editor.dragging() {
             self.pairing = None;
-            self.editor.create_from_center(e.modifiers.alt);
+            self.editor.from_center(e.modifiers.alt);
             self.editor.drag_with_modifiers(
                 self.cursor,
                 e.modifiers.shift,
@@ -2244,11 +2245,13 @@ impl Studio {
             )
         } else if self.tool == Tool::Select && e.modifiers.alt {
             self.hover = None;
-            self.hot = None;
+            // The box goes first, so that Alt can scale it around its center.
+            self.hot = self.editor.frame_handle_at(self.cursor, self.camera.zoom);
             self.curve_hover = self
                 .editor
                 .curve_at(self.cursor, self.camera.zoom)
-                .filter(|target| !matches!(target, CurveTarget::Segment(..)));
+                .filter(|target| !matches!(target, CurveTarget::Segment(..)))
+                .filter(|_| self.hot.is_none());
         } else if let Some(id) = self.names.hot {
             self.hot = None;
             self.hover = Some(id)
@@ -2295,7 +2298,10 @@ impl Studio {
                 .text_at(self.cursor, self.camera.zoom)
                 .filter(|_| self.editor.typing().is_none());
         } else if self.tool == Tool::Select {
-            self.hot = self.editor.handle_at(self.cursor, self.camera.zoom);
+            self.hot = self
+                .editor
+                .handle_at(self.cursor, self.camera.zoom)
+                .filter(|_| !self.over_round());
             self.hover = if self.hot.is_none()
                 && !self.over_round()
                 && (e.modifiers.shift || !self.editor.turn_at(self.cursor, self.camera.zoom))
@@ -2420,13 +2426,13 @@ impl Studio {
         }
         cx.notify()
     }
-    /// Follow Alt and Shift while a shape is drawn, even if the pointer rests.
+    /// Follow Alt and Shift while a shape is drawn or scaled, even if the pointer rests.
     fn modifiers(&mut self, e: &ModifiersChangedEvent, _: &mut Window, cx: &mut Context<Self>) {
         if self.variations.is_some() {
             return;
         }
-        if self.editor.creating() && !self.scripted() {
-            self.editor.create_from_center(e.modifiers.alt);
+        if (self.editor.creating() || self.editor.scaling()) && !self.scripted() {
+            self.editor.from_center(e.modifiers.alt);
             self.editor.drag_with_modifiers(
                 self.cursor,
                 e.modifiers.shift,

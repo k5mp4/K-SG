@@ -834,6 +834,13 @@ impl Studio {
                 } else {
                     ed.handles(z)
                 };
+                if let Some(Handle::Side(k)) = ed.pulling().or(self.hot) {
+                    let all = corners(sr);
+                    let mut side = BezPath::new();
+                    side.move_to(all[k]);
+                    side.line_to(all[(k + 1) % 4]);
+                    path(w, &side, |p| p, Some(3.), theme.accent)
+                }
                 for (handle, p) in handles {
                     let p = map(p);
                     if matches!(handle, Handle::Radius(_)) {

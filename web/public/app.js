@@ -253,6 +253,7 @@ function draw() {
           ? "move"
           : "default";
   if (look?.turn != null && !hand()) canvas.style.cursor = "none";
+  if (look?.scale && !hand()) canvas.style.cursor = look.scale + "-resize";
   for (const id of tools) $(id).setAttribute("aria-pressed", !preview && id === (space ? "pan" : tool));
   for (const [id, on] of Object.entries({
     grid,

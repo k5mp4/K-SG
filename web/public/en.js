@@ -317,6 +317,17 @@ export default {
     "Press `R` or `E` and drag. Press or release `Alt` as you go to switch drawing from the center.",
   "2つの図形を `Shift`＋クリックで選び、まとめて回します。": "`Shift`+click two shapes and turn them together.",
 
+  "辺と中心での拡縮": "Scale from the sides and the center",
+  "図形をクリックし、枠の辺をドラッグします。その方向にだけ大きさが変わります。":
+    "Click a shape and drag a side of its box. It only changes in that direction.",
+  "角か辺をドラッグしながら`Alt`を押すと、中心を保って両側へ広がります。離すと戻ります。先に`Alt`を押してからつかんでも同じです。":
+    "Hold `Alt` while you drag a corner or side to keep the center and grow to both sides. Release it to go back. You can also press `Alt` before you drag.",
+  "`Shift`を加えると、縦横の比率を保ちます。`Esc`で元に戻ります。":
+    "Add `Shift` to keep the proportions. `Esc` takes it back.",
+  "辺をドラッグすると、その方向にだけ変わります": "Drag a side to change only that direction",
+  "Alt を押すと、中心を保って両側へ広がります": "Hold Alt to keep the center and grow to both sides",
+  "角でも、Alt で中心から変わります": "Corners also scale around the center with Alt",
+
   "ハンドルを消す": "Remove handles",
   "もう一度 `A` を押すと、すべての点を選択します。": "Press `A` again to select every point.",
   "選択した点を `Alt`＋クリックして、すべてのハンドルを消します。":

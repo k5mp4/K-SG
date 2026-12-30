@@ -772,6 +772,7 @@ impl Studio {
         let center = ed.bounds(true).map_or(self.cursor, |r| r.center());
         match h {
             Handle::Corner(k) => Pointer::scale(k),
+            Handle::Side(k) => Pointer::Slide(if k % 2 == 0 { 90 } else { 0 }),
             Handle::Radius(_) => Pointer::Arrow(Badge::Round),
             Handle::Rotate => Pointer::turn(self.cursor - center),
             Handle::Pin(_) => Pointer::Hollow(Badge::Anchor),

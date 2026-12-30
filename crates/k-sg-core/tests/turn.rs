@@ -134,17 +134,17 @@ fn a_shape_can_be_drawn_from_its_center() {
         let empty = e.doc().clone();
         e.create(p(100., 100.), kind, INK);
         assert!(e.creating());
-        e.create_from_center(true);
+        e.from_center(true);
         e.drag_to(p(130., 80.), false, 0.);
         let rect = |e: &Editor| e.eval(e.primary().unwrap()).rect;
         assert_eq!(rect(&e), Rect::new(70., 80., 130., 120.));
         // Equal sides, and back to a corner without moving.
         e.drag_to(p(130., 80.), true, 0.);
         assert_eq!(rect(&e), Rect::new(70., 70., 130., 130.));
-        e.create_from_center(false);
+        e.from_center(false);
         e.drag_to(p(130., 80.), false, 0.);
         assert_eq!(rect(&e), Rect::new(100., 80., 130., 100.));
-        e.create_from_center(true);
+        e.from_center(true);
         e.drag_to(p(120., 110.), false, 0.);
         e.finish();
         assert!(!e.creating());
@@ -152,11 +152,131 @@ fn a_shape_can_be_drawn_from_its_center() {
         e.undo();
         assert_eq!(e.doc().items().count(), 0);
         e.create(p(0., 0.), Kind::Ellipse, INK);
-        e.create_from_center(true);
+        e.from_center(true);
         e.drag_to(p(50., 50.), false, 0.);
         e.cancel();
         assert_eq!(e.doc().items().count(), empty.items().count());
     }
+}
+
+#[test]
+fn a_box_scales_from_its_sides_and_around_its_center() {
+    let r = Rect::new(100., 100., 300., 200.);
+    for kind in [
+        Kind::Rectangle { radius: 0. },
+        Kind::Ellipse,
+        Kind::Frame { clip: true },
+    ] {
+        let (mut e, id) = place(kind, r);
+        e.snap = false;
+        let before = e.doc().clone();
+        let rect = |e: &Editor| e.eval(id).rect;
+        // Where to take it, by how much, and the box without and with the center.
+        for (at, by, plain, centered) in [
+            (
+                (200., 98.),
+                (7., -10.),
+                (100., 90., 300., 200.),
+                (100., 90., 300., 210.),
+            ),
+            (
+                (303., 130.),
+                (20., 9.),
+                (100., 100., 320., 200.),
+                (80., 100., 320., 200.),
+            ),
+            (
+                (140., 199.),
+                (3., -10.),
+                (100., 100., 300., 190.),
+                (100., 110., 300., 190.),
+            ),
+            (
+                (101., 170.),
+                (-20., 5.),
+                (80., 100., 300., 200.),
+                (80., 100., 320., 200.),
+            ),
+            (
+                (300., 200.),
+                (20., 10.),
+                (100., 100., 320., 210.),
+                (80., 90., 320., 210.),
+            ),
+            (
+                (100., 100.),
+                (10., 10.),
+                (110., 110., 300., 200.),
+                (110., 110., 290., 190.),
+            ),
+        ] {
+            let same = |e: &Editor, (x0, y0, x1, y1): (f64, f64, f64, f64)| {
+                let r = rect(e);
+                for (a, b) in [(r.x0, x0), (r.y0, y0), (r.x1, x1), (r.y1, y1)] {
+                    assert!((a - b).abs() < 1e-9, "{at:?} {r:?}")
+                }
+            };
+            let to = p(at.0 + by.0, at.1 + by.1);
+            assert!(e.frame_handle_at(p(at.0, at.1), 1.).is_some(), "{at:?}");
+            e.press(p(at.0, at.1), 1., false);
+            assert!(e.scaling());
+            // Alt counts whenever it changes, and never adds up.
+            e.drag_to(to, false, 0.);
+            same(&e, plain);
+            e.from_center(true);
+            e.drag_to(to, false, 0.);
+            e.drag_to(to, false, 0.);
+            same(&e, centered);
+            e.from_center(false);
+            e.drag_to(to, false, 0.);
+            same(&e, plain);
+            e.cancel();
+            assert_eq!(e.doc(), &before);
+            // Shift keeps the proportions and, here, the center.
+            e.press(p(at.0, at.1), 1., false);
+            e.from_center(true);
+            e.drag_to(to, true, 0.);
+            assert!((rect(&e).width() / rect(&e).height() - 2.).abs() < 1e-9);
+            assert!(rect(&e).center().distance(r.center()) < 1e-9);
+            e.finish();
+            assert_ne!(e.doc(), &before);
+            e.undo();
+            assert_eq!(e.doc(), &before);
+        }
+        // Past the opposite side it stops instead of turning over.
+        e.press(p(300., 150.), 1., false);
+        e.drag_to(p(0., 150.), false, 0.);
+        assert!(rect(&e).x0 == 100. && rect(&e).width() > 0.);
+        e.cancel();
+    }
+}
+
+#[test]
+fn the_sides_leave_room_to_move_a_shape() {
+    let r = Rect::new(100., 100., 300., 200.);
+    let (e, _) = place(Kind::Rectangle { radius: 0. }, r);
+    let side = |e: &Editor, x, y, z| e.frame_handle_at(p(x, y), z);
+    assert_eq!(side(&e, 200., 104., 1.), Some(Handle::Side(0)));
+    assert_eq!(side(&e, 200., 106., 1.), None);
+    assert_eq!(side(&e, 200., 95., 1.), Some(Handle::Side(0)));
+    assert_eq!(side(&e, 200., 94., 1.), None);
+    // The distance is measured on the screen, and corners go first.
+    assert_eq!(side(&e, 200., 104., 4.), None);
+    assert_eq!(side(&e, 105., 100., 1.), Some(Handle::Corner(0)));
+    // A small shape can still be taken in the middle.
+    assert_eq!(side(&e, 200., 150., 0.1), None);
+    // The line of a shape without a fill moves it from the inside.
+    let mut item = Item::new(Kind::Rectangle { radius: 0. }, r, INK);
+    item.fill = None;
+    item.stroke = Some(INK);
+    let mut e = Editor::default();
+    e.insert(vec![item], Vec2::ZERO);
+    assert_eq!(side(&e, 200., 101., 1.), Some(Handle::Side(0)));
+    assert_eq!(side(&e, 200., 103., 1.), None);
+    // A level line has no height to pull.
+    let line = BezPath::from_svg("M0 0.5L1 0.5").unwrap();
+    let (e, _) = place(Kind::Path(line), Rect::new(0., 0., 100., 1.));
+    assert_eq!(side(&e, 50., 0.5, 1.), None);
 }
 
 const ARCH: &str = "M100 300 C100 200 200 120 300 120 C420 120 500 200 620 260";

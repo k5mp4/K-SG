@@ -583,6 +583,12 @@ fn overlay(e: &Editor, tool: &str, at: Point, z: f64, shift: bool, alt: bool) ->
             let center = e.pivoting().map(|p| p.0);
             let center = center.or(e.bounds(true).filter(|_| near).map(|r| r.center()));
             out["turn"] = json!(center.map(|c| (at - c).atan2()));
+            let over = || e.frame_handle_at(at, z).filter(|_| idle);
+            out["scale"] = json!(match e.pulling().or_else(over) {
+                Some(Handle::Corner(k)) => Some(if k % 2 == 0 { "nwse" } else { "nesw" }),
+                Some(Handle::Side(k)) => Some(if k % 2 == 0 { "ns" } else { "ew" }),
+                _ => None,
+            });
             let kinks = e.morph_kinks().iter().filter(|_| e.scope().is_none());
             let kinks = kinks.map(|k| (point(k.at), format!("Kink {:.1}°", k.angle)));
             out["kinks"] = json!(kinks.collect::<Vec<_>>());
@@ -708,7 +714,7 @@ pub extern "C" fn motion(x: f64, y: f64, z: f64, shift: bool, alt: bool, ctrl: b
         if copy && e.drag_copy(at, z) {
             return;
         }
-        e.create_from_center(alt);
+        e.from_center(alt);
         e.drag_with_modifiers(
             at,
             shift,

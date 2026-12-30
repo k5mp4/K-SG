@@ -1929,6 +1929,42 @@ fn name_events(view: &gpui::Entity<Studio>, w: &mut Window, cx: &mut App) {
         key("escape", w, cx);
         up(at, w, cx)
     }
+    // With Alt, a side and a corner scale around the center, also where a point
+    // of the shape lies. The same press without Alt keeps the other side.
+    let round = view.update(cx, |s, _| {
+        let mut all = s.editor.doc().items();
+        let id = all.rfind(|i| matches!(i.kind, Kind::Ellipse)).unwrap().id;
+        drop(all);
+        s.editor.select(Some(id), false);
+        id
+    });
+    let area = |cx: &App| view.read(cx).editor.eval(round).rect;
+    let old = area(cx);
+    let top = Point::new(old.center().x, old.y0);
+    for (at, angle) in [(top, 90), (old.origin(), 45)] {
+        let at = view.read(cx).on_window(at);
+        for m in [none, alt] {
+            motion(at, m, w, cx);
+            assert_eq!(view.read(cx).pointer(w), Pointer::Slide(angle));
+            down(at, 1, m, w, cx);
+            motion(at + Vec2::new(-8., -8.), m, w, cx);
+            assert!(view.read(cx).editor.scaling() && view.read(cx).tool == Tool::Select);
+            let new = area(cx);
+            assert!(new.y0 < old.y0 && (new.y1 > old.y1 + 1e-6) == m.alt);
+            // Alt also counts while the pointer rests.
+            for alt in [!m.alt, m.alt] {
+                let event = ModifiersChangedEvent {
+                    modifiers: Modifiers { alt, ..none },
+                    ..Default::default()
+                };
+                view.update(cx, |s, cx| s.modifiers(&event, w, cx));
+                assert_eq!(area(cx).y1 > old.y1 + 1e-6, alt);
+            }
+            key("escape", w, cx);
+            up(at, w, cx);
+            assert_eq!(*view.read(cx).editor.doc(), before);
+        }
+    }
     let mut seen = vec![];
     motion(blank, none, w, cx);
     view.update(cx, |s, _| s.editor.select(None, false));

@@ -2415,6 +2415,8 @@ impl Render for Studio {
             }
         } else if self.editor.creating() {
             "Alt で中心から作成   ·   Shift で縦横同寸   ·   Esc で取り消し"
+        } else if self.editor.scaling() {
+            "Alt で中心から   ·   Shift で比率を固定   ·   Esc で取り消し"
         } else if self.editor.dragging() {
             "離すと確定   ·   Esc で取り消し"
         } else if self.tool == Tool::Text {
@@ -2482,7 +2484,9 @@ impl Render for Studio {
                 Handle::Reach => "左右にドラッグして図形のつながり方を調整",
                 Handle::Pin(_) => "ドラッグで変形   ·   Shift で対称な台形   ·   Esc で終了",
                 Handle::Power => "ドラッグで指数を変更",
-                Handle::Corner(_) => "ドラッグで拡縮   ·   Shift で比率を固定",
+                Handle::Corner(_) | Handle::Side(_) => {
+                    "ドラッグで拡縮   ·   Shift で比率を固定   ·   Alt で中心から"
+                }
             }
         } else if self
             .editor
