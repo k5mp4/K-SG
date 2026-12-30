@@ -25,20 +25,20 @@ cargo run --locked -p k-sg -- --review 58-pivot
 cargo run --locked -p k-sg -- --review-capture
 ```
 
-Web 版と同じ順番で全15本を再生し、`target/review/<場面>/` に PNG を保存する。名前を付けるとその場面だけを実行する。撮影時に旧名を指定した場合は、回帰確認のため旧台本そのものを実行する。前回の画像は `<場面>-before/` に残るので、変更前後を比べられる。`expect` の条件を満たさないときは終了コード1で終わり、理由を `target/review/report.txt` に書く。ウィンドウは開くが、入力中の別のウィンドウからフォーカスを奪わない設定にしている。途中で最小化されたときは、最背面で元の大きさに戻して撮影を続ける。
+Web 版と同じ順番で全18本を再生し、`target/review/<場面>/` に PNG を保存する。名前を付けるとその場面だけを実行する。撮影時に旧名を指定した場合は、回帰確認のため旧台本そのものを実行する。前回の画像は `<場面>-before/` に残るので、変更前後を比べられる。`expect` の条件を満たさないときは終了コード1で終わり、理由を `target/review/report.txt` に書く。ウィンドウは開くが、入力中の別のウィンドウからフォーカスを奪わない設定にしている。途中で最小化されたときは、最背面で元の大きさに戻して撮影を続ける。
 
 画像の保存には Windows の PowerShell を使う。キーはウィンドウ経由、マウスはキャンバスの入力処理へ直接渡す。右パネル、パネル、ツールバーのボタン、OS のマウスキャプチャ、操作感は手動で確認する。
 
 ## 場面を追加する
 
-両版の掲載順は `reviews/tutorials.tsv` で決める。1行にジャンル、ツール名、再生する台本名、旧台本名（0個以上）をタブで区切って書く。1本の Demo で図形を開くのは最初の1回だけ。同じツールの操作を追加するときは、既存の編集結果を引き継いで次の手順を書く。`web` で `npm test` を実行すると、掲載漏れや重複を検出できる。
+両版の掲載順は `reviews/tutorials.tsv` で決める。1行にジャンル、ツール名、再生する台本名、旧台本名（0個以上）をタブで区切って書く。1本の Demo で図形を開くのは最初の1回だけ。同じツールの操作を追加するときは、既存の編集結果を引き継いで次の手順を書く。`web` で `npm test` を実行すると、掲載漏れや重複を検出できる。`desktop` の行がある台本は対象外で、載せるとテストが失敗する。
 
 `reviews/<番号>-<名前>.review` と、`reviews/` に置いた .svg または .ksg を用意する。座標はドキュメント座標。`demo` より前には `title`、`open`、`desktop`、`try` だけを書く。図形の選択やツールの切り替えを `demo` より前で済ませると、案内だけを読んだ人が同じ状態にできないため、`try` の手順に書き、`demo` の `step` の下で実行する。守っていない台本はテストで失敗する。画面に出る title と try は日本語で書く。title、try、say を足すか変えたら、同じ文の英語を `web/public/en.js` に書く。漏れは `web` フォルダーの `npm test` で見つかる。
 
 | 行 | 動作 |
 |---|---|
 | `title` / `open` / `try` | 題名 / 開くファイル / 試す操作の案内。キーは `` `Shift+M` `` のようにバッククォートで囲むと、画面で強調して表示する |
-| `desktop` | デスクトップ版だけの場面。ブラウザ版のチュートリアルに入れず、英語も要らない |
+| `desktop` | デスクトップ版だけの場面。`tutorials.tsv` に載せず、英語も要らない。`--review <場面>` で名前を指定して開く |
 | `key shift-m` | キーを押す |
 | `hold alt` / `hold none` | 続くマウス操作で押しておく修飾キー |
 | `move X Y` / `click X Y` | ポインターの移動 / クリック |
@@ -86,7 +86,7 @@ Web 版と同じ順番で全15本を再生し、`target/review/<場面>/` に PN
 | `flare 端 名前 値` | 選択中の Serif の端 `a` か `b` の数値を設定。名前は `length`、`lift`、`reach`、`curve`、`swell`、`radius`、`wrap`、`width`、`arcwidth`、`taper`、`spacing`、`smooth`。1 が 100% |
 | `expect serifs N` | ドキュメント全体の Serif の数 |
 | `brush 名前` | 組み込みのブラシを付ける。名前は小文字で、`leaf`、`flourish` など |
-| `ornament 操作` | Ornament の右パネルのボタン。`width`、`offset`、`spiral`、`branch`、`symmetry` で追加。`choose N`、`toggle N` は N 番目（下から0）を選択、表示の切り替え。`mode N 名前`、`side N 名前`、`mirror N 名前` は空白を除いた名前で指定。`shape N 項目 形` は Curves の形。`edit-brush`、`edit-copy`、`edit-branch` で編集画面を開き、`done` か `cancel` で閉じる。`push`、`relink`、`reset` は1つのコピー、`own N` は My brushes の N 番目（0から）、`swap` は Change、`create` は Create brush。ほかに `expand`、`release`、`guide`、`path` |
+| `ornament 操作` | `tool` で Ornament ツールに切り替える。ほかは Ornament のパネルのボタン。`width`、`offset`、`spiral`、`branch`、`symmetry` で追加。`choose N`、`toggle N` は N 番目（下から0）を選択、表示の切り替え。`mode N 名前`、`side N 名前`、`mirror N 名前` は空白を除いた名前で指定。`shape N 項目 形` は Curves の形。`edit-brush`、`edit-copy`、`edit-branch` で編集画面を開き、`done` か `cancel` で閉じる。`push`、`relink`、`reset` は1つのコピー、`own N` は My brushes の N 番目（0から）、`swap` は Change、`create` は Create brush。ほかに `expand`、`release`、`guide`、`path` |
 | `amount 名前 N 値` | N 番目の装飾の数値。名前は空白を除いた項目名。渦の終点側は末尾に `2` を付ける |
 | `import ファイル` | `reviews/` の SVG をブラシとして読み込む。利用者の My brushes には保存しない |
 | `reload` | .ksg の内容に変換し、それを開き直す。ファイルには書かない |
@@ -114,7 +114,7 @@ Layers の自動スクロールは `66-layers` で確認する。チュートリ
 
 ## ブラウザ版で確認する
 
-`web/build.ps1` のあと `web` フォルダーで `npm ci` と `npm run dev` を実行し、`http://127.0.0.1:7812/#58-pivot` のように場面の名前を付けて開く。同じ台本の案内と Demo を使える。ブラウザ版では旧 URL でも統合後の Demo が先頭から流れ、操作すると止まる。通常の検証は15本の Demo を再生する。名前を指定した検証は旧台本も含め、その台本だけを実行する。
+`web/build.ps1` のあと `web` フォルダーで `npm ci` と `npm run dev` を実行し、`http://127.0.0.1:7812/#58-pivot` のように場面の名前を付けて開く。同じ台本の案内と Demo を使える。ブラウザ版では旧 URL でも統合後の Demo が先頭から流れ、操作すると止まる。通常の検証は18本の Demo を再生する。名前を指定した検証は旧台本も含め、その台本だけを実行する。
 
 ```powershell
 cd web

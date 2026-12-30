@@ -188,6 +188,7 @@ export default {
   "パスと曲線": "Paths and curves",
   "図形の組み合わせ": "Combining shapes",
   "変形と装飾": "Transforms and styling",
+  "文字": "Text",
   "連動とバリエーション": "Linked shapes and variations",
   "チュートリアルを選ぶ": "Choose a tutorial",
   "この場面を最初の状態に戻す": "Start this scene over",

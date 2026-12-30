@@ -3,7 +3,7 @@ open ornament.svg
 desktop
 try `N` を押し、キャンバスをドラッグして自由に描きます。離すと、点の少ない曲線になります。
 try 描き始めの位置に戻ってから離すと、閉じた形になります。
-try `Shift F` を押し、Stroke の Calligraphy か Geometric の Beads をクリックします。
+try 中央下の Ornament を押し、Stroke の Calligraphy か Geometric の Beads をクリックします。
 demo
 step 1
 key n
@@ -76,7 +76,7 @@ up
 expect shapes 3
 shot 3-closed
 step 3
-key shift-f
+ornament tool
 click 263 110
 brush calligraphy
 shot 4-calligraphy

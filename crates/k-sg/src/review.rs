@@ -71,6 +71,8 @@ enum Step {
     Font(bool, String),
     Letters(letters::LetterStep),
     Content(String),
+    /// The button of the tool, which has no key.
+    OrnamentTool,
     Ornament(OrnamentAction),
     /// A built-in brush by its key, as in `presets`.
     Brush(String),
@@ -531,6 +533,7 @@ impl Scene {
                     let value = rest.parse().map_err(|_| fail("value"))?;
                     steps.push(Step::SetField(field, value))
                 }
+                "ornament" if rest == "tool" => steps.push(Step::OrnamentTool),
                 "ornament" => steps.push(Step::Ornament(
                     ornament(rest).ok_or_else(|| fail("unknown ornament step"))?,
                 )),
@@ -1445,6 +1448,12 @@ impl Player<'_> {
                     let found = s.editor.letters().0.content;
                     (found != text).then(|| format!("expected the text {text}, found {found}"))
                 }),
+                Step::OrnamentTool => {
+                    self.read(|s| {
+                        s.pick_tool(Tool::Ornament);
+                        s.leave_tools()
+                    });
+                }
                 Step::Ornament(a) => {
                     let done = self.read(|s| {
                         s.hover = None;
@@ -2143,13 +2152,15 @@ mod tests {
     fn tutorial_order_and_legacy_names() {
         let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reviews");
         let (list, at) = tutorials(&folder, Some("12-modal"), false).unwrap();
-        assert_eq!(list.len(), 15);
+        assert_eq!(list.len(), 18);
         assert_eq!(list[0].tool, "Select");
         assert_eq!(at, 2);
         assert_eq!(list[at].name, "56-direct");
         assert_eq!(list.last().unwrap().tool, "Variation Grid");
         let (old, _) = tutorials(&folder, Some("12-modal"), true).unwrap();
         assert_eq!(old[0].name, "12-modal");
+        let (list, at) = tutorials(&folder, Some("55-text"), false).unwrap();
+        assert_eq!((list.len(), list[at].tool.as_str()), (18, "Text"));
     }
     #[test]
     fn mistakes_name_the_line() {
