@@ -27,7 +27,7 @@ cargo run --locked -p k-sg -- --review-capture
 
 Web 版と同じ順番で全15本を再生し、`target/review/<場面>/` に PNG を保存する。名前を付けるとその場面だけを実行する。撮影時に旧名を指定した場合は、回帰確認のため旧台本そのものを実行する。前回の画像は `<場面>-before/` に残るので、変更前後を比べられる。`expect` の条件を満たさないときは終了コード1で終わり、理由を `target/review/report.txt` に書く。ウィンドウは開くが、入力中の別のウィンドウからフォーカスを奪わない設定にしている。途中で最小化されたときは、最背面で元の大きさに戻して撮影を続ける。
 
-画像の保存には Windows の PowerShell を使う。キーはウィンドウ経由、マウスはキャンバスの入力処理へ直接渡す。右パネルやツールバーのボタン、OS のマウスキャプチャ、操作感は手動で確認する。
+画像の保存には Windows の PowerShell を使う。キーはウィンドウ経由、マウスはキャンバスの入力処理へ直接渡す。右パネル、パネル、ツールバーのボタン、OS のマウスキャプチャ、操作感は手動で確認する。
 
 ## 場面を追加する
 
@@ -90,11 +90,15 @@ Web 版と同じ順番で全15本を再生し、`target/review/<場面>/` に PN
 | `amount 名前 N 値` | N 番目の装飾の数値。名前は空白を除いた項目名。渦の終点側は末尾に `2` を付ける |
 | `import ファイル` | `reviews/` の SVG をブラシとして読み込む。利用者の My brushes には保存しない |
 | `reload` | .ksg の内容に変換し、それを開き直す。ファイルには書かない |
-| `panel N` | 右パネルを N ピクセル分スクロール |
+| `panel N` | 右パネルと、開いているパネルを N ピクセル分スクロール |
+| `dock take パネル` / `dock drop` / `dock escape` | パネルの名前をつかむ / 離して置く / Escape と同じ処理で元の場所に戻す。パネルは `tool`、`shape`、`effects`、`pathfinder`、`relations`、`symmetry` |
+| `dock left` / `dock right` / `dock above パネル` / `dock below パネル` / `dock to X Y` | つかんだパネルをキャンバスの左端 / 右端 / 別のパネルの上 / 下 / キャンバスの左上から X Y ピクセルの位置へ運ぶ |
+| `dock fold パネル` / `dock toggle パネル` / `dock reset` | たたむか開く / 右パネルの Panels と同じ処理で開閉する / 最初の位置に戻す |
+| `expect panels パネル…` | 開いているパネルの名前を空白で区切って並べる。1つもなければ `none` |
 | `theme` | 明るいテーマと暗いテーマを切り替える |
 | `menu context X Y` / `menu sub 種類` / `menu radial X Y` / `menu flick DX DY` / `menu close` | デスクトップ版の右クリックメニュー・サブメニュー・ラジアルメニューの開閉と方向指定 |
 | `expect ornaments N` / `expect copies N` / `expect changed N` / `expect brushes N` | 選択したパスの装飾 / 表示中のコピー / 個別に変えたコピー / ドキュメントのブラシの数 |
-| `effects` | 追加する Effects の一覧を開閉 |
+| `effects` | Effects パネルと、追加する種類の一覧を開閉 |
 | `expect selected N` | 選択中の図形数 |
 | `expect handles N` | 選択中のハンドル数 |
 | `expect angle N` | 基準のハンドルの角度（度） |
@@ -103,6 +107,8 @@ Web 版と同じ順番で全15本を再生し、`target/review/<場面>/` に PN
 | `expect unchanged` | 開いた直後と同じドキュメント |
 
 Layers の自動スクロールは `66-layers` で確認する。チュートリアルには載せず、Select の旧台本名の欄に登録した回帰確認用の台本なので、`--review-capture 66-layers` と `npm run check -- 66-layers` で再生する。手で操作するときは、アプリの Open で `reviews/layers.svg` を開く。
+
+パネルの表示とドッキングは `69-panels` で確認する。デスクトップ版だけの場面で、`tutorials.tsv` には載せていない。各場面はパネルを最初の位置に戻してから始まり、その PC に保存した配置は読み書きしない。
 
 線を回したときの Equal spacing の向きは `67-spacing` で確認する。同じくチュートリアルには載せず、Relations の旧台本名の欄に登録している。
 

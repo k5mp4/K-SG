@@ -166,8 +166,8 @@ impl Shelves {
         Ok(out)
     }
 }
-/// The file of the user, away from the documents.
-pub fn home() -> Option<PathBuf> {
+/// A file of the user, away from the documents.
+pub fn home(name: &str) -> Option<PathBuf> {
     let root = if cfg!(windows) {
         std::env::var_os("APPDATA").map(PathBuf::from)
     } else {
@@ -175,7 +175,7 @@ pub fn home() -> Option<PathBuf> {
             .map(PathBuf::from)
             .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".config")))
     }?;
-    Some(root.join("K-SG").join("brushes.json"))
+    Some(root.join("K-SG").join(name))
 }
 fn ends_with(path: &Path, extension: &str) -> bool {
     path.extension()
@@ -184,7 +184,7 @@ fn ends_with(path: &Path, extension: &str) -> bool {
 
 impl Studio {
     pub(crate) fn open_library(&mut self) {
-        if let Some(file) = home()
+        if let Some(file) = home("brushes.json")
             && let Err(e) = self.ornaments.library.open(file)
         {
             self.note = format!("保存したブラシを読めませんでした   ·   {e}")
@@ -333,7 +333,7 @@ impl Studio {
                 let shelves = &mut self.ornaments.library;
                 shelves.change(false, |l| l.add(&brush, ""))??;
                 return Ok(format!(
-                    "{} をブラシにしました   ·   パスを選択してから、右の Brushes でクリックします",
+                    "{} をブラシにしました   ·   パスを選択してから、Brushes でクリックします",
                     brush.name
                 ));
             }

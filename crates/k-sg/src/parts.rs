@@ -109,7 +109,7 @@ impl Studio {
                 Err(msg) => msg.into(),
             },
             PartAction::Insert(id) => {
-                let at = self.camera.world(Point::ZERO);
+                let at = self.world(self.free().center());
                 self.editor.insert_part(id, at);
                 self.tool = Tool::Select;
                 String::new()
@@ -122,8 +122,8 @@ impl Studio {
             return false;
         };
         c.moved |= p.distance(c.from) >= 4.;
-        if c.moved && self.view.contains(p) {
-            let part = c.part;
+        let (moved, part) = (c.moved, c.part);
+        if moved && self.on_canvas(p) {
             self.carried = None;
             self.tool = Tool::Select;
             self.leave_tools();
@@ -260,7 +260,7 @@ impl Studio {
         };
         let button =
             |cx: &mut Context<Self>, name, tip: &str, a| self.tile(cx, name, tip, Action::Part(a));
-        self.section("Part")
+        self.part("Part")
             .children(state.map(|text| self.hint(text).text_color(rgb(self.part_color()))))
             .child(
                 row()

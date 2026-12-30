@@ -61,7 +61,7 @@ expect relations 4
 shot joined
 step 6
 hold shift
-click 740 180
+click 740 165
 hold none
 relate equal spacing
 expect relations 5

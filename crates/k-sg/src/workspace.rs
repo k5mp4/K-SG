@@ -509,11 +509,14 @@ impl Studio {
 
     pub fn dock(&self, cx: &mut Context<Self>) -> Div {
         let t = self.theme();
+        // Smaller buttons leave room for panels on both sides.
+        let compact = self.free().width() < 610.;
+        let (left, right) = self.dock_margins(if compact { 519. } else { 583. });
         let mut dock = div()
             .absolute()
             .bottom(px(17.))
-            .left_0()
-            .right_0()
+            .left(px(left as f32))
+            .right(px(right as f32))
             .flex()
             .flex_col()
             .items_center()
@@ -521,6 +524,9 @@ impl Studio {
         if self.palette {
             let mut presets = row()
                 .occlude()
+                .flex_wrap()
+                .justify_center()
+                .max_w_full()
                 .p(px(5.))
                 .gap(px(2.))
                 .rounded(px(10.))
@@ -558,6 +564,9 @@ impl Studio {
         }
         let mut bar = row()
             .occlude()
+            .flex_wrap()
+            .justify_center()
+            .max_w_full()
             .p(px(6.))
             .gap(px(3.))
             .rounded(px(12.))
@@ -587,10 +596,14 @@ impl Studio {
             bar = bar.child(
                 self.button(cx, tool.name(), Action::Tool(tool))
                     .px_0()
-                    .size(px(32.))
+                    .size(px(if compact { 28. } else { 32. }))
                     .rounded(px(7.))
                     .when(active, |b| b.bg(rgb(t.accent)))
-                    .child(icon(d, if active { 0xffffff } else { t.ink }, 20.))
+                    .child(icon(
+                        d,
+                        if active { 0xffffff } else { t.ink },
+                        if compact { 18. } else { 20. },
+                    ))
                     .tooltip(tip(format!("{}   {key}", tool.name()))),
             )
         }
@@ -608,7 +621,7 @@ impl Studio {
             bar = bar.child(
                 self.button(cx, label, action)
                     .px_0()
-                    .size(px(28.))
+                    .size(px(if compact { 24. } else { 28. }))
                     .when(active, |b| b.bg(rgb(t.selected)))
                     .child(icon(d, if active { t.accent } else { t.muted }, 17.))
                     .tooltip(tip(label)),

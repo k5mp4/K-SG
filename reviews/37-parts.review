@@ -3,7 +3,7 @@ open parts.svg
 try オレンジの図形と円を囲み、`Ctrl+K`を押します。2つが1つのPartになり、左下のPartsに表示されます。
 try `Alt`＋ドラッグか、Partsからのドラッグでコピーを作ります。大きさや向き、反転、色の変更はそのコピーだけに残ります。
 try コピーをダブルクリックして`A`で点を動かします。紫に光ったコピーも同時に変わります。`Esc`で編集を終えます。
-try 右パネルのMake uniqueで、選んだコピーを別のPartにします。Detachか`Ctrl+Shift+K`で通常の図形に戻せます。
+try 右のMake uniqueで、選んだコピーを別のPartにします。Detachか`Ctrl+Shift+K`で通常の図形に戻せます。
 demo
 step 1
 say 図形を選んでCtrl+Kを押すと、その場でPartになります。

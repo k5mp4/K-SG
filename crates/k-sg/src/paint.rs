@@ -262,7 +262,7 @@ impl Studio {
         ] {
             let rect = Rect::from_origin_size(pos + Vec2::new(dx, dy), (88., 23.));
             let area = rect.inflate(7., 7.);
-            if area.intersect(self.view) != area
+            if area.intersect(self.free()) != area
                 || handles.iter().any(|h| area.contains(map(h.at)))
                 || grip.is_some_and(|p| area.contains(p))
             {
@@ -1105,9 +1105,7 @@ impl Studio {
     /// No highlight once the pointer has left the canvas.
     pub(crate) fn pointing(&self) -> bool {
         self.pan.is_none()
-            && self
-                .view
-                .contains(self.view.center() + self.camera.screen(self.cursor).to_vec2())
+            && self.on_canvas(self.view.center() + self.camera.screen(self.cursor).to_vec2())
     }
     /// A filled path with open ends is closed by a line that nobody drew.
     fn draw_gaps(&self, w: &mut Window, map: impl Fn(Point) -> Point + Copy, id: Id) {
@@ -1759,9 +1757,7 @@ impl Studio {
         let closing =
             pen.can_close() && pen.closes(self.cursor, self.camera.zoom) && !pen.pressing();
         let ghost = (!pen.pressing()
-            && self
-                .view
-                .contains(self.view.center() + self.camera.screen(self.cursor).to_vec2()))
+            && self.on_canvas(self.view.center() + self.camera.screen(self.cursor).to_vec2()))
         .then_some(self.cursor);
         let draft = pen.path(closing, ghost);
         if draft.elements().len() > 1 {

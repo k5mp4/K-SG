@@ -240,7 +240,7 @@ export default {
   "`V` で Select に切り替えて、1つを動かします。": "Press `V` for Select and move one of the parts.",
 
   "頂点の数": "Number of points",
-  "右パネルの Points で Simplify を押します。": "In the right panel, press Simplify under Points.",
+  "右の Points で Simplify を押します。": "In the right panel, press Simplify under Points.",
   "Count を左右にドラッグして見比べます。": "Drag Count left and right and compare.",
   "Count をダブルクリックして数値を入力します。": "Double-click Count and type a number.",
 
@@ -431,11 +431,11 @@ export default {
   "図形どうしを滑らかにつなぐ": "Join shapes smoothly",
   "全体をドラッグで囲んで `Ctrl+B`。離れた図形が、くびれた1つの形になります。":
     "Drag around everything and press `Ctrl+B`. The separate shapes flow into one.",
-  "右側のオレンジのハンドルを左右に動かすと、つながり方が変わります。右パネルの Reach でも同じです。":
+  "右側のオレンジのハンドルを左右に動かすと、つながり方が変わります。右の Reach でも同じです。":
     "Move the orange handle on the right sideways to change how they join. Reach in the right panel does the same.",
   "ダブルクリックで中の図形を選んで動かすと、つながり方がその場で変わります。":
     "Double-click a shape inside and move it. The join changes as you go.",
-  "右パネルの Soften を上げると、四角の角も丸くなります。Expand で1つのパスに、Release か `Ctrl+Shift+B` で元に戻ります。":
+  "右の Soften を上げると、四角の角も丸くなります。Expand で1つのパスに、Release か `Ctrl+Shift+B` で元に戻ります。":
     "Raise Soften in the right panel to round the square's corners as well. Expand turns it into one path. Release or `Ctrl+Shift+B` restores the shapes.",
   "離れた5つの図形を選びます": "Select five separate shapes",
   "Ctrl + B でメタボールにします。1回の操作でつながります": "Ctrl + B makes a metaball and joins them in one step",
@@ -445,7 +445,7 @@ export default {
   "Ctrl + Shift + B で、元の図形に戻ります": "Ctrl + Shift + B restores the original shapes",
 
   "つなぎ目を Squircle でなじませる": "Blend joins with Squircle",
-  "全体をドラッグで囲んで `Ctrl+B`。右パネルの Metaball で Round と Squircle を切り替えて、つなぎ目を見比べます。":
+  "全体をドラッグで囲んで `Ctrl+B`。右の Metaball で Round と Squircle を切り替えて、つなぎ目を見比べます。":
     "Drag around everything and press `Ctrl+B`. Switch between Round and Squircle under Metaball in the right panel and compare the joins.",
   "Squircle のときに出る Smooth を左右にドラッグすると、なじませ方の強さが変わります。":
     "With Squircle on, drag Smooth left and right to change how gently the joins blend.",
@@ -463,7 +463,7 @@ export default {
     "Select the blue square and press `Q`. Drag the four round points to distort it freely.",
   "`Shift` を押しながら点を横に動かすと左右対称の台形、縦に動かすと上下対称の台形になります。`Esc` で終了します。":
     "Hold `Shift` and move a point sideways or up and down to make an even trapezoid in that direction. Press `Esc` to finish.",
-  "右パネルの Effects で Twist と Bevel を足し、矢印で順番を入れ替えると結果が変わります。目のアイコンでかけていない状態に戻ります。":
+  "右の Effects で Twist と Bevel を足し、矢印で順番を入れ替えると結果が変わります。目のアイコンでかけていない状態に戻ります。":
     "Add Twist and Bevel under Effects in the right panel. Changing their order with the arrows changes the result. Hide an effect to see the shape without it.",
   "緑と黄色の図形を `Shift`＋クリックで両方選んでから `Q`。2つをまとめて1つの形として変形します。":
     "`Shift`+click to select both the green and yellow shapes, then press `Q`. They are distorted as one.",
@@ -482,7 +482,7 @@ export default {
 
   "Bend、Wave、Bulge、Offset、Pucker / Bloat、Extrude、Repeat":
     "Bend, Wave, Bulge, Offset, Pucker / Bloat, Extrude, Repeat",
-  "図形を選び、右パネルの + Add effect から種類を選びます。数値は左右にドラッグするか、ダブルクリックして入力します。":
+  "図形を選び、右の Effects の + Add effect から種類を選びます。数値は左右にドラッグするか、ダブルクリックして入力します。":
     "Select a shape and choose a kind from + Add effect in the right panel. Drag a number sideways, or double-click it to type.",
   "青い帯に Bend をかけて Angle を −360〜360 の間で動かします。Vertical にすると縦方向に曲がります。":
     "Apply Bend to the blue bar and move Angle between −360 and 360. Choose Vertical to bend it the other way.",
@@ -495,7 +495,7 @@ export default {
     "In the red star's Extrude, Angle sets the direction, Depth the depth, and Shade how dark the sides are. The sides follow the fill color.",
   "小さい楕円の Repeat で Count と Radius を動かします。`A` で元の楕円を編集すると、すべてのコピーに反映されます。":
     "Change Count and Radius in the small ellipse's Repeat. Edit the original ellipse with `A` and every copy follows.",
-  "右パネルの + Add effect で一覧が開きます": "+ Add effect in the right panel opens the list",
+  "右の Effects の + Add effect で一覧が開きます": "+ Add effect in the right panel opens the list",
   "Bend は図形を弧に曲げます": "Bend curves a shape into an arc",
   "Bulge は中央を膨らませ、マイナスでつまみます": "Bulge swells the middle, or pinches it with negative values",
   "Wave は波打たせます": "Wave makes it ripple",
@@ -509,9 +509,9 @@ export default {
   "Expand で側面は別の図形になります": "Expand makes the sides separate shapes",
 
   "Serif: 辺に とめ・はね・はらい を付ける": "Serif: add brush-like endings to edges",
-  "`Shift+S` で Serif ツールにして、線の端の辺をクリックします。右パネルで選んだ形がすぐに付きます。":
+  "`Shift+S` で Serif ツールにして、線の端の辺をクリックします。右の Serif で選んだ形がすぐに付きます。":
     "Press `Shift+S` for the Serif tool and click the edge at the end of a stroke. The style chosen in the right panel is added at once.",
-  "辺を選んだまま、右パネルの Serif、Brush、Tome、Hane、Harai を押し比べます。":
+  "辺を選んだまま、右の Serif、Brush、Tome、Hane、Harai を押し比べます。":
     "With the edge selected, compare Serif, Brush, Tome (stop), Hane (flick), and Harai (sweep) in the right panel.",
   "丸い点 A と B をドラッグすると先端が自由に動きます。小さい四角は曲線の始まり、小さい丸は曲線のふくらみです。":
     "Drag the round points A and B to move the tips freely. The small squares set where the curve starts, and the small circles how full it is.",
@@ -525,12 +525,12 @@ export default {
     "Press Expand to make an ordinary path whose points you can edit one by one with `A`.",
   "Shift S で Serif ツールにします。辺に重ねると、付けられる辺が光ります":
     "Shift S chooses the Serif tool. Edges you can use light up as you point at them",
-  "クリックすると、右パネルで選んだ形が付きます": "Click to add the style chosen in the right panel",
+  "クリックすると、右の Serif で選んだ形が付きます": "Click to add the style chosen in the right panel",
   "形はあとから何度でも選び直せます": "You can change the style as often as you like",
   "起筆には Brush が合います": "Brush suits the start of a stroke",
   "はねは横線の右端に付けます": "Add the flick (Hane) to the right end of the horizontal stroke",
   "先端の点は、好きな場所までドラッグできます": "Drag the tip anywhere you like",
-  "右パネルの数値でも調整できます": "You can also adjust it with the numbers in the right panel",
+  "右の数値でも調整できます": "You can also adjust it with the numbers in the right panel",
   "払いの先は1点に集まります": "A sweep (Harai) narrows to a single point",
   "複数の辺をまとめて変えられます": "Change several edges at once",
   "元の図形を編集しても、端の形は残ります": "The endings stay when you edit the original shape",
@@ -539,7 +539,7 @@ export default {
   "Min width: 細すぎる部分だけを太くする": "Min width: thicken only the parts that are too thin",
   "`Shift+S` で Serif ツールにして、黒い縦線の上端と下端をクリックします。先端が付いたら、`V` で Select に戻ります。":
     "Press `Shift+S` for the Serif tool and click the top and bottom ends of the black vertical stroke. Then press `V` to return to Select.",
-  "左の細い横線をクリックで選び、右パネルの Effects にある Min width を右へドラッグします。設定した線幅より細い部分だけが太くなります。":
+  "左の細い横線をクリックで選び、右の Effects にある Min width を右へドラッグします。設定した線幅より細い部分だけが太くなります。":
     "Click the thin horizontal line on the left and drag Min width, under Effects in the right panel, to the right. Only the parts thinner than that width get thicker.",
   "オレンジの星は先端だけ、青い枠は線全体が太くなり、外側の角は四角のままです。":
     "Only the tips of the orange star get thicker. The whole line of the blue frame does, and its outer corners stay square.",
@@ -671,7 +671,7 @@ export default {
   "オレンジの図形と円を囲み、`Ctrl+K`を押します。2つが1つのPartになり、左下のPartsに表示されます。": "Drag around the orange shape and the circle and press `Ctrl+K`. They become a Part and appear under Parts at the lower left.",
   "`Alt`＋ドラッグか、Partsからのドラッグでコピーを作ります。大きさや向き、反転、色の変更はそのコピーだけに残ります。": "`Alt`+drag, or drag from Parts, to add copies. Size, direction, flips, and color stay with each copy.",
   "コピーをダブルクリックして`A`で点を動かします。紫に光ったコピーも同時に変わります。`Esc`で編集を終えます。": "Double-click to go inside and move points with `A`. The copies glowing purple change at the same time. Press `Esc` to leave.",
-  "右パネルのMake uniqueで、選んだコピーを別のPartにします。Detachか`Ctrl+Shift+K`で通常の図形に戻せます。": "Make unique on the right splits a copy into its own Part. Detach (`Ctrl+Shift+K`) turns it back into ordinary shapes.",
+  "右のMake uniqueで、選んだコピーを別のPartにします。Detachか`Ctrl+Shift+K`で通常の図形に戻せます。": "Make unique on the right splits a copy into its own Part. Detach (`Ctrl+Shift+K`) turns it back into ordinary shapes.",
   "図形を選んでCtrl+Kを押すと、その場でPartになります。": "Select shapes and press Ctrl + K to turn them into a Part",
   "Altを押しながらドラッグすると、元の図形と連動するコピーができます。": "Hold Alt and drag to make a linked copy",
   "反転や色の変更は、選んだコピーだけに残ります。": "Flips and colors stay with that copy",
@@ -699,7 +699,7 @@ export default {
     "Drag the green line. The end points and the directions of the handles stay the same.",
   "緑の線をダブルクリックすると、左右の張りが同じになります。":
     "Double-click the green line to make the tension equal on both sides.",
-  "曲線の両端を選ぶと、右パネルの Tension A と B を数値で変えられます。":
+  "曲線の両端を選ぶと、右の Tension A と B を数値で変えられます。":
     "Select both ends of a curve to set Tension A and B as numbers in the right panel.",
 
   "点を動かして G2 にする": "Move points to reach G2",
@@ -824,7 +824,7 @@ export default {
     "Press `T`, click the canvas, and type. With a Japanese keyboard, text you are still converting also appears in the font. `Enter` starts a new line, and you can mix Japanese and English.",
   "`Esc` で確定します。確定した文字は `Ctrl+Z` 1回で消え、`Ctrl+Shift+Z` で戻ります。":
     "Press `Esc` to finish. A single `Ctrl+Z` removes the finished text, and `Ctrl+Shift+Z` brings it back.",
-  "右パネルの書体名のボタンで一覧を開き、ゴシック体や明朝体を選びます。Size や Tracking の数値をドラッグし、Tight kana を切り替えます。":
+  "右の書体名のボタンで一覧を開き、ゴシック体や明朝体を選びます。Size や Tracking の数値をドラッグし、Tight kana を切り替えます。":
     "Click the font name in the right panel to open the list, and choose a Gothic (sans serif) or Mincho (serif) font. Drag the Size and Tracking numbers, and switch Tight kana on and off.",
   "文字をダブルクリックして、もう一度編集します。文字の間に文字カーソルを置き、`Alt+←` か `Alt+→` で字間を調整します。":
     "Double-click the text to edit it again. Put the cursor between two letters and adjust the space with `Alt+←` or `Alt+→`.",
@@ -841,7 +841,7 @@ export default {
   "文字の骨格を動かして作字する": "Design letters by moving their skeleton",
   "`T` を押してキャンバスをクリックし、「木の口」と入力して `Esc` で確定します。":
     "Press `T`, click the canvas, type a few letters, and press `Esc` to finish. The demo uses three Japanese characters.",
-  "右パネルの Text にある Skeleton を押します。見た目は変わらず、右パネルに Skeleton の数値が出ます。":
+  "右の Text にある Skeleton を押します。見た目は変わらず、右に Skeleton の数値が出ます。":
     "Click Skeleton under Text in the right panel. The letters look the same, and the Skeleton numbers appear in the panel.",
   "Vertical と Horizontal で縦画と横画の太さを、Harai、Hane、Uroko で端の形を変えます。0% が元の書体の形です。":
     "Change the thickness of vertical and horizontal strokes with Vertical and Horizontal, and the stroke endings with Harai (sweep), Hane (hook), and Uroko (triangular serif). 0% is the original shape.",
@@ -855,9 +855,9 @@ export default {
     "Press A, drag around skeleton points to select them, and move them down",
 
   "うろこを画から切り離して使い回す": "Separate serifs from strokes and reuse them",
-  "`T` を押してキャンバスをクリックし、右パネルの書体名のボタンで明朝体を選びます。「三十口」と入力して `Esc` で確定します。":
+  "`T` を押してキャンバスをクリックし、右の書体名のボタンで明朝体を選びます。「三十口」と入力して `Esc` で確定します。":
     "Press `T`, click the canvas, and choose a Mincho font with the font name button in the right panel. Type some Japanese characters and press `Esc` to finish. The demo uses three.",
-  "右パネルの Text にある Separate uroko を押します。見た目は変わらず、画とうろこが別の図形になります。":
+  "右の Text にある Separate uroko を押します。見た目は変わらず、画とうろこが別の図形になります。":
     "Click Separate uroko under Text in the right panel. The letters look the same, but the strokes and their triangular serifs (uroko) are now separate shapes.",
   "画をダブルクリックして画だけを選び、下へドラッグします。飾りのない形として編集できます。":
     "Double-click a stroke to select just the strokes, and drag them down. You can edit them as plain shapes.",
@@ -1088,6 +1088,8 @@ export default {
   "装飾に使うブラシがありません": "A brush used by an ornament is missing",
   "K-SG のブラシのファイルではありません": "This is not a K-SG brush file",
   "ブラシのファイルのデータが正しくありません": "The data of the brush file is not valid",
+  "パネルの配置のファイルではありません": "This is not a file with the layout of panels",
+  "パネルの配置のファイルのデータが正しくありません": "The data of the panel layout file is not valid",
   "ブラシは1000個まで保存できます": "Up to 1000 brushes can be saved",
   // Tool tutorials
   "星を選び、ホイールを回して拡大・縮小します。`F`で星にフォーカスし、`Home`で全体を表示します。`0`、`+`、`-`も試せます。": "Select the star and zoom with the wheel. Press `F` to focus on the star and `Home` to fit everything. Try `0`, `+` and `-` too.",
@@ -1164,14 +1166,14 @@ export default {
   "Fixで修正します。意図した形ならKeepで残します。図形を編集すると印が消えます。`Esc`で検査を終えます。": "Use Fix to repair a problem or Keep to preserve an intentional detail. Editing clears the markers. Press `Esc` to finish.",
   "`V`で矩形を選び、`Shift`＋クリックで輪を追加します。`Shift+R`で最後に選んだ輪を回します。": "Select the rectangle with `V` and `Shift`-click the loop. Press `Shift+R` to rotate the last selection.",
   "`Alt`を押しながら星と帯の重なりをクリックして消します。Layersに4つの図形が残ります。": "Hold `Alt` and drag the star onto the card to copy it. Select a frame margin to duplicate a frame the same way.",
-  "右パネルのSoftenを上げると、四角の角も丸くなります。Expandで全体を1つのパスにできます。": "Raise Soften to round the square’s corners. Expand converts the whole shape to one path.",
+  "右のSoftenを上げると、四角の角も丸くなります。Expandで全体を1つのパスにできます。": "Raise Soften to round the square’s corners. Expand converts the whole shape to one path.",
   "Releaseか`Ctrl+Shift+B`で図形を元のように分けます。": "Use Release or `Ctrl+Shift+B` to separate the shapes again.",
   "Waveに切り替え、Phaseの値を変えて波をずらします。": "Switch to Wave and adjust Phase to shift the wave.",
   "右端にも飾りを付けます。`Shift`＋クリックで点を追加し、`G`で移動、`R`で回転します。`T`で辺を傾けます。": "Add a serif to the right end too. Add points with `Shift`-click. Move with `G`, rotate with `R` or tilt the edge with `T`.",
   "クリックか`Enter`で角度を確定します。右クリックか`Esc`で取り消します。": "Click or press `Enter` to apply the angle. Right-click or press `Esc` to cancel.",
   "星をクリックして選びます。": "Click the star to select it.",
   "星を選び、`A`でDirect selectionに切り替えます。星の先端を1つドラッグします。": "Click the star to select it, press `A` for Direct selection, and drag one of its tips.",
-  "`V`でSelectに戻り、右パネルのInnerやCountを変えます。動かした先端の位置は変わりません。": "Press `V` to return to Select and change Inner or Count on the right. The tip you moved stays where it is.",
+  "`V`でSelectに戻り、右のInnerやCountを変えます。動かした先端の位置は変わりません。": "Press `V` to return to Select and change Inner or Count on the right. The tip you moved stays where it is.",
   "Countを3に減らすと、動かした角が消えても編集内容は残ります。8に戻すと、その角が編集した位置に戻ります。": "Lower Count to 3 and edits to corners that no longer exist wait. Set it back to 8 and they return.",
   "Reset editsで星を元の形に戻します。Make pathで通常のパスに変換します。": "Reset edits restores the original shape. Make path turns it into an ordinary path.",
   "青い図形をクリックし、`A`でDirect selectionに切り替えます。": "Click the shape to select it, then press `A` for Direct selection.",
@@ -1179,7 +1181,7 @@ export default {
   "丸いハンドルをドラッグすると、両側が対称に膨らんだりくびれたりします。`Alt`を押しながら動かすと片側だけを調整できます。": "Drag the round handles on either side to swell or narrow both sides equally. `Alt`+drag adjusts only one side.",
   "中心線の空いた所をクリックして幅の調整点を追加します。四角い点をドラッグすると位置を変えられます。": "Click an empty spot on the center line to add a width point. Drag a square to move one along the line.",
   "8の字をクリックし、`Shift+R`でPivotに切り替えます。": "Click the shape to select it, then press `Shift+R` for Pivot.",
-  "右パネルのSmoothを押すと、交点が滑らかにつながります。Cornerを押すと元の角に戻ります。": "Press Smooth on the right to remove the bend at the crossing. Corner brings it back.",
+  "右のSmoothを押すと、交点が滑らかにつながります。Cornerを押すと元の角に戻ります。": "Press Smooth on the right to remove the bend at the crossing. Corner brings it back.",
   "Angleで元の形からの回転角度を決めます。ドラッグで調整するか、ダブルクリックで数値を入力します。": "Drag Angle, or double-click it and type a number. The angle is measured from the original shape.",
   "風景全体をドラッグで囲み、`Ctrl+M`を押します。一番手前の円に沿って風景が切り抜かれます。": "Drag around everything and press `Ctrl+M`. The other shapes are cut to the circle in front.",
   "山や太陽をダブルクリックして動かします。切り抜く円の形は変わりません。": "Double-click the mountain or the sun and move it. The circle stays the same.",
@@ -1189,13 +1191,13 @@ export default {
   "`Ctrl+Z`で元に戻します。今度は`Alt`を押さずに中央をクリックします。": "Undo with `Ctrl+Z`, then click the middle without `Alt`.",
   "`V`でSelectに戻り、星の上の三角形を動かします。": "Press `V` for Select and move one of the parts.",
   "図形をすべて囲んで`Ctrl+B`を押します。離れていた図形がつながり、間にくびれができます。": "Drag around everything and press `Ctrl+B`. The separate shapes flow into one.",
-  "右側のオレンジのハンドルを左右に動かし、つながり方を変えます。右パネルのReachでも調整できます。": "Move the orange handle on the right sideways to change how they join. Reach in the right panel does the same.",
+  "右側のオレンジのハンドルを左右に動かし、つながり方を変えます。右のReachでも調整できます。": "Move the orange handle on the right sideways to change how they join. Reach in the right panel does the same.",
   "中の図形をダブルクリックして動かします。動かすたびにつなぎ目の形が変わります。": "Double-click a shape inside and move it. The join changes as you go.",
-  "右パネルのEffectsでTwistとBevelを加えます。矢印で順番を入れ替え、仕上がりを比べます。目のアイコンで効果を一時的に隠せます。": "Add Twist and Bevel under Effects in the right panel. Changing their order with the arrows changes the result. Hide an effect to see the shape without it.",
+  "右のEffectsでTwistとBevelを加えます。矢印で順番を入れ替え、仕上がりを比べます。目のアイコンで効果を一時的に隠せます。": "Add Twist and Bevel under Effects in the right panel. Changing their order with the arrows changes the result. Hide an effect to see the shape without it.",
   "星にOffsetをかけ、MiterとRoundで角の形を比べます。値をマイナスにすると星が細くなります。": "Apply Offset to the star and switch between Miter and Round. Negative values make it thinner.",
   "`A`で元の点を動かしても効果は残ります。Expandで見た目を保ったまま通常のパスに変換します。": "The distortion stays while you edit the original points with `A`. Expand turns it into an ordinary path.",
   "`Shift+S`でSerifに切り替えます。青い横線の左端をクリックすると、端に飾りが付きます。": "Press `Shift+S` for the Serif tool and click the left end of the blue horizontal stroke to add a serif.",
-  "辺を選んだまま、右パネルでSerif、Brush、Tome、Hane、Haraiを順に選び、形を比べます。": "With the edge selected, compare Serif, Brush, Tome (stop), Hane (flick), and Harai (sweep) in the right panel.",
+  "辺を選んだまま、右のボタンでSerif、Brush、Tome、Hane、Haraiを順に選び、形を比べます。": "With the edge selected, compare Serif, Brush, Tome (stop), Hane (flick), and Harai (sweep) in the right panel.",
   "丸い点AとBをドラッグして先端を動かします。小さな四角で曲線の始まりを、小さな丸で膨らみを調整します。": "Drag the round points A and B to move the tips freely. The small squares set where the curve starts, and the small circles how full it is.",
   "`Alt`を押しながらドラッグすると、両端が対称に動きます。`Shift`を押すと、動く方向を水平か垂直に絞れます。": "Hold `Alt` while dragging to move both ends symmetrically, or `Shift` to move straight across or up and down.",
   "余白からドラッグし、辺ごと囲むと辺全体を、先端だけを囲むとその点を選べます。`Shift`を押しながら囲むと選択に加わります。": "Drag an area from empty space. Enclose a whole edge to select the edge, or just a tip to select that point. Hold `Shift` to add.",
@@ -1210,7 +1212,7 @@ export default {
   "Arc widthで円弧の太さを、Smoothで巻き始めの滑らかさを調整します。": "Arc width sets the thickness of the arc, and Smooth how gently the curl begins.",
   "`V`や`A`で元の図形を動かしたり変形したりしても、端の飾りは付いたままです。": "Switch to `V` or `A` and move or reshape the original. The endings follow.",
   "Expandで通常のパスに変換します。`A`で点を1つずつ編集できます。": "Press Expand to make an ordinary path whose points you can edit one by one with `A`.",
-  "青い図形を選び、右パネルのSymmetryでMirrorを押します。": "Click the blue shape to select it, then press Mirror under Symmetry on the right.",
+  "青い図形を選び、右のSymmetryでMirrorを押します。": "Click the blue shape to select it, then press Mirror under Symmetry on the right.",
   "軸の端にあるひし形をドラッグします。残した側を動かさずに幅を変えられます。": "Drag the diamonds at the ends of the axis. The side you kept stays put and the width changes.",
   "`B`で連動を切り、片側だけを編集します。もう一度`B`を押すと、両側が再び連動します。": "Press `B` to unlink the sides and edit only one. Press `B` again to link them.",
   "Countを左右にドラッグして、花びらの枚数を変えます。": "Drag Count left and right to change the number of petals.",

@@ -240,7 +240,7 @@ impl Studio {
             };
             self.choice(cx, kind.name(), on, text, Action::Shape(kind))
         });
-        let mut panel = self.section("Symmetry").child(line().children(kinds));
+        let mut panel = self.bare("Symmetry").child(line().children(kinds));
         if self.shaping.is_some() {
             return Some(panel.child(self.hint("キャンバスで、残す側をクリックします。")));
         }
@@ -309,7 +309,7 @@ impl Studio {
         if kinds.is_empty() && list.is_empty() {
             return None;
         }
-        let mut panel = self.section("Relations");
+        let mut panel = self.bare("Relations");
         if !clash.is_empty() {
             panel = panel
                 .child(self.error("赤い関係が両立しません。片方を Soft にするか、外してください。"))

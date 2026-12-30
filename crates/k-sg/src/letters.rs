@@ -305,6 +305,14 @@ impl Studio {
     fn entry(&self) -> Option<&Entry> {
         self.rename.as_ref().or(self.letters.search.as_ref())
     }
+    /// Drop what is typed into a panel, before that is closed.
+    pub(crate) fn leave_fields(&mut self) {
+        self.number = None;
+        self.letters.search = None;
+        if self.ornaments.naming.take().is_some() {
+            self.rename = None
+        }
+    }
     /// Give characters to that line. False if there is none.
     fn put_entry(&mut self, text: &str, marked: bool) -> bool {
         if let Some(name) = &mut self.rename {
@@ -673,10 +681,21 @@ impl EntityInputHandler for Studio {
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         if self.entry().is_some() {
-            let top = if self.rename.is_some() { 12. } else { 130. };
-            let x = f64::from(f32::from(w.viewport_size().width)) - RIGHT + 24.;
-            let at = Rect::from_origin_size((x, TOP + top), (2., 24.));
-            return Some(paint::bounds(at));
+            // Names are typed in the inspector, everything else in a panel.
+            let named = self.rename.is_some() && self.ornaments.naming.is_none();
+            let kind = if self.tool == Tool::Select || self.tool == Tool::Direct {
+                PanelKind::Shape
+            } else {
+                PanelKind::Tool
+            };
+            let at = match self.panel_area(kind).filter(|_| !named) {
+                Some(r) => Point::new(r.x0 + 20., (r.y0 + 90.).min(self.view.y1)),
+                None => {
+                    let x = f64::from(f32::from(w.viewport_size().width)) - RIGHT + 24.;
+                    Point::new(x, TOP + 12.)
+                }
+            };
+            return Some(paint::bounds(Rect::from_origin_size(at, (2., 24.))));
         }
         let t = self.editor.typing()?;
         let [a, b] = self.editor.caret_at(t.from_utf16(range.start))?;
@@ -697,7 +716,7 @@ impl EntityInputHandler for Studio {
 }
 
 impl Studio {
-    /// Whether the inspector shows how letters are set.
+    /// Whether a panel shows how letters are set.
     pub(crate) fn shows_letters(&self) -> bool {
         let ed = &self.editor;
         let text = |&id: &Id| ed.item(id).text().is_some();
@@ -711,7 +730,13 @@ impl Studio {
         let family = book().family(&text.family);
         let label = family.map_or(text.family.as_str(), |f| &f.label).to_owned();
         let open = self.letters.search.is_some();
-        let mut panel = self.section("Text").child(
+        // In the panel of the tool, its name is already there.
+        let panel = if self.tool == Tool::Text {
+            self.bare("Text")
+        } else {
+            self.part("Text")
+        };
+        let mut panel = panel.child(
             self.button(cx, "font", step(LetterStep::Pick))
                 .justify_between()
                 .bg(rgb(if open { t.selected } else { t.field }))

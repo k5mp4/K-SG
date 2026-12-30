@@ -78,8 +78,11 @@ enum Step {
     BrushFile(String),
     /// Save and open the document again.
     Reload,
-    /// Scroll the inspector down by this much.
+    /// Scroll the inspector and the panels down by this much.
     Panel(f64),
+    Dock(DockStep),
+    /// The panels beside the canvas, in the usual order.
+    Panels(Vec<PanelKind>),
     Theme,
     /// Open or control the context / radial menus in a desktop review scene.
     Menu(MenuStep),
@@ -103,6 +106,23 @@ enum Line {
     Layer(usize),
     Relation(usize),
     Canvas,
+}
+/// Panels beside the canvas. They are held like the lines of the left panel.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum DockStep {
+    Take(PanelKind),
+    /// To the side of the canvas.
+    Side(PanelSide),
+    /// Above another panel, or below it.
+    Beside(PanelKind, bool),
+    /// Over the canvas, from its corner in pixels.
+    Float(f64, f64),
+    Drop,
+    /// Escape puts the panel back.
+    Leave,
+    Toggle(PanelKind),
+    Fold(PanelKind),
+    Reset,
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum MenuStep {
@@ -532,6 +552,25 @@ impl Scene {
                 "reload" => steps.push(Step::Reload),
                 "panel" => steps.push(Step::Panel(rest.parse().map_err(|_| fail("pixels"))?)),
                 "theme" => steps.push(Step::Theme),
+                "dock" => {
+                    let words: Vec<_> = rest.split_whitespace().collect();
+                    let kind = |name: &str| panel(name).ok_or_else(|| fail("unknown panel"));
+                    let number = |v: &str| v.parse().map_err(|_| fail("pixels"));
+                    steps.push(Step::Dock(match words.as_slice() {
+                        ["take", name] => DockStep::Take(kind(name)?),
+                        ["left"] => DockStep::Side(PanelSide::Left),
+                        ["right"] => DockStep::Side(PanelSide::Right),
+                        ["above", name] => DockStep::Beside(kind(name)?, false),
+                        ["below", name] => DockStep::Beside(kind(name)?, true),
+                        ["to", x, y] => DockStep::Float(number(x)?, number(y)?),
+                        ["drop"] => DockStep::Drop,
+                        ["escape"] => DockStep::Leave,
+                        ["toggle", name] => DockStep::Toggle(kind(name)?),
+                        ["fold", name] => DockStep::Fold(kind(name)?),
+                        ["reset"] => DockStep::Reset,
+                        _ => return Err(fail("unknown dock step")),
+                    }))
+                }
                 "menu" => {
                     let parts: Vec<_> = rest.split_whitespace().collect();
                     let step = match parts.as_slice() {
@@ -571,6 +610,11 @@ impl Scene {
                     Some(("changed", n)) => Step::Changed(n.parse().map_err(|_| fail("count"))?),
                     Some(("brushes", n)) => Step::Brushes(n.parse().map_err(|_| fail("count"))?),
                     None if rest == "unchanged" => Step::Unchanged,
+                    Some(("panels", "none")) => Step::Panels(vec![]),
+                    Some(("panels", names)) => {
+                        let all: Option<_> = names.split_whitespace().map(panel).collect();
+                        Step::Panels(all.ok_or_else(|| fail("unknown panel"))?)
+                    }
                     // Line breaks are written as \n.
                     Some(("text", v)) => Step::Content(v.replace("\\n", "\n")),
                     Some(("relations", n)) => {
@@ -596,6 +640,10 @@ impl Scene {
         }
         Ok(scene)
     }
+}
+fn panel(name: &str) -> Option<PanelKind> {
+    let mut all = PanelKind::ALL.into_iter();
+    all.find(|k| k.name().eq_ignore_ascii_case(name))
 }
 /// Buttons of the Ornament tool.
 fn ornament(text: &str) -> Option<OrnamentAction> {
@@ -983,6 +1031,70 @@ impl Player<'_> {
             }
         }
     }
+    async fn dock(&mut self, step: DockStep) {
+        let Some(goal) = self.read(|s| {
+            let (view, free) = (s.view, s.free());
+            let middle = view.center().y;
+            match step {
+                DockStep::Side(PanelSide::Left) => Some(Point::new(free.x0 + 24., middle)),
+                DockStep::Side(PanelSide::Right) => Some(Point::new(free.x1 - 24., middle)),
+                DockStep::Float(x, y) => Some(view.origin() + Vec2::new(x, y)),
+                DockStep::Beside(kind, below) => s.panel_area(kind).map(|r| {
+                    let y = if below { r.y1 - 4. } else { r.y0 + 4. };
+                    Point::new(r.center().x, y.min(view.y1 - 4.))
+                }),
+                _ => None,
+            }
+        }) else {
+            return;
+        };
+        self.with(|r| r.pointer = None);
+        match step {
+            DockStep::Take(kind) => {
+                let held = self.read(|s| {
+                    let at = s.panel_area(kind).filter(|_| s.panel_shown(kind));
+                    at.map(|r| s.take_panel(kind, r.origin() + Vec2::new(70., 16.)))
+                });
+                if held.flatten().is_none() {
+                    self.check(|_| Some("no such panel".into()))
+                }
+            }
+            DockStep::Drop => {
+                if self.read(|s| s.drop_panel()) == Some(false) {
+                    self.check(|_| Some("nothing is held".into()))
+                }
+            }
+            DockStep::Leave => {
+                self.read(|s| s.leave_panel());
+            }
+            DockStep::Toggle(kind) => {
+                self.read(|s| s.toggle_panel(kind));
+            }
+            DockStep::Fold(kind) => {
+                self.read(|s| s.fold_panel(kind));
+            }
+            DockStep::Reset => {
+                self.read(|s| s.reset_panels());
+            }
+            DockStep::Side(_) | DockStep::Beside(..) | DockStep::Float(..) => {
+                let from = self.read(|s| s.panel_pointer()).flatten();
+                let (Some(from), Some(to)) = (from, goal) else {
+                    return self.check(|_| Some("nothing is held".into()));
+                };
+                const STEPS: u32 = 24;
+                for i in 1..=STEPS {
+                    if self.with(|r| r.run) != Some(self.run) {
+                        return;
+                    }
+                    let p = from + (to - from) * (f64::from(i) / f64::from(STEPS));
+                    self.read(|s| s.carry_panel(p));
+                    self.sleep(self.pace).await
+                }
+            }
+        }
+        // The next step may ask where the panels are now.
+        self.sleep(60).await
+    }
     fn button(&mut self, down: bool, click_count: usize) {
         let run = self.run;
         let state = self.with(|r| {
@@ -1294,7 +1406,7 @@ impl Player<'_> {
                     }
                 }
                 Step::AddEffect => {
-                    self.read(|s| s.adding = !s.adding);
+                    self.read(|s| s.show_effects());
                 }
                 Step::Effect(edit) => {
                     let done = self.read(|s| s.editor.edit_effects(edit));
@@ -1400,8 +1512,18 @@ impl Player<'_> {
                 Step::Panel(y) => {
                     self.read(|s| {
                         let at = point(px(0.), px(-y as f32));
-                        s.inspector.set_offset(at)
+                        s.inspector.set_offset(at);
+                        s.scroll_panels(y)
                     });
+                }
+                Step::Dock(step) => self.dock(step).await,
+                Step::Panels(all) => {
+                    self.sleep(60).await;
+                    self.check(|s| {
+                        let shown = PanelKind::ALL.into_iter().filter(|&k| s.panel_shown(k));
+                        let shown: Vec<_> = shown.collect();
+                        (shown != all).then(|| format!("expected panels {all:?}, found {shown:?}"))
+                    })
                 }
                 Step::Ornaments(n) => self.check(|s| {
                     let item = s.editor.primary().map(|id| s.editor.item(id));
@@ -1539,6 +1661,8 @@ impl Studio {
         let scene = self.review.as_ref()?.scenes.get(at)?.clone();
         self.abort();
         let art = read_art(&Path::new(FOLDER).join(&scene.art));
+        self.panels = Default::default();
+        self.adding = false;
         let r = self.review.as_mut()?;
         r.at = at;
         r.menu = false;

@@ -1,7 +1,7 @@
 title 文字の骨格を動かして作字する
 open text.ksg
 try `T` を押してキャンバスをクリックし、「木の口」と入力して `Esc` で確定します。
-try 右パネルの Text にある Skeleton を押します。見た目は変わらず、右パネルに Skeleton の数値が出ます。
+try 右の Text にある Skeleton を押します。見た目は変わらず、右に Skeleton の数値が出ます。
 try Vertical と Horizontal で縦画と横画の太さを、Harai、Hane、Uroko で端の形を変えます。0% が元の書体の形です。
 try `A` で骨格の点を出し、余白からドラッグで囲んで選び、`Shift+↓` で動かします。輪郭が骨格に付いてきます。
 demo

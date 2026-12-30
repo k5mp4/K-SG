@@ -1,6 +1,6 @@
 title Bend、Wave、Bulge、Offset、Pucker / Bloat、Extrude、Repeat
 open effects.svg
-try 図形を選び、右パネルの + Add effect から種類を選びます。数値は左右にドラッグするか、ダブルクリックして入力します。
+try 図形を選び、右の Effects の + Add effect から種類を選びます。数値は左右にドラッグするか、ダブルクリックして入力します。
 try 青い帯に Bend をかけて Angle を −360〜360 の間で動かします。Vertical にすると縦方向に曲がります。
 try 緑の帯の Wave で Phase を動かすと、波が横に流れます。
 try 星に Offset をかけ、Miter と Round を切り替えます。マイナスにすると細くなります。
@@ -9,7 +9,7 @@ try 赤い星の Extrude は Angle で向き、Depth で奥行き、Shade で側
 try 小さい楕円の Repeat で Count と Radius を動かします。`A` で元の楕円を編集すると、すべてのコピーに反映されます。
 demo
 step 1
-say 右パネルの + Add effect で一覧が開きます
+say 右の Effects の + Add effect で一覧が開きます
 click 180 110
 effects
 shot 1-list

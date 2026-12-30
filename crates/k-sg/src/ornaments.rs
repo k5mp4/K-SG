@@ -456,7 +456,7 @@ impl Studio {
             return "装飾するパスをクリック   ·   Shift＋クリックで追加   ·   Esc で終了";
         }
         if self.ornaments.swapping {
-            return "右の Brushes からクリックで差し替え   ·   Esc で取り消し";
+            return "Brushes からクリックで差し替え   ·   Esc で取り消し";
         }
         if self.editor.spot().is_some() {
             return "ドラッグでこのコピーだけを移動   ·   Alt＋ダブルクリックで形を編集   ·   Delete で消す   ·   Esc で選択を外す";
@@ -478,7 +478,7 @@ impl Studio {
             Some(_) => {
                 "丸や四角のハンドルをドラッグで調整   ·   Delete で外す   ·   Esc で選択を外す"
             }
-            None => "右の Ornament か Brushes から装飾を追加   ·   装飾をクリックで選択",
+            None => "Ornament か Brushes から装飾を追加   ·   装飾をクリックで選択",
         }
     }
 
@@ -649,12 +649,13 @@ impl Studio {
                 .text_color(rgb(if keep { 0x21232a } else { 0xffffff }))
                 .tooltip(workspace::tip(tip))
         };
+        let (left, right) = self.dock_margins(440.);
         Some(
             div()
                 .absolute()
                 .top(px(14.))
-                .left_0()
-                .right_0()
+                .left(px(left as f32))
+                .right(px(right as f32))
                 .flex()
                 .justify_center()
                 .child(
@@ -726,9 +727,15 @@ impl Studio {
     }
     /// Where the whole canvas is shown small while artwork is on the bench.
     pub(crate) fn inset(&self) -> Option<Rect> {
-        let (width, height) = (230., 160.);
-        let room = self.view.width() >= width * 2.6 && self.view.height() >= height * 2.4;
-        let at = (self.view.x1 - width - 14., self.view.y0 + 14.);
+        let free = self.free();
+        // Smaller where panels leave less room, and below the name of the bench.
+        let (width, height, top) = if free.width() < 760. {
+            (150., 104., 64.)
+        } else {
+            (230., 160., 14.)
+        };
+        let room = free.width() >= width * 2.6 && free.height() >= height * 2.4 + top;
+        let at = (free.x1 - width - 14., free.y0 + top);
         (self.benched() && room).then(|| Rect::from_origin_size(at, (width, height)))
     }
     /// The anchor point of the brush, and a small picture of the whole canvas.

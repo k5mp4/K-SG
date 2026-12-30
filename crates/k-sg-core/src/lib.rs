@@ -19,6 +19,7 @@ mod diagnose;
 mod document;
 mod editor;
 mod ornament;
+mod panels;
 mod parts;
 mod path_tools;
 mod planar;
@@ -32,6 +33,7 @@ pub use decor::{
     RampStop, Spiral, SpiralEnd, Spot, SpotStop, WidthLine, import_brush, presets,
 };
 pub use diagnose::{Problem, ProblemKind, Report};
+pub use panels::{FloatingPanel, PanelKind, PanelLayout, PanelPlace, PanelShow, PanelSide};
 pub use parts::{Part, Parts, Placed, Swatch};
 pub use path_tools::{curvature_comb, open_gaps};
 pub use relations::{Mark, RelationKind, Strength, Tag, Tie};

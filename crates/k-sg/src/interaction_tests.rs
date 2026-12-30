@@ -1652,6 +1652,118 @@ fn lift_events(view: &gpui::Entity<Studio>, w: &mut Window, cx: &mut App) {
     assert!(!view.read(cx).note.is_empty())
 }
 
+/// Panels are dragged by their names, and cover the canvas below them.
+fn panel_events(view: &gpui::Entity<Studio>, w: &mut Window, cx: &mut App) {
+    const KIND: PanelKind = PanelKind::Shape;
+    view.update(cx, |s, _| {
+        s.replace(Document::sample(), None);
+        s.editor.select(Some(3), false);
+        s.panels = Default::default();
+    });
+    let draw = |w: &mut Window, cx: &mut App| {
+        // The place of a panel is known after it was drawn once.
+        for _ in 0..2 {
+            view.update(cx, |_, cx| cx.notify());
+            w.draw(cx).clear()
+        }
+    };
+    let position = |p: Point| point(px(p.x as f32), px(p.y as f32));
+    let take = |grip: Vec2, cx: &mut App| {
+        view.update(cx, |s, _| {
+            let at = s.panel_area(KIND).unwrap().origin() + grip;
+            s.take_panel(KIND, at)
+        })
+    };
+    let go = |p: Point, w: &mut Window, cx: &mut App| {
+        let e = MouseMoveEvent {
+            position: position(p),
+            pressed_button: Some(MouseButton::Left),
+            modifiers: Default::default(),
+        };
+        view.update(cx, |s, cx| s.motion(&e, w, cx));
+        draw(w, cx)
+    };
+    let release = |p: Point, w: &mut Window, cx: &mut App| {
+        let e = MouseUpEvent {
+            button: MouseButton::Left,
+            position: position(p),
+            modifiers: Default::default(),
+            click_count: 1,
+        };
+        view.update(cx, |s, cx| s.up(&e, w, cx));
+        draw(w, cx)
+    };
+    let click = |p: Point, w: &mut Window, cx: &mut App| {
+        let e = MouseDownEvent {
+            button: MouseButton::Left,
+            position: position(p),
+            click_count: 1,
+            ..Default::default()
+        };
+        view.update(cx, |s, cx| s.down(&e, w, cx));
+        release(p, w, cx)
+    };
+    let area = |cx: &App| view.read(cx).panel_area(KIND).unwrap();
+    let selected = |cx: &App| view.read(cx).editor.primary();
+    draw(w, cx);
+    let stage = view.read(cx).view;
+    let (before, doc) = (area(cx), view.read(cx).editor.doc().clone());
+    assert!((before.x1 - stage.x1).abs() < 1.5, "{before:?} {stage:?}");
+    let grip = Vec2::new(90., 17.);
+
+    // The canvas does not get what happens on a panel.
+    click(Point::new(before.x0 + 6., stage.y1 - 6.), w, cx);
+    assert_eq!(selected(cx), Some(3));
+
+    // Escape during the drag, then the same again up to the release.
+    let left = Point::new(stage.x0 + 20., stage.center().y);
+    take(grip, cx);
+    go(left, w, cx);
+    assert_eq!(view.read(cx).free(), stage, "it left its column");
+    assert!(view.read(cx).panel_hint().is_some());
+    w.dispatch_keystroke(gpui::Keystroke::parse("escape").unwrap(), cx);
+    release(left, w, cx);
+    assert_eq!(area(cx), before);
+    assert_eq!(selected(cx), Some(3), "Escape only ends the drag");
+    take(grip, cx);
+    go(left, w, cx);
+    release(left, w, cx);
+    assert!((area(cx).x0 - stage.x0).abs() < 1.5, "{:?}", area(cx));
+
+    // Over the canvas it only covers what is right below.
+    take(grip, cx);
+    let middle = Point::new(stage.center().x, stage.y0 + 60.);
+    go(middle, w, cx);
+    release(middle, w, cx);
+    let floating = area(cx);
+    assert!((floating.origin() - (middle - grip)).hypot() < 2.);
+    assert_eq!(view.read(cx).free(), stage);
+    click(floating.center(), w, cx);
+    assert_eq!(selected(cx), Some(3));
+    take(grip, cx);
+    release(floating.origin() + grip, w, cx);
+    assert_eq!(area(cx), floating, "a click moves nothing");
+    view.update(cx, |s, _| s.fold_panel(KIND));
+    draw(w, cx);
+    assert!(area(cx).height() < 40.);
+    view.update(cx, |s, _| s.fold_panel(KIND));
+    draw(w, cx);
+    assert_eq!(area(cx), floating);
+
+    // Closed, it leaves the canvas free again.
+    view.update(cx, |s, _| s.toggle_panel(KIND));
+    draw(w, cx);
+    assert!(!view.read(cx).panel_shown(KIND));
+    assert!(view.read(cx).on_canvas(floating.center()));
+    assert_eq!(view.read(cx).editor.doc(), &doc);
+    assert!(!view.read(cx).editor.can_undo(), "panels are no edits");
+    view.update(cx, |s, _| {
+        s.panels = Default::default();
+        panels::test_panels(s);
+        s.panels = Default::default()
+    })
+}
+
 #[test]
 #[ignore = "opens a GPUI test window on a graphical desktop"]
 fn captured_motion_outside_window() {
@@ -1698,6 +1810,7 @@ fn captured_motion_outside_window() {
                     layer_events(&test, w, cx);
                     tie_events(&test, w, cx);
                     lift_events(&test, w, cx);
+                    panel_events(&test, w, cx);
                     passed.store(true, Ordering::Relaxed);
                     cx.quit()
                 })

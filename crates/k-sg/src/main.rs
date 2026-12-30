@@ -17,6 +17,7 @@ mod menus;
 mod ornament_panel;
 mod ornaments;
 mod paint;
+mod panels;
 mod parts;
 mod relations;
 mod review;
@@ -320,7 +321,8 @@ struct Studio {
     hex: Option<(Paint, String)>,
     comb: bool,
     diagnostics: bool,
-    /// Whether the effects to choose from are shown.
+    /// Whether the effects to choose from are shown, or hidden where nothing is
+    /// in use yet.
     adding: bool,
     layers: workspace::Layers,
     pictures: parts::Pictures,
@@ -345,6 +347,7 @@ struct Studio {
     letters: letters::Letters,
     ornaments: ornaments::Ornaments,
     menus: menus::Menus,
+    panels: panels::Panels,
     inspector: gpui::ScrollHandle,
     cache: paint::Cache,
     close_ok: bool,
@@ -434,6 +437,7 @@ impl Studio {
             letters: Default::default(),
             ornaments: Default::default(),
             menus: Default::default(),
+            panels: Default::default(),
             inspector: Default::default(),
             cache: Default::default(),
             close_ok: false,
@@ -449,6 +453,7 @@ impl Studio {
         self.ornaments.naming = None;
         self.carried = None;
         self.lift = None;
+        self.leave_panel();
         self.pairing = None;
         self.shaping = None;
         if let Some((_, camera)) = self.pan.take() {
@@ -545,21 +550,19 @@ impl Studio {
     fn fit(&mut self, selection: bool) {
         self.glide = None;
         if let Some(r) = self.editor.artwork_bounds(selection) {
-            let dock = if self.palette { 102. } else { 58. };
+            let mut room = self.room();
+            room.y1 -= if self.palette { 102. } else { 58. };
             // The small picture of the canvas stays beside the artwork.
-            let side = self.inset().map_or(0., |b| self.view.x1 - b.x0);
-            self.camera.fit(
-                r,
-                Vec2::new(
-                    self.view.width() - side + 36.,
-                    self.view.height() - dock + 24.,
-                ),
-            );
+            if let Some(b) = self.inset() {
+                room.x1 = room.x1.min(b.x0)
+            }
+            self.camera
+                .fit(r, Vec2::new(room.width() + 36., room.height() + 24.));
             if self.benched() {
                 // Room for handles, and for the surroundings of the artwork.
                 self.camera.zoom *= 0.62
             }
-            self.camera.center += Vec2::new(side, dock) * 0.5 / self.camera.zoom;
+            self.camera.center -= (room.center() - self.view.center()) / self.camera.zoom;
         }
     }
     /// Bring one place of the last inspection into view.
@@ -576,10 +579,11 @@ impl Studio {
         };
         // Close enough to see the place, but with its surroundings.
         let size = r.width().max(r.height()).max(1e-6) * 0.4;
-        let close = self.view.width().min(self.view.height()) / size;
+        let free = self.free();
+        let close = free.width().min(free.height()) / size;
         let mut goal = self.goal();
         goal.zoom = goal.zoom.max(close).clamp(0.01, 256.);
-        goal.center = at;
+        goal.center = at - (free.center() - self.view.center()) / goal.zoom;
         self.glide_to(goal)
     }
     fn problem_step(&mut self, step: ProblemStep) -> Result<(), &'static str> {
@@ -862,7 +866,7 @@ impl Studio {
             Action::Blend => {
                 self.note = match self.editor.morph() {
                     Ok(()) => {
-                        "2つの図形を Blend でつなぎました   ·   右の Weight で補間できます".into()
+                        "2つの図形を Blend でつなぎました   ·   Effects の Weight で補間できます".into()
                     }
                     Err(msg) => msg,
                 }
@@ -1123,7 +1127,7 @@ impl Studio {
                 self.note = match self.editor.inspect() {
                     Ok(report) => match report.problems.iter().filter(|p| !p.kept).count() {
                         0 => "問題は見つかりませんでした".into(),
-                        n => format!("確認したい場所が {n}か所あります   ·   右の一覧をクリックで表示"),
+                        n => format!("確認したい場所が {n}か所あります   ·   一覧をクリックで表示"),
                     },
                     Err(msg) => msg.into(),
                 }
@@ -1234,7 +1238,7 @@ impl Studio {
                 self.editor.command(cmd);
                 if self.editor.primary().is_some_and(|id| {
                     self.editor.item(id).kind.frame()
-                        && !self.view.contains(
+                        && !self.free().contains(
                             self.view.center()
                                 + self
                                     .camera
@@ -1275,7 +1279,8 @@ impl Studio {
             Action::Theme => self.dark = !self.dark,
             Action::Zoom(f) => {
                 let mut goal = self.goal();
-                goal.zoom_at(Point::ZERO, if f == 0. { 1. / goal.zoom } else { f });
+                let middle = (self.free().center() - self.view.center()).to_point();
+                goal.zoom_at(middle, if f == 0. { 1. / goal.zoom } else { f });
                 self.glide_to(goal)
             }
             Action::Fit(selection) => self.fit_smoothly(selection),
@@ -1521,6 +1526,10 @@ impl Studio {
             cx.notify();
             return;
         }
+        if key == "escape" && self.leave_panel() {
+            cx.notify();
+            return;
+        }
         if key == "escape" {
             if self.close_menus() {
                 cx.notify();
@@ -1632,10 +1641,10 @@ impl Studio {
                     self.menus.close();
                 } else {
                     let p = self.view.center() + self.camera.screen(self.cursor).to_vec2();
-                    let at = if self.view.contains(p) {
+                    let at = if self.on_canvas(p) {
                         p
                     } else {
-                        self.view.center()
+                        self.free().center()
                     };
                     self.open_radial(at);
                 }
@@ -1917,7 +1926,7 @@ impl Studio {
             return;
         }
         let p = pt(e.position);
-        if !self.view.contains(p) || self.editor.dragging() || self.scripted() {
+        if !self.on_canvas(p) || self.editor.dragging() || self.scripted() {
             return;
         }
         self.menus.close();
@@ -1926,9 +1935,10 @@ impl Studio {
         self.hex = None;
         self.number = None;
         self.rename = None;
+        let free = self.free();
         self.editor.guide_view = Some(Rect::from_points(
-            self.world(self.view.origin()),
-            self.world(Point::new(self.view.x1, self.view.y1)),
+            self.world(free.origin()),
+            self.world(Point::new(free.x1, free.y1)),
         ));
         let q = self.world(p);
         self.cursor = q;
@@ -2124,9 +2134,13 @@ impl Studio {
             return;
         }
         if e.pressed_button.is_none() && !self.scripted() {
-            self.lift = None
+            self.lift = None;
+            self.leave_panel();
         }
-        if self.lift_to(p) || self.carry(p) {
+        if self.panels_wait() {
+            cx.notify()
+        }
+        if self.carry_panel(p) || self.lift_to(p) || self.carry(p) {
             cx.notify();
             return;
         }
@@ -2136,7 +2150,7 @@ impl Studio {
             cx.notify();
             return;
         }
-        if !self.view.contains(p)
+        if !self.on_canvas(p)
             && self.pan.is_none()
             && !self.editor.dragging()
             && self.ornaments.stroke.is_empty()
@@ -2255,7 +2269,7 @@ impl Studio {
         if self.scripted() || (e.button == MouseButton::Middle && self.pan.is_none()) {
             return;
         }
-        if self.drop_lift() || self.drop_carried() {
+        if self.drop_panel() || self.drop_lift() || self.drop_carried() {
             cx.notify();
             return;
         }
@@ -2397,7 +2411,7 @@ impl Studio {
         cx.notify()
     }
     fn wheel(&mut self, e: &ScrollWheelEvent, w: &mut Window, cx: &mut Context<Self>) {
-        if self.view.contains(pt(e.position)) {
+        if self.on_canvas(pt(e.position)) {
             self.interrupt_review(w, cx);
         }
         if self.variations.is_some() {
@@ -2413,8 +2427,7 @@ impl Studio {
             self.change_range((dy * 0.0015).clamp(-1., 1.).exp(), e.modifiers, cx);
             return;
         }
-        if !self.view.contains(p) || self.editor.dragging() || self.pan.is_some() || self.scripted()
-        {
+        if !self.on_canvas(p) || self.editor.dragging() || self.pan.is_some() || self.scripted() {
             return;
         }
         // Hold what the pointer shows now, even while the view still moves.
@@ -2458,7 +2471,10 @@ fn main() {
                 move |w, cx| {
                     let view = cx.new(|cx| Studio::new(w, cx));
                     if review.is_none() {
-                        view.update(cx, |s, _| s.open_library())
+                        view.update(cx, |s, _| {
+                            s.open_library();
+                            s.open_panels()
+                        })
                     }
                     if review.is_some() {
                         view.update(cx, |s, _| {

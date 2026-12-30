@@ -201,34 +201,38 @@ impl Studio {
         }));
         vec![first, swatches]
     }
-    /// Everything for the tool, instead of the sections about the shape.
-    pub(crate) fn ornament_panel(&self, cx: &mut Context<Self>) -> Div {
-        let mut panel = div().flex().flex_col();
-        if !self.editor.selected().is_empty() {
-            panel = panel.child(self.ornament_list(cx));
+    /// Everything for the tool.
+    pub(crate) fn ornament_panel(&self, cx: &mut Context<Self>) -> Vec<Stateful<Div>> {
+        let mut all = vec![if self.editor.selected().is_empty() {
+            self.bare("Ornament")
+                .child(self.hint("装飾するパスをクリックするか、P で描きます"))
         } else {
-            panel = panel.child(
-                self.section("Ornament")
-                    .child(self.hint("装飾するパスをクリックするか、P で描きます")),
-            )
-        }
+            self.ornament_list(cx)
+        }];
         let (Some(layer), Some(k)) = (self.chosen_layer(), self.editor.decor_layer()) else {
-            return panel.child(self.brushes_panel(cx));
+            all.push(self.brushes_panel(cx));
+            return all;
         };
         if self.editor.spot().is_some() {
             // One copy at a time, clearly apart from what all copies share.
-            return panel.child(self.spot_panel(cx, k, layer));
+            all.push(self.spot_panel(cx, k, layer));
+            return all;
         }
-        let swapping = self.ornaments.swapping;
-        panel
-            .child(self.layer_section(cx, k, layer))
-            .when(swapping, |b| b.child(self.brushes_panel(cx)))
-            .children(self.curve_section(cx, k, layer))
-            .when(!swapping, |b| b.child(self.brushes_panel(cx)))
+        all.push(self.layer_section(cx, k, layer));
+        let curves = self.curve_section(cx, k, layer);
+        let brushes = self.brushes_panel(cx);
+        if self.ornaments.swapping {
+            all.push(brushes);
+            all.extend(curves)
+        } else {
+            all.extend(curves);
+            all.push(brushes)
+        }
+        all
     }
     fn ornament_list(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let t = self.theme();
-        let mut section = self.section("Ornament");
+        let mut section = self.bare("Ornament");
         let item = self.editor.decor_id().map(|id| self.editor.item(id));
         let decor = item.and_then(|i| i.decor());
         let layers = decor.map_or(&[][..], |d| &d.layers);
@@ -348,7 +352,7 @@ impl Studio {
             )
     }
     fn layer_section(&self, cx: &mut Context<Self>, k: usize, l: &DecorLayer) -> Stateful<Div> {
-        let mut section = self.section(l.name());
+        let mut section = self.part(l.name());
         match &l.make {
             Make::Brush(b) => section = self.brush_settings(cx, section, k, b),
             Make::Width(w) => {
@@ -617,7 +621,7 @@ impl Studio {
         let spot = |e| send(OrnamentAction::Spot(e));
         let own = edit_of.own_shape();
         let mut section = self
-            .section("This copy")
+            .part("This copy")
             .child(
                 line()
                     .child(
@@ -739,7 +743,7 @@ impl Studio {
     ) -> Option<Stateful<Div>> {
         let (kind, ramp) = self.shown_curve()?;
         let t = self.theme();
-        let mut section = self.section("Curves");
+        let mut section = self.part("Curves");
         let all = l.ramps();
         if all.len() > 1 {
             for some in all.chunks(3) {
@@ -976,7 +980,7 @@ impl Studio {
         let t = self.theme();
         let swapping = self.ornaments.swapping;
         let shelf = self.ornaments.shelf;
-        let mut section = self.section("Brushes").child(if swapping {
+        let mut section = self.part("Brushes").child(if swapping {
             self.hint("差し替えるブラシをクリックしてください。")
                 .text_color(rgb(t.accent))
         } else {
@@ -1193,6 +1197,10 @@ impl Studio {
         }
         Some(rows)
     }
+    /// Whether the place of a brush on its path can be chosen.
+    pub(crate) fn adjusts_brush(&self) -> bool {
+        self.benched_brush() && self.editor.brush_anchor().is_some()
+    }
     /// The place on the artwork that lies on the path.
     pub(crate) fn anchor_section(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let t = self.theme();
@@ -1223,7 +1231,7 @@ impl Studio {
             })))
         }
         Some(
-            self.section("Anchor point").child(
+            self.part("Anchor point").child(
                 line().gap(px(12.)).child(grid).child(
                     self.hint("パスに乗せる位置です。キャンバスの十字でも動かせます。")
                         .flex_1()

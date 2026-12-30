@@ -258,7 +258,7 @@ impl Studio {
             return;
         }
         let p = pt(e.position);
-        if !self.view.contains(p) {
+        if !self.on_canvas(p) {
             if self.menus.close() {
                 cx.notify();
             }
