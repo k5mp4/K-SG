@@ -71,6 +71,8 @@ enum Step {
     Font(bool, String),
     Letters(letters::LetterStep),
     Content(String),
+    /// The button of the tool, which has no key.
+    OrnamentTool,
     Ornament(OrnamentAction),
     /// A built-in brush by its key, as in `presets`.
     Brush(String),
@@ -531,6 +533,7 @@ impl Scene {
                     let value = rest.parse().map_err(|_| fail("value"))?;
                     steps.push(Step::SetField(field, value))
                 }
+                "ornament" if rest == "tool" => steps.push(Step::OrnamentTool),
                 "ornament" => steps.push(Step::Ornament(
                     ornament(rest).ok_or_else(|| fail("unknown ornament step"))?,
                 )),
@@ -1445,6 +1448,12 @@ impl Player<'_> {
                     let found = s.editor.letters().0.content;
                     (found != text).then(|| format!("expected the text {text}, found {found}"))
                 }),
+                Step::OrnamentTool => {
+                    self.read(|s| {
+                        s.pick_tool(Tool::Ornament);
+                        s.leave_tools()
+                    });
+                }
                 Step::Ornament(a) => {
                     let done = self.read(|s| {
                         s.hover = None;
@@ -2150,6 +2159,8 @@ mod tests {
         assert_eq!(list.last().unwrap().tool, "Variation Grid");
         let (old, _) = tutorials(&folder, Some("12-modal"), true).unwrap();
         assert_eq!(old[0].name, "12-modal");
+        let (list, at) = tutorials(&folder, Some("55-text"), false).unwrap();
+        assert_eq!((list.len(), list[at].tool.as_str()), (18, "Text"));
     }
     #[test]
     fn mistakes_name_the_line() {
@@ -2159,8 +2170,6 @@ mod tests {
             "clik 1 2",
             "move 1",
             "expect shapes many",
-        let (list, at) = tutorials(&folder, Some("55-text"), false).unwrap();
-        assert_eq!((list.len(), list[at].tool.as_str()), (18, "Text"));
             "hold hyper",
             "step 1",
         ] {

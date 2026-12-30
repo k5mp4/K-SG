@@ -79,6 +79,24 @@ fn glide_events(view: &gpui::Entity<Studio>, w: &mut Window, cx: &mut App) {
         assert!(steps > 5, "{steps}");
         s.camera = start;
     });
+
+    // F shows the selection from any tool, and only Shift+F draws frames.
+    let press = |k: &str, w: &mut Window, cx: &mut App| {
+        w.dispatch_keystroke(gpui::Keystroke::parse(k).unwrap(), cx);
+    };
+    let tool = view.read(cx).tool;
+    view.update(cx, |s, _| s.tool = Tool::Select);
+    press("f", w, cx);
+    view.update(cx, |s, _| {
+        assert!(s.tool == Tool::Select && s.glide.is_some());
+        s.glide = None;
+        s.camera = start
+    });
+    press("shift-f", w, cx);
+    view.update(cx, |s, _| {
+        assert!(s.tool == Tool::Frame);
+        s.tool = tool
+    });
 }
 
 fn canvas_events(view: &gpui::Entity<Studio>, w: &mut Window, cx: &mut App) {

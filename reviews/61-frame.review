@@ -1,14 +1,14 @@
 title 4分の1を描いてフレームにする
 open frame-corner.svg
 desktop
-try `Shift F` で曲線をクリックし、+ Live symmetry を押します。4方向に写り、閉じた形になります。
+try 中央下の Ornament で曲線をクリックし、+ Live symmetry を押します。4方向に写り、閉じた形になります。
 try ピンク色の中心をドラッグすると、写る位置が変わります。
 try Brushes の Ornamental から Flourish をクリックします。4か所に同じ飾りが並びます。
 try `A` で曲線の点を動かします。4か所が同時に変わります。
 try 保存して開き直しても、続きから編集できます。Expand を押すと、普通の図形になります。
 demo
 step 1
-key shift-f
+ornament tool
 click 220 104
 ornament symmetry
 shot 1-mirrored
@@ -36,7 +36,7 @@ shot 4-edited
 step 5
 say 保存して開き直しても、装飾の設定が残っています
 reload
-key shift-f
+ornament tool
 click 220 104
 expect ornaments 3
 amount size 1 60

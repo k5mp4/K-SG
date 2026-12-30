@@ -1224,16 +1224,7 @@ impl Studio {
                 self.curve_hover = None;
                 self.hot = None;
             }
-            Action::Tool(t) => {
-                self.editor.selection_mode = SelectionMode::Auto;
-                self.editor.edit_radial_corner(None);
-                self.editor.clear_anchors();
-                self.tool = t;
-                if t == Tool::Pen {
-                    self.editor.clear_selection()
-                }
-                self.enter_ornaments()
-            }
+            Action::Tool(t) => self.pick_tool(t),
             Action::Edit(cmd) => {
                 self.editor.command(cmd);
                 if self.editor.primary().is_some_and(|id| {
@@ -1299,6 +1290,16 @@ impl Studio {
         self.leave_tools();
         self.focus.focus(w);
         cx.notify()
+    }
+    fn pick_tool(&mut self, t: Tool) {
+        self.editor.selection_mode = SelectionMode::Auto;
+        self.editor.edit_radial_corner(None);
+        self.editor.clear_anchors();
+        self.tool = t;
+        if t == Tool::Pen {
+            self.editor.clear_selection()
+        }
+        self.enter_ornaments()
     }
     /// Drop the state of the crossing tools once another tool is active.
     fn leave_tools(&mut self) {
@@ -1879,7 +1880,7 @@ impl Studio {
                 "m" if m.shift => Action::Tool(Tool::Build),
                 "r" if m.shift => Action::Tool(Tool::Pivot),
                 "s" if m.shift => Action::Tool(Tool::Serif),
-                "f" if m.shift => Action::Tool(Tool::Ornament),
+                "f" if m.shift => Action::Tool(Tool::Frame),
                 "n" => Action::Tool(Tool::Pencil),
                 "w" => Action::Tool(Tool::Width),
                 // Never the whole shape while its endings or width profiles are edited.
@@ -1890,7 +1891,7 @@ impl Studio {
                 "a" => Action::Tool(Tool::Direct),
                 "p" => Action::Tool(Tool::Pen),
                 "t" => Action::Tool(Tool::Text),
-                "f" => Action::Tool(Tool::Frame),
+                "f" => Action::Fit(!self.editor.selected().is_empty()),
                 "r" => Action::Tool(Tool::Rect),
                 "e" => Action::Tool(Tool::Ellipse),
                 "s" => Action::Tool(Tool::Radial),

@@ -455,7 +455,7 @@ impl Studio {
                     "ctx-fit",
                     FIT,
                     "Fit all",
-                    "1",
+                    "Home",
                     "全体が収まるように表示します",
                     Action::Fit(false),
                 )),

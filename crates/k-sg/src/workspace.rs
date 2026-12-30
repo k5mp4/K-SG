@@ -581,12 +581,12 @@ impl Studio {
             (Tool::Pivot, PIVOT, "Shift R"),
             (Tool::Serif, SERIF, "Shift S"),
             (Tool::Width, WIDTH, "W"),
-            (Tool::Ornament, ORNAMENT, "Shift F"),
+            (Tool::Ornament, ORNAMENT, ""),
             (Tool::Pan, HAND, "H"),
             (Tool::Pen, PEN, "P"),
             (Tool::Pencil, PENCIL, "N"),
             (Tool::Text, TEXT, "T"),
-            (Tool::Frame, FRAME, "F"),
+            (Tool::Frame, FRAME, "Shift F"),
             (Tool::Radial, RADIAL, "S"),
         ] {
             if tool == Tool::Pen {
@@ -604,7 +604,9 @@ impl Studio {
                         if active { 0xffffff } else { t.ink },
                         if compact { 18. } else { 20. },
                     ))
-                    .tooltip(tip(format!("{}   {key}", tool.name()))),
+                    .tooltip(tip(format!("{}   {key}", tool.name())
+                        .trim_end()
+                        .to_owned())),
             )
         }
         bar = bar.child(self.separator());

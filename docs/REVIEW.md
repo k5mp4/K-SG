@@ -86,7 +86,7 @@ Web 版と同じ順番で全18本を再生し、`target/review/<場面>/` に PN
 | `flare 端 名前 値` | 選択中の Serif の端 `a` か `b` の数値を設定。名前は `length`、`lift`、`reach`、`curve`、`swell`、`radius`、`wrap`、`width`、`arcwidth`、`taper`、`spacing`、`smooth`。1 が 100% |
 | `expect serifs N` | ドキュメント全体の Serif の数 |
 | `brush 名前` | 組み込みのブラシを付ける。名前は小文字で、`leaf`、`flourish` など |
-| `ornament 操作` | Ornament の右パネルのボタン。`width`、`offset`、`spiral`、`branch`、`symmetry` で追加。`choose N`、`toggle N` は N 番目（下から0）を選択、表示の切り替え。`mode N 名前`、`side N 名前`、`mirror N 名前` は空白を除いた名前で指定。`shape N 項目 形` は Curves の形。`edit-brush`、`edit-copy`、`edit-branch` で編集画面を開き、`done` か `cancel` で閉じる。`push`、`relink`、`reset` は1つのコピー、`own N` は My brushes の N 番目（0から）、`swap` は Change、`create` は Create brush。ほかに `expand`、`release`、`guide`、`path` |
+| `ornament 操作` | `tool` で Ornament ツールに切り替える。ほかは Ornament のパネルのボタン。`width`、`offset`、`spiral`、`branch`、`symmetry` で追加。`choose N`、`toggle N` は N 番目（下から0）を選択、表示の切り替え。`mode N 名前`、`side N 名前`、`mirror N 名前` は空白を除いた名前で指定。`shape N 項目 形` は Curves の形。`edit-brush`、`edit-copy`、`edit-branch` で編集画面を開き、`done` か `cancel` で閉じる。`push`、`relink`、`reset` は1つのコピー、`own N` は My brushes の N 番目（0から）、`swap` は Change、`create` は Create brush。ほかに `expand`、`release`、`guide`、`path` |
 | `amount 名前 N 値` | N 番目の装飾の数値。名前は空白を除いた項目名。渦の終点側は末尾に `2` を付ける |
 | `import ファイル` | `reviews/` の SVG をブラシとして読み込む。利用者の My brushes には保存しない |
 | `reload` | .ksg の内容に変換し、それを開き直す。ファイルには書かない |
