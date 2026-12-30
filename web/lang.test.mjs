@@ -18,11 +18,18 @@ async function sources() {
   const found = new Map();
   const add = (text, path) => JAPANESE.test(text) && found.set(text, path);
 
-  for (const path of await files("reviews", ".review"))
-    for (const line of (await read(path)).split("\n")) {
+  for (const line of (await read("reviews/tutorials.tsv")).trim().split(/\r?\n/))
+    add(line.split("\t")[0], "reviews/tutorials.tsv");
+
+  for (const path of await files("reviews", ".review")) {
+    const lines = (await read(path)).split(/\r?\n/);
+    // ブラウザ版に入らない台本。
+    if (lines.includes("desktop")) continue;
+    for (const line of lines) {
       const said = line.match(/^(?:title|try|say) (.+?)\s*$/);
       if (said) add(said[1], path);
     }
+  }
 
   // 関係の説明は GPUI 版だけが使う。
   const engine = [...(await files("crates/k-sg-core/src", ".rs"))];

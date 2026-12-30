@@ -28,6 +28,12 @@ pub struct Item {
     /// The generated shape under a path whose points were edited.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) recipe: Option<Box<recipe::Recipe>>,
+    /// What a path of letters was typed as. Edited points make it a plain path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) text: Option<Box<Text>>,
+    /// Letters around this path, which holds their centerlines.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) skeleton: Option<Box<Skeleton>>,
     /// Lasting numbers of the anchors by element, once they differ from the
     /// numbers of the elements.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -53,6 +59,9 @@ pub struct Item {
     /// Applied in this order to the outline.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) deformers: Vec<Deformer>,
+    /// Lines, brushes and reflections that follow the finished outline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) decor: Option<Box<Decor>>,
     #[serde(default, skip_serializing_if = "Appearance::is_default")]
     pub appearance: Appearance,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -79,6 +88,8 @@ impl Item {
             g2_locks: BTreeSet::new(),
             anchor_kinds: BTreeMap::new(),
             recipe: None,
+            text: None,
+            skeleton: None,
             point_ids: vec![],
             symmetry: None,
             kept: vec![],
@@ -94,6 +105,7 @@ impl Item {
             widths: vec![],
             min_width: 0.,
             deformers: vec![],
+            decor: None,
             appearance: Default::default(),
         }
     }
@@ -103,6 +115,10 @@ impl Item {
             && self.deformers.len() <= Deformer::MANY
             && (self.deformers.is_empty() || !self.kind.frame())
             && self.deformers.iter().all(Deformer::valid)
+            && self
+                .decor
+                .as_ref()
+                .is_none_or(|d| !self.kind.frame() && d.valid())
             && (0.0..=Self::WIDEST).contains(&self.min_width)
             && (self.min_width == 0. || !self.kind.frame())
             && (self.serifs.is_empty()
@@ -123,6 +139,14 @@ impl Item {
                 .recipe
                 .as_ref()
                 .is_none_or(|r| matches!(self.kind, Kind::Path(_)) && r.valid())
+            && self
+                .text
+                .as_ref()
+                .is_none_or(|t| matches!(self.kind, Kind::Path(_)) && t.valid())
+            && self
+                .skeleton
+                .as_ref()
+                .is_none_or(|s| matches!(&self.kind, Kind::Path(p) if s.valid(p)))
             && self.valid_point_ids()
             && self
                 .symmetry
@@ -160,9 +184,15 @@ pub struct Document {
     pub(crate) groups: Groups,
     #[serde(default, skip_serializing_if = "Parts::is_empty")]
     pub(crate) parts: Parts,
+    /// Artwork for ornaments along paths.
+    #[serde(default, skip_serializing_if = "Brushes::is_empty")]
+    pub(crate) brushes: Brushes,
     /// Conditions between shapes, which edits keep.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) relations: Vec<Tie>,
+    /// Only while the artwork of a brush is edited: its anchor point.
+    #[serde(skip)]
+    pub(crate) anchor: Option<Point>,
 }
 impl Default for Document {
     fn default() -> Self {
@@ -173,7 +203,9 @@ impl Default for Document {
             combinations: vec![],
             groups: Groups::new(),
             parts: Parts::new(),
+            brushes: Brushes::new(),
             relations: vec![],
+            anchor: None,
         }
     }
 }
@@ -199,6 +231,7 @@ impl Document {
         let mut doc: Self = serde_json::from_str(data).map_err(|e| e.to_string())?;
         doc.name_groups();
         doc.validate()?;
+        crate::relations::straighten_rows(&mut doc);
         Ok(doc)
     }
     pub fn validate(&self) -> Result<(), String> {
@@ -228,6 +261,7 @@ impl Document {
         }
         self.validate_groups()?;
         self.validate_parts()?;
+        self.validate_brushes()?;
         self.validate_relations()?;
         self.validate_combinations()
     }
@@ -289,6 +323,13 @@ pub struct Evaluated {
     /// painted with this item.
     pub(crate) merged: Option<Id>,
     pub(crate) owner: bool,
+    /// The item takes part in a Pathfinder result.
+    pub(crate) combined: bool,
+    /// Ornaments along the outline, and what a mask leaves of them.
+    pub(crate) decor: Option<Arc<Decorated>>,
+    veiled: Option<Arc<Decorated>>,
+    /// Reflections of the item's own paint.
+    copies: std::cell::OnceCell<Vec<Arc<Batch>>>,
     /// Corners of the path that can be rounded, found when they are needed.
     pub(crate) grips: std::cell::OnceCell<Vec<RoundGrip>>,
     entry: Entry,
@@ -324,12 +365,80 @@ impl Evaluated {
             self.rect.union(bounds)
         };
         let bounds = bounds.inflate(pad, pad);
-        self.behind().map_or(bounds, |b| bounds.union(b))
+        let bounds = self.behind().map_or(bounds, |b| bounds.union(b));
+        self.adorned(bounds)
+    }
+    /// A box around the paint of the item, together with that of its ornaments.
+    fn adorned(&self, own: Rect) -> Rect {
+        let Some(d) = self.decorated() else {
+            return own;
+        };
+        let twins = d.twins.iter().map(|m| m.transform_rect_bbox(own));
+        let all = twins.fold(own, |a, b| a.union(b));
+        d.bounds.map_or(all, |b| all.union(b))
+    }
+    /// The ornaments that show.
+    pub fn decorated(&self) -> Option<&Arc<Decorated>> {
+        self.veiled.as_ref().or(self.decor.as_ref())
+    }
+    /// Everything that is painted over the item, from the back to the front.
+    pub fn ornaments(&self, i: &Item) -> impl Iterator<Item = &Arc<Batch>> {
+        let shown = self.decorated();
+        let copies = shown.map_or(&[][..], |d| self.copies(i, d));
+        copies.iter().chain(shown.map_or(&[][..], |d| d.batches()))
+    }
+    fn copies(&self, i: &Item, d: &Decorated) -> &[Arc<Batch>] {
+        self.copies.get_or_init(|| {
+            let mut out = Vec::new();
+            if i.decor().is_none_or(|d| d.bare) {
+                return out;
+            }
+            let mut add = |area: &BezPath, color, alpha: f64, line: Option<f64>| {
+                if area.is_empty() || alpha <= 0. {
+                    return;
+                }
+                out.extend(d.twins.iter().map(|m| {
+                    let path = *m * area;
+                    let pad = line.unwrap_or(0.) * 0.5;
+                    Arc::new(Batch {
+                        bounds: path.bounding_box().inflate(pad, pad),
+                        path,
+                        color,
+                        alpha,
+                        line,
+                        count: 1,
+                    })
+                }))
+            };
+            if let Some(color) = i.fill {
+                for s in self.sides() {
+                    add(&s.area, s.color(color), i.appearance.fill_alpha, None)
+                }
+                let area = self.fill_area.as_ref().unwrap_or(self.outline());
+                add(area, color, i.appearance.fill_alpha, None)
+            }
+            if let Some(color) = i.stroke.filter(|_| i.width > 0.) {
+                let alpha = i.appearance.stroke_alpha;
+                match &self.stroke_area {
+                    Some(area) => add(area, color, alpha, None),
+                    None => add(self.outline(), color, alpha, Some(i.width)),
+                }
+            }
+            out
+        })
     }
     pub fn extent(&self) -> Rect {
         let a = self.entry.0.lower();
         let b = self.entry.0.upper();
         Rect::new(a[0], a[1], b[0], b[1])
+    }
+    fn dressed(i: &Arc<Item>, offset: Vec2, d: &Document, shown: &mut Shown, draft: bool) -> Self {
+        let mut e = Self::new(i, offset);
+        if i.decor.is_some() {
+            e.decor = shown.result(i, e.outline(), offset, &d.brushes, draft);
+            e.entry = Entry(envelope(e.adorned(e.extent())), i.id)
+        }
+        e
     }
     pub(crate) fn new(i: &Item, offset: Vec2) -> Self {
         let rect = i.rect + offset;
@@ -350,6 +459,10 @@ impl Evaluated {
             unmasked: None,
             merged: None,
             owner: false,
+            combined: false,
+            decor: None,
+            veiled: None,
+            copies: Default::default(),
             grips: Default::default(),
         };
         let path = e.outline();
@@ -388,6 +501,30 @@ impl Evaluated {
                     .segments()
                     .any(|s| s.nearest(p, 0.01).distance_sq <= dist * dist)
         };
+        let near = Rect::from_center_size(p, (tolerance * 2., tolerance * 2.));
+        if self.decor.is_some()
+            && self.ornaments(i).any(|b| {
+                let reach = b.line.map_or(0., |w| w * 0.5);
+                b.bounds.overlaps(near)
+                    && if b.line.is_some() {
+                        let far = (tolerance + reach).powi(2);
+                        b.path
+                            .segments()
+                            .any(|s| s.nearest(p, 0.01).distance_sq <= far)
+                    } else {
+                        hit_area(&b.path, tolerance)
+                    }
+            })
+        {
+            return true;
+        }
+        // The path itself can always be taken.
+        if i.decor().is_some_and(|d| d.bare) {
+            return self
+                .outline()
+                .segments()
+                .any(|s| s.nearest(p, 0.01).distance_sq <= tolerance * tolerance);
+        }
         if i.fill.is_some()
             && i.appearance.fill_alpha > 0.
             && (hit_area(self.fill_area.as_ref().unwrap_or(self.outline()), tolerance)
@@ -424,17 +561,19 @@ pub(crate) struct Index {
     pub blobs: HashMap<Id, metaball::Blob>,
     /// Blend results by group, including compatibility and kink diagnostics.
     pub morphs: HashMap<Id, morph::MorphResult>,
-    /// Metaballs may be less accurate during a drag.
+    /// Metaballs and ornaments may be less accurate during a drag.
     pub draft: bool,
+    shown: Shown,
 }
 impl Index {
     pub fn new(d: &Document) -> Self {
-        Self::reusing(d, HashMap::new())
+        Self::reusing(d, Self::default())
     }
-    /// Start over, but keep the metaballs that did not change.
-    pub fn reusing(d: &Document, blobs: HashMap<Id, metaball::Blob>) -> Self {
+    /// Start over, but keep the metaballs and ornaments that did not change.
+    pub fn reusing(d: &Document, old: Self) -> Self {
         let mut idx = Self {
-            blobs,
+            blobs: old.blobs,
+            shown: old.shown,
             ..Self::default()
         };
         for (k, i) in d.items().enumerate() {
@@ -446,12 +585,15 @@ impl Index {
             }
         }
         let mut entries = Vec::with_capacity(d.items.len());
-        for i in d.items() {
-            let e = Evaluated::new(i, idx.offset(d, i.parent));
+        for i in &d.items {
+            let offset = idx.offset(d, i.parent);
+            let e = Evaluated::dressed(i, offset, d, &mut idx.shown, false);
             entries.push(e.entry.clone());
             idx.cache.insert(i.id, e);
         }
         idx.tree = RTree::bulk_load(entries);
+        let slots = &idx.slots;
+        idx.shown.tidy(|id| slots.contains_key(&id));
         idx.refresh_effects(d);
         idx
     }
@@ -482,6 +624,9 @@ impl Index {
             e.clipped = None;
             e.merged = None;
             e.owner = false;
+            e.combined = false;
+            e.veiled = None;
+            e.copies = Default::default();
         }
         for fx in &d.combinations {
             let root = fx.sources[0];
@@ -499,6 +644,7 @@ impl Index {
             for id in &fx.sources {
                 let e = self.cache.get_mut(id).unwrap();
                 let area = Some(result.take().unwrap_or_default());
+                e.combined = true;
                 match fx.channel {
                     Channel::Fill => {
                         e.fill_area = area;
@@ -522,6 +668,7 @@ impl Index {
                     .filter(|a| !a.is_empty())
                     .map(|a| a.bounding_box())
                     .chain(e.behind())
+                    .chain(e.ornaments(i).map(|b| b.bounds))
                     .reduce(|a, b| a.union(b));
                 let c = e.rect.center();
                 e.entry = Entry(envelope(shown.unwrap_or(Rect::from_points(c, c))), id);
@@ -592,6 +739,8 @@ impl Index {
             let e = self.cache.get_mut(&i.id).unwrap();
             e.unmasked = None;
             e.clipped = Some(vec![]);
+            // Ornaments follow a source, which does not show here.
+            e.veiled = e.decor.as_ref().map(|_| Default::default());
             e.merged = Some(g);
             e.owner = owner == Some(i.id);
             (e.fill_area, e.stroke_area) = if !e.owner {
@@ -634,6 +783,8 @@ impl Index {
             let e = self.cache.get_mut(&i.id).unwrap();
             e.unmasked = None;
             e.clipped = Some(vec![]);
+            // Ornaments follow a source, which does not show here.
+            e.veiled = e.decor.as_ref().map(|_| Default::default());
             e.merged = Some(g);
             e.owner = owner == Some(i.id);
             (e.fill_area, e.stroke_area) = if !e.owner {
@@ -655,6 +806,28 @@ impl Index {
         let shape = Clip::new(item(mask), self.cache[&mask].outline());
         for &i in inside {
             let e = self.cache.get_mut(&i.id).unwrap();
+            if let Some(shown) = e.decorated().cloned() {
+                // The reflections are cut where they are, not where they come from.
+                let cut = |area: &BezPath| {
+                    if i.id == mask {
+                        return BezPath::new();
+                    }
+                    clip(i, area, std::iter::once(&shape))
+                };
+                let copies = e.copies(i, &shown).iter().map(|b| {
+                    let path = cut(&b.area());
+                    let bounds = path.bounding_box();
+                    Arc::new(Batch {
+                        path,
+                        bounds,
+                        line: None,
+                        ..Batch::clone(b)
+                    })
+                });
+                let copies: Vec<_> = copies.filter(|b| !b.path.is_empty()).collect();
+                e.copies = copies.into();
+                e.veiled = Some(Arc::new(shown.clipped(cut)))
+            }
             let before = [e.fill_area.take(), e.stroke_area.take()];
             let (mut fill, mut stroke) = (BezPath::new(), BezPath::new());
             let mut sides = vec![];
@@ -686,6 +859,10 @@ impl Index {
             e.unmasked.get_or_insert_with(|| Box::new(before));
         }
     }
+    /// Items whose ornaments still show fewer details.
+    pub fn drafts(&self) -> Vec<Id> {
+        self.shown.drafts().collect()
+    }
     pub fn offset(&self, d: &Document, parent: Option<Id>) -> Vec2 {
         parent.map_or(Vec2::ZERO, |p| {
             d.items[self.slots[&p]].rect.origin().to_vec2()
@@ -696,7 +873,8 @@ impl Index {
     }
     pub fn update(&mut self, d: &Document, id: Id) {
         let i = &d.items[self.slots[&id]];
-        let e = Evaluated::new(i, self.offset(d, i.parent));
+        let offset = self.offset(d, i.parent);
+        let e = Evaluated::dressed(i, offset, d, &mut self.shown, self.draft);
         self.tree.remove(&self.cache[&id].entry);
         self.tree.insert(e.entry.clone());
         self.cache.insert(id, e);

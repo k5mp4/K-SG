@@ -47,8 +47,23 @@ pub(super) struct Links {
     net: Net,
     found: Vec<Link>,
     choice: Option<Choice>,
+    /// Translation of the whole shape during an in-progress drag.
+    shift: Vec2,
+}
+fn translate_symmetry(s: Symmetry, by: Vec2) -> Symmetry {
+    if by == Vec2::ZERO {
+        return s;
+    }
+    match s {
+        Symmetry::Line { at, angle } => Symmetry::Line { at: at + by, angle },
+        Symmetry::Point(at) => Symmetry::Point(at + by),
+        Symmetry::Turn { at, count } => Symmetry::Turn { at: at + by, count },
+    }
 }
 impl Links {
+    pub(super) fn clear_shift(&mut self) {
+        self.shift = Vec2::ZERO;
+    }
     fn index(&self) -> usize {
         self.choice
             .and_then(|c| self.found.iter().position(|l| l.matches(c)))
@@ -79,6 +94,7 @@ impl Editor {
         }
         self.links.key = key;
         self.links.found.clear();
+        self.links.shift = Vec2::ZERO;
         let axis = id.and_then(|id| self.axis_of(id));
         self.links.kept = axis.is_some();
         let Some(id) = id.filter(|_| self.mirror || axis.is_some()) else {
@@ -168,7 +184,7 @@ impl Editor {
         }
         let (partners, own) = match links.active()? {
             Link::Shapes(p) => (p.clone(), None),
-            Link::Own(s, _) => (vec![], Some(*s)),
+            Link::Own(s, _) => (vec![], Some(translate_symmetry(*s, links.shift))),
         };
         Some(Mirroring {
             partners,
@@ -290,7 +306,8 @@ impl Editor {
         if !(self.mirror || self.links.kept) || self.links.key.and_then(|k| k.1) != Some(id) {
             return;
         }
-        let links = std::mem::take(&mut self.links);
+        let mut links = std::mem::take(&mut self.links);
+        links.shift = Vec2::ZERO;
         let original = &before.items[self.index.slots[&id]];
         let changed = {
             let now = self.item(id);
@@ -331,17 +348,20 @@ impl Editor {
                 }
             }
             Some(Link::Own(_, images)) if changed => {
-                if links.kept
-                    && let Some(axis) = original.symmetry
-                    && let Some(net) = Net::new(&self.eval(id).path)
+                if let Some(net) = Net::new(&self.eval(id).path)
                     && let Some(by) = moved(&links.net, &net)
                 {
-                    // The axis goes along with the shape.
-                    let offset = self.index.offset(self.doc(), original.parent);
-                    let mut axis = axis.placed(original.rect + offset);
-                    axis.at += by;
-                    let r = self.eval(id).rect;
-                    self.edit(id).symmetry = Some(axis.stored(r));
+                    // The whole shape translated: move the symmetry axis along with it.
+                    links.shift = by;
+                    if links.kept
+                        && let Some(axis) = original.symmetry
+                    {
+                        let offset = self.index.offset(self.doc(), original.parent);
+                        let mut axis = axis.placed(original.rect + offset);
+                        axis.at += by;
+                        let r = self.eval(id).rect;
+                        self.edit(id).symmetry = Some(axis.stored(r));
+                    }
                     self.links = links;
                     return;
                 }

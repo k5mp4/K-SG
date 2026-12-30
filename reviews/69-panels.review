@@ -1,0 +1,62 @@
+title パネルの表示とドッキング
+open numbers.ksg
+desktop
+try 星をクリックで選びます。右パネルは名前、位置、色などの基本項目だけになり、星だけの数値はその左の Shape パネルに出ます。
+try 右パネルの Panels で Effects を押し、Twist を選びます。かけた効果は Effects パネルに並び、Angle を左右にドラッグして調整できます。
+try Effects パネルの名前の部分を、キャンバスの左端までドラッグして離します。青い帯が、ドッキングする場所です。`Esc`で元の場所に戻ります。
+try 今度はキャンバスの中ほどで離して、パネルを浮かせます。Shape パネルの上に重ねると、青い線の位置に積み重なります。
+try パネルの名前をダブルクリックしてたたみます。右端の × で閉じ、右パネルの Panels から開き直します。Panels の右上の矢印で、すべて最初の位置に戻ります。
+demo
+step 1
+say 星を選ぶと、星だけの数値が Shape パネルに出ます
+expect panels none
+click 300 300
+expect panels shape
+shot 1-shape
+step 2
+say Effects から効果を選びます
+effects
+expect panels shape effects
+shot 2-choose
+effect twist
+twist 0 40
+effect bend
+param angle 1 60
+expect panels shape effects
+shot 3-applied
+step 3
+say パネルの名前をドラッグして、左端へ運びます
+dock take effects
+dock left
+shot 4-carry-left
+dock escape
+dock take effects
+dock left
+dock drop
+shot 5-left
+step 4
+say 中ほどで離すと、パネルが浮きます
+dock take effects
+dock to 300 40
+shot 6-carry-free
+dock drop
+shot 7-floating
+dock take effects
+dock above shape
+shot 8-carry-above
+dock drop
+shot 9-stacked
+step 5
+say たたむ、閉じる、最初の位置に戻す
+dock fold effects
+shot 10-folded
+dock toggle effects
+expect panels shape
+shot 11-closed
+dock toggle effects
+dock fold effects
+dock reset
+expect panels shape effects
+theme
+shot 12-dark
+theme

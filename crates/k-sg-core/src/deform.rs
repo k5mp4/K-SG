@@ -554,10 +554,13 @@ impl Item {
         let least = self.least_width();
         let mut wide = least > 0.;
         let widen = |shape: &BezPath| width::widen(shape, least).map(Layer::new);
-        let mut front = (!self.serifs.is_empty())
-            .then(|| serif::decorate(source, &self.serifs, least))
-            .flatten()
-            .map(Layer::new);
+        let mut front = self.skeleton_outline(source, rect).map(Layer::new);
+        if !self.serifs.is_empty() {
+            let base = front.as_ref().map_or(source, |f| &f.path);
+            if let Some(next) = serif::decorate(base, &self.serifs, least) {
+                front = Some(Layer::new(next));
+            }
+        }
         if !self.widths.is_empty() {
             let base = front
                 .as_ref()
@@ -632,9 +635,18 @@ impl Item {
         if let Some(r) = &mut self.recipe {
             r.frame = by * r.frame
         }
+        if let Some(t) = &mut self.text {
+            t.frame = by * t.frame
+        }
+        if let Some(s) = &mut self.skeleton {
+            s.frame = by * s.frame
+        }
         self.symmetry = self.symmetry.map(|a| a.moved(by).turned(motion));
         for k in &mut self.kept {
             k.at = by * k.at
+        }
+        if let Some(d) = &mut self.decor {
+            d.carry(by, motion)
         }
     }
 }
@@ -722,6 +734,96 @@ fn remap(
     }
     out
 }
+/// Bend an outline whose size is about 1.
+pub(crate) fn bend(path: &BezPath, map: impl Fn(Point) -> Point, tolerance: f64) -> BezPath {
+    remap(&Layer::new(path.clone()), map, 1., tolerance, 2).path
+}
+/// Move an outline whose size is about 1 sideways. The function gives the way to
+/// go for a place and the normal there, and must keep the direction of curves.
+pub(crate) fn shift(path: &BezPath, by: impl Fn(Point, Vec2) -> Vec2, tolerance: f64) -> BezPath {
+    let normal = |v: Vec2| Vec2::new(-v.y, v.x);
+    let mut out = Layer::default();
+    for (range, closed) in path_tools::contours(path) {
+        let mut contour = BezPath::from_vec(path.elements()[range].to_vec());
+        if closed {
+            contour.close_path()
+        }
+        let segs: Vec<PathSeg> = contour
+            .segments()
+            .filter(|s| direction(s, false) != Vec2::ZERO)
+            .collect();
+        let n = segs.len();
+        // Where two sides meet, both move as far as they do elsewhere.
+        let corners: Vec<Point> = (0..n)
+            .map(|k| {
+                let p = segs[k].start();
+                let u = normal(direction(&segs[(k + n - 1) % n], true));
+                let v = normal(direction(&segs[k], false));
+                let (a, b) = (by(p, u), by(p, v));
+                let turn = u.cross(v);
+                if turn.abs() < 0.02 {
+                    return p + (a + b) * 0.5;
+                }
+                let (x, y) = (a.dot(u), b.dot(v));
+                let to = Vec2::new(x * v.y - y * u.y, y * u.x - x * v.x) / turn;
+                let most = a.hypot().max(b.hypot()) * 2.5;
+                p + to * (most / to.hypot().max(1e-12)).min(1.)
+            })
+            .collect();
+        for (k, seg) in segs.iter().enumerate() {
+            let (from, to) = (corners[k], corners[(k + 1) % n]);
+            if k == 0 {
+                out.push(PathEl::MoveTo(from), false)
+            }
+            if matches!(seg, PathSeg::Line(_)) {
+                if k + 1 < n {
+                    out.push(PathEl::LineTo(to), false)
+                }
+                continue;
+            }
+            let seg = seg.to_cubic();
+            let speed = seg.deriv();
+            let ends = [
+                direction(&PathSeg::Cubic(seg), false),
+                direction(&PathSeg::Cubic(seg), true),
+            ];
+            let way = |t: f64| {
+                let v = speed.eval(t).to_vec2();
+                if v.hypot() > 1e-6 {
+                    v.normalize()
+                } else {
+                    ends[usize::from(t > 0.5)]
+                }
+            };
+            let plain = |t: f64| {
+                let p = seg.eval(t);
+                p + by(p, normal(way(t)))
+            };
+            let (a, b) = (from - plain(0.), to - plain(1.));
+            let at = |t: f64| plain(t) + a * (1. - t).powi(3) + b * t.powi(3);
+            let tangent = |t: f64| {
+                const STEP: f64 = 1e-4;
+                let (s, e) = ((t - STEP).max(0.), (t + STEP).min(1.));
+                let v = (at(e) - at(s)) / (e - s);
+                // The direction at the ends is exact.
+                match t {
+                    0. => ends[0] * v.dot(ends[0]),
+                    1. => ends[1] * v.dot(ends[1]),
+                    _ => v,
+                }
+            };
+            let fit = Fit {
+                at: &at,
+                tangent: &tangent,
+                tolerance,
+                soft: false,
+            };
+            fit.part(0., 1., 0, 0, &mut out)
+        }
+        out.push(PathEl::ClosePath, false)
+    }
+    out.path
+}
 struct Plane<F> {
     map: F,
     reach: f64,
@@ -752,7 +854,14 @@ impl<F: Fn(Point) -> Point> Plane<F> {
         } else {
             (size * f64::from(1u32 << self.least)).max(1.).log2().ceil() as u32
         };
-        let seg = seg.to_cubic();
+        let seg = match seg {
+            // Handles of a third keep the speed even.
+            PathSeg::Line(l) => {
+                let third = (l.p1 - l.p0) / 3.;
+                CubicBez::new(l.p0, l.p0 + third, l.p1 - third, l.p1)
+            }
+            _ => seg.to_cubic(),
+        };
         let tangent = |t: f64| {
             let (p, v) = (seg.eval(t), seg.deriv().eval(t).to_vec2());
             let length = v.hypot();
@@ -797,6 +906,25 @@ impl<A: Fn(f64) -> Point, T: Fn(f64) -> Vec2> Fit<'_, A, T> {
         self.part(a, mid, depth + 1, least, out);
         self.part(mid, b, depth + 1, least, out);
     }
+}
+
+/// Curves along a moving point, given by its place and speed for 0 to 1.
+pub(crate) fn trace(
+    at: &impl Fn(f64) -> Point,
+    tangent: &impl Fn(f64) -> Vec2,
+    tolerance: f64,
+    least: u32,
+) -> Vec<PathEl> {
+    let mut out = Layer::default();
+    let fit = Fit {
+        at,
+        tangent,
+        tolerance,
+        soft: false,
+    };
+    out.push(PathEl::MoveTo(at(0.)), false);
+    fit.part(0., 1., 0, least, &mut out);
+    out.path.elements()[1..].to_vec()
 }
 
 /// Direction at an end, even where a handle has no length.
@@ -845,7 +973,7 @@ fn trimmed(run: &[(PathSeg, f64)], from: f64, to: f64) -> Vec<PathSeg> {
     out
 }
 /// The contours one by one.
-fn split(path: &BezPath) -> Vec<BezPath> {
+pub(crate) fn split(path: &BezPath) -> Vec<BezPath> {
     let mut out: Vec<BezPath> = Vec::new();
     for &el in path.elements() {
         if matches!(el, PathEl::MoveTo(_)) || out.is_empty() {

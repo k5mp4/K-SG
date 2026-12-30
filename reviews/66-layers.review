@@ -1,0 +1,31 @@
+title 選んだ図形の行まで Layers を動かす
+open layers.svg
+try 上から2段目の図形をクリックします。左の Layers が、その図形の行まで動きます。
+try 一番上の段をダブルクリックします。グループの中の図形の行が見えます。
+try Layers をホイールで動かしてから、同じ図形をもう一度クリックします。選択中の行に戻ります。
+demo
+step 1
+shot 1-start
+click 200 210
+expect selected 1
+shot 2-lower
+say 一番下の段の行は Layers の上のほうにあります
+click 200 540
+expect selected 1
+shot 3-upper
+step 2
+click 300 100
+expect selected 8
+shot 4-group
+double 300 100
+expect selected 1
+shot 5-inside
+step 3
+click 300 100
+expect selected 1
+key escape
+key escape
+key escape
+expect selected 0
+shot 6-cleared
+expect unchanged

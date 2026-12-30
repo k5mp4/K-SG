@@ -14,19 +14,34 @@ pub use deform::{Deformer, Effect, Param, Side};
 mod fillet;
 pub(crate) use fillet::LineCorner;
 pub use fillet::{RoundCorner, RoundGrip};
+mod decor;
 mod diagnose;
 mod document;
 mod editor;
+mod ornament;
+mod panels;
 mod parts;
 mod path_tools;
 mod planar;
 mod recipe;
 mod relations;
+pub(crate) use decor::Shown;
+pub use decor::{
+    Batch, Branch, Brush, BrushMode, BrushSide, Brushes, CurveBrush, CurveSample, Decor,
+    DecorLayer, DecorParam, Decorated, Edit, Imported, Library, LibraryBrush, LiveSymmetry, Make,
+    MirrorKind, OffsetLines, Piece, Plan, Preset, Profile, Rail, Ramp, RampKind, RampShape,
+    RampStop, Spiral, SpiralEnd, Spot, SpotStop, WidthLine, import_brush, presets,
+};
 pub use diagnose::{Problem, ProblemKind, Report};
+pub use panels::{FloatingPanel, PanelKind, PanelLayout, PanelPlace, PanelShow, PanelSide};
 pub use parts::{Part, Parts, Placed, Swatch};
 pub use path_tools::{curvature_comb, open_gaps};
-pub use relations::{Mark, RelationKind, Strength, Tie};
+pub use relations::{Mark, RelationKind, Strength, Tag, Tie};
+mod freehand;
 mod simplify;
+mod skeleton;
+pub(crate) use skeleton::Skeleton;
+pub use skeleton::SkeletonStyle;
 mod slant;
 mod smooth;
 mod snap;
@@ -35,6 +50,7 @@ mod tips;
 mod track;
 pub(crate) use track::Track;
 mod tunni;
+pub use freehand::freehand;
 pub use simplify::anchor_count;
 pub use smooth::{Continuity, Junction, junctions};
 pub use snap::Guide;
@@ -48,6 +64,7 @@ pub use morph::{Kink, Morph, MorphStatus};
 mod sample;
 mod svg;
 mod symmetry;
+mod text;
 pub use document::*;
 pub use editor::*;
 pub use geometry::*;
@@ -57,3 +74,4 @@ pub use planar::{PivotPart, Region, Strand};
 pub use sample::*;
 pub use svg::import_svg;
 pub use symmetry::{Axis, Symmetry, SymmetryKind};
+pub use text::{FontAxis, Text, TextAlign, add_font, font_axes, has_font};

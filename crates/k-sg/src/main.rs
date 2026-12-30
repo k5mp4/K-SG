@@ -1,10 +1,23 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 mod files;
 mod icons;
+#[cfg(windows)]
+mod ime;
+#[cfg(not(windows))]
+mod ime {
+    pub fn cancel() {}
+}
 #[cfg(test)]
 mod interaction_tests;
+mod letters;
+mod library;
+mod lift;
 mod measure;
+mod menus;
+mod ornament_panel;
+mod ornaments;
 mod paint;
+mod panels;
 mod parts;
 mod relations;
 mod review;
@@ -51,6 +64,18 @@ enum Tool {
     Pivot,
     Serif,
     Width,
+    Text,
+    Ornament,
+    Pencil,
+}
+/// What a typed color is for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Paint {
+    Item(Channel),
+    /// An ornament of the selected path.
+    Layer(usize),
+    /// The chosen copy of a brush.
+    Copy,
 }
 impl Tool {
     fn name(self) -> &'static str {
@@ -72,6 +97,9 @@ impl Tool {
             Self::Pivot => "Pivot rotate",
             Self::Serif => "Serif",
             Self::Width => "Width",
+            Self::Text => "Text",
+            Self::Ornament => "Ornament",
+            Self::Pencil => "Pencil",
         }
     }
     fn shape(self) -> Option<Kind> {
@@ -105,6 +133,7 @@ impl Tool {
 #[derive(Clone)]
 enum Action {
     Tool(Tool),
+    Mode(SelectionMode),
     Edit(Command),
     Collapse(Id),
     Corners(Option<u32>),
@@ -137,6 +166,7 @@ enum Action {
     NextSymmetry,
     /// Mirror the selection, upside down if true.
     Flip(bool),
+    Arrange(Arrange),
     Group,
     Ungroup,
     Mask,
@@ -180,7 +210,7 @@ enum Action {
     Divide,
     Outline,
     Simplify,
-    Hex(Channel),
+    Hex(Paint),
     Boolean(Channel, Option<Operation>),
     /// What the selected anchors keep.
     Anchor(AnchorKind),
@@ -203,8 +233,14 @@ enum Action {
     Relate(RelationKind),
     Strength(Id, Strength),
     Unrelate(Id),
+    /// Let the selection join a relation, or leave it.
+    Join(Id),
+    /// Let one shape leave a relation.
+    TakeOut(Id, Id),
     /// Select what a relation connects.
     RelationShapes(Id),
+    Letters(letters::LetterStep),
+    Ornament(ornaments::OrnamentAction),
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum ProblemStep {
@@ -272,22 +308,26 @@ struct Studio {
     view: Rect,
     pan: Option<(Point, Camera)>,
     scrub: Option<Scrub>,
+    /// Press on a numeric relation badge, until it turns into a scrub drag or click-to-type.
+    badge_scrub: Option<(Id, f64, f64)>,
     cursor: Point,
     hover: Option<Id>,
     hot: Option<Handle>,
     note: String,
     file: Option<PathBuf>,
     title: String,
-    rename: Option<String>,
+    rename: Option<letters::Entry>,
     number: Option<NumberInput>,
-    hex: Option<(Channel, String)>,
+    hex: Option<(Paint, String)>,
     comb: bool,
     diagnostics: bool,
-    /// Whether the effects to choose from are shown.
+    /// Whether the effects to choose from are shown, or hidden where nothing is
+    /// in use yet.
     adding: bool,
     layers: workspace::Layers,
     pictures: parts::Pictures,
     carried: Option<parts::Carried>,
+    lift: Option<lift::Lift>,
     palette: bool,
     pen: Pen,
     target: Option<CurveTarget>,
@@ -304,6 +344,11 @@ struct Studio {
     shaping: Option<SymmetryKind>,
     /// Crossing that the pivot tool turns artwork around.
     center: Option<Point>,
+    letters: letters::Letters,
+    ornaments: ornaments::Ornaments,
+    menus: menus::Menus,
+    panels: panels::Panels,
+    inspector: gpui::ScrollHandle,
     cache: paint::Cache,
     close_ok: bool,
     initial: bool,
@@ -325,9 +370,22 @@ impl Studio {
         editor.smart = true;
         editor.mirror = true;
         editor.select(Some(3), false);
+        #[cfg(windows)]
+        if w.is_window_active() {
+            ime::install();
+        }
         cx.observe_window_activation(w, |s, w, cx| {
+            #[cfg(windows)]
+            if w.is_window_active() {
+                ime::install();
+            }
             if !w.is_window_active() && !s.scripted() {
                 s.space = false;
+                s.letters.selecting = false;
+                // Come back to the same place, for example with a copied text.
+                if s.editor.typing().is_some() {
+                    return;
+                }
                 s.pen.release();
                 s.abort();
                 cx.notify()
@@ -349,6 +407,7 @@ impl Studio {
             view: Rect::ZERO,
             pan: None,
             scrub: None,
+            badge_scrub: None,
             cursor: Point::ZERO,
             hover: None,
             hot: None,
@@ -364,6 +423,7 @@ impl Studio {
             layers: Default::default(),
             pictures: Default::default(),
             carried: None,
+            lift: None,
             palette: true,
             pen: Pen::default(),
             target: None,
@@ -374,20 +434,33 @@ impl Studio {
             pairing: None,
             shaping: None,
             center: None,
+            letters: Default::default(),
+            ornaments: Default::default(),
+            menus: Default::default(),
+            panels: Default::default(),
+            inspector: Default::default(),
             cache: Default::default(),
             close_ok: false,
             initial: true,
         }
     }
     fn abort(&mut self) {
+        self.menus.close();
+        self.letters.selecting = false;
         self.editor.cancel();
+        self.ornaments.pull = None;
+        self.ornaments.stroke.clear();
+        self.ornaments.naming = None;
         self.carried = None;
+        self.lift = None;
+        self.leave_panel();
         self.pairing = None;
         self.shaping = None;
         if let Some((_, camera)) = self.pan.take() {
             self.camera = camera
         }
         self.scrub = None;
+        self.badge_scrub = None;
         self.hex = None;
         self.number = None;
         self.rename = None;
@@ -477,12 +550,19 @@ impl Studio {
     fn fit(&mut self, selection: bool) {
         self.glide = None;
         if let Some(r) = self.editor.artwork_bounds(selection) {
-            let dock = if self.palette { 102. } else { 58. };
-            self.camera.fit(
-                r,
-                Vec2::new(self.view.width() + 36., self.view.height() - dock + 24.),
-            );
-            self.camera.center.y += dock * 0.5 / self.camera.zoom;
+            let mut room = self.room();
+            room.y1 -= if self.palette { 102. } else { 58. };
+            // The small picture of the canvas stays beside the artwork.
+            if let Some(b) = self.inset() {
+                room.x1 = room.x1.min(b.x0)
+            }
+            self.camera
+                .fit(r, Vec2::new(room.width() + 36., room.height() + 24.));
+            if self.benched() {
+                // Room for handles, and for the surroundings of the artwork.
+                self.camera.zoom *= 0.62
+            }
+            self.camera.center -= (room.center() - self.view.center()) / self.camera.zoom;
         }
     }
     /// Bring one place of the last inspection into view.
@@ -499,10 +579,11 @@ impl Studio {
         };
         // Close enough to see the place, but with its surroundings.
         let size = r.width().max(r.height()).max(1e-6) * 0.4;
-        let close = self.view.width().min(self.view.height()) / size;
+        let free = self.free();
+        let close = free.width().min(free.height()) / size;
         let mut goal = self.goal();
         goal.zoom = goal.zoom.max(close).clamp(0.01, 256.);
-        goal.center = at;
+        goal.center = at - (free.center() - self.view.center()) / goal.zoom;
         self.glide_to(goal)
     }
     fn problem_step(&mut self, step: ProblemStep) -> Result<(), &'static str> {
@@ -593,6 +674,18 @@ impl Studio {
         true
     }
     fn act(&mut self, a: Action, w: &mut Window, cx: &mut Context<Self>) {
+        // Files contain the document, never only the artwork of a brush.
+        if matches!(
+            a,
+            Action::New
+                | Action::Open
+                | Action::Save(_)
+                | Action::Export(_)
+                | Action::ExportAll
+                | Action::Variations
+        ) {
+            self.close_benches()
+        }
         if self.tool == Tool::Pen {
             let handled = match a {
                 Action::Undo => self.pen.undo(),
@@ -610,6 +703,7 @@ impl Studio {
             if matches!(
                 a,
                 Action::Tool(_)
+                    | Action::Mode(_)
                     | Action::Save(_)
                     | Action::Export(_)
                     | Action::ExportAll
@@ -619,6 +713,7 @@ impl Studio {
                     | Action::Edit(_)
                     | Action::Outline
                     | Action::Flip(_)
+                    | Action::Arrange(_)
                     | Action::Group
                     | Action::Ungroup
                     | Action::Mask
@@ -650,7 +745,11 @@ impl Studio {
                     | Action::Relate(_)
                     | Action::Strength(..)
                     | Action::Unrelate(_)
+                    | Action::Join(_)
+                    | Action::TakeOut(..)
                     | Action::RelationShapes(_)
+                    | Action::Letters(_)
+                    | Action::Ornament(_)
             ) {
                 if self.pen.nodes().len() >= 2 && !self.finish_pen(false) {
                     cx.notify();
@@ -659,8 +758,14 @@ impl Studio {
                 self.pen = Pen::default()
             }
         }
+        if self.typing_undo(&a) {
+            cx.notify();
+            return;
+        }
         let shaping = self.shaping;
-        self.abort();
+        if !self.goes_on_typing(&a) {
+            self.abort()
+        }
         if !matches!(
             a,
             Action::Zoom(_)
@@ -700,6 +805,11 @@ impl Studio {
                     Ok(()) if vertical => "上下に反転しました".into(),
                     Ok(()) => "左右に反転しました".into(),
                     Err(msg) => msg.into(),
+                }
+            }
+            Action::Arrange(how) => {
+                if let Err(msg) = self.editor.arrange(how) {
+                    self.note = msg.into()
                 }
             }
             Action::Group => {
@@ -756,7 +866,7 @@ impl Studio {
             Action::Blend => {
                 self.note = match self.editor.morph() {
                     Ok(()) => {
-                        "2つの図形を Blend でつなぎました   ·   右の Weight で補間できます".into()
+                        "2つの図形を Blend でつなぎました   ·   Effects の Weight で補間できます".into()
                     }
                     Err(msg) => msg,
                 }
@@ -1017,7 +1127,7 @@ impl Studio {
                 self.note = match self.editor.inspect() {
                     Ok(report) => match report.problems.iter().filter(|p| !p.kept).count() {
                         0 => "問題は見つかりませんでした".into(),
-                        n => format!("確認したい場所が {n}か所あります   ·   右の一覧をクリックで表示"),
+                        n => format!("確認したい場所が {n}か所あります   ·   一覧をクリックで表示"),
                     },
                     Err(msg) => msg.into(),
                 }
@@ -1074,6 +1184,17 @@ impl Studio {
                 }
             }
             Action::Unrelate(id) => self.editor.remove_relation(id),
+            Action::TakeOut(tie, item) => {
+                self.note = self.take_out(tie, item).unwrap_or_else(str::to_owned)
+            }
+            Action::Join(id) => {
+                let name = self.tie_name(id);
+                self.note = match self.editor.join_or_leave(id) {
+                    Ok(Joining::Add(n)) => format!("{name} に {n}つ加えました"),
+                    Ok(Joining::TakeOut(n)) => format!("{name} から {n}つ外しました"),
+                    Err(msg) => msg.into(),
+                }
+            }
             Action::RelationShapes(id) => {
                 self.editor.select_related(id);
                 self.tool = Tool::Select
@@ -1089,19 +1210,35 @@ impl Studio {
                 self.tool = Tool::Select;
                 self.editor.edit_radial_corner(index);
             }
+            Action::Mode(mode) => {
+                if self.editor.selection_mode != mode {
+                    self.editor.clear_anchors();
+                }
+                self.editor.edit_radial_corner(None);
+                self.tool = if mode == SelectionMode::Face {
+                    Tool::Select
+                } else {
+                    Tool::Direct
+                };
+                self.editor.selection_mode = mode;
+                self.curve_hover = None;
+                self.hot = None;
+            }
             Action::Tool(t) => {
+                self.editor.selection_mode = SelectionMode::Auto;
                 self.editor.edit_radial_corner(None);
                 self.editor.clear_anchors();
                 self.tool = t;
                 if t == Tool::Pen {
                     self.editor.clear_selection()
                 }
+                self.enter_ornaments()
             }
             Action::Edit(cmd) => {
                 self.editor.command(cmd);
                 if self.editor.primary().is_some_and(|id| {
                     self.editor.item(id).kind.frame()
-                        && !self.view.contains(
+                        && !self.free().contains(
                             self.view.center()
                                 + self
                                     .camera
@@ -1113,6 +1250,12 @@ impl Studio {
                 }
             }
             Action::Part(a) => self.part_action(a),
+            Action::Letters(step) => {
+                if let Err(msg) = self.letter_step(step) {
+                    self.note = msg.into()
+                }
+            }
+            Action::Ornament(a) => self.ornament_action(a, cx),
             Action::Collapse(id) => self.layers.toggle(id),
             Action::Visibility(id) => self.editor.toggle_visible(id),
             Action::Palette => self.palette = !self.palette,
@@ -1136,14 +1279,15 @@ impl Studio {
             Action::Theme => self.dark = !self.dark,
             Action::Zoom(f) => {
                 let mut goal = self.goal();
-                goal.zoom_at(Point::ZERO, if f == 0. { 1. / goal.zoom } else { f });
+                let middle = (self.free().center() - self.view.center()).to_point();
+                goal.zoom_at(middle, if f == 0. { 1. / goal.zoom } else { f });
                 self.glide_to(goal)
             }
             Action::Fit(selection) => self.fit_smoothly(selection),
 
             Action::Rename => {
                 if self.editor.primary().is_some() {
-                    self.rename = Some(String::new())
+                    self.rename = Some(Default::default())
                 }
             }
         }
@@ -1158,6 +1302,13 @@ impl Studio {
     }
     /// Drop the state of the crossing tools once another tool is active.
     fn leave_tools(&mut self) {
+        if !matches!(
+            (self.tool, self.editor.selection_mode),
+            (Tool::Direct, SelectionMode::Vertex | SelectionMode::Edge)
+                | (Tool::Select, SelectionMode::Face)
+        ) {
+            self.editor.selection_mode = SelectionMode::Auto;
+        }
         if self.tool != Tool::Direct {
             self.editor.close_report();
             self.problem = None
@@ -1173,6 +1324,11 @@ impl Studio {
         }
         if self.tool != Tool::Width {
             self.editor.clear_width_selection();
+        }
+        if self.tool == Tool::Text {
+            self.prepare_letters()
+        } else if self.editor.typing().is_some() {
+            self.editor.finish_typing();
         }
     }
     /// Recompute crossings when needed, and keep one of them as the center.
@@ -1250,10 +1406,19 @@ impl Studio {
             .filter(|&id| !self.editor.item(id).kind.frame())
     }
     fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
-        if self.scripted() {
-            return;
+        // On Windows GPUI translates unhandled keys into IME input. Keep
+        // shortcuts out of the composition without disabling the IME toggle.
+        if cfg!(windows) && !self.accepts_text() && e.keystroke.key.len() == 1 {
+            cx.stop_propagation();
         }
         let key = e.keystroke.key.as_str();
+        if self.scripted()
+            && (matches!(key, "tab" | "shift" | "control" | "alt" | "meta")
+                || !self.interrupt_review(w, cx)
+                || key == "escape")
+        {
+            return;
+        }
         if self.variations.is_some() {
             self.variation_key(key, cx);
             return;
@@ -1269,11 +1434,21 @@ impl Studio {
                 }
                 "enter" if text.len() == 6 => {
                     if let Ok(c) = u32::from_str_radix(text, 16) {
-                        self.editor.command(if *channel == Channel::Fill {
-                            Command::Fill(Some(c))
-                        } else {
-                            Command::Stroke(Some(c))
-                        });
+                        let done = match *channel {
+                            Paint::Item(Channel::Fill) => {
+                                self.editor.command(Command::Fill(Some(c)));
+                                Ok(())
+                            }
+                            Paint::Item(Channel::Stroke) => {
+                                self.editor.command(Command::Stroke(Some(c)));
+                                Ok(())
+                            }
+                            Paint::Layer(k) => self.editor.edit_decor(DecorEdit::Color(k, Some(c))),
+                            Paint::Copy => self.editor.edit_spot(SpotEdit::Color(Some(c))),
+                        };
+                        if let Err(msg) = done {
+                            self.note = msg.into()
+                        }
                     }
                     self.hex = None;
                 }
@@ -1319,28 +1494,47 @@ impl Studio {
         if let Some(name) = &mut self.rename {
             match key {
                 "enter" => {
-                    self.editor.command(Command::Rename(name.clone()));
-                    self.rename = None
+                    let text = std::mem::take(&mut name.text);
+                    self.rename = None;
+                    match self.ornaments.naming.take() {
+                        Some(what) => self.give_name(what, &text),
+                        None => self.editor.command(Command::Rename(text)),
+                    }
                 }
-                "escape" => self.rename = None,
+                "escape" => {
+                    self.rename = None;
+                    self.ornaments.naming = None
+                }
                 "backspace" => {
                     name.pop();
                 }
-                "space" => name.push(' '),
-                _ => {
-                    if !ctrl && name.len() < 100 {
-                        if let Some(s) = &e.keystroke.key_char {
-                            name.push_str(s)
-                        } else if key.len() == 1 {
-                            name.push_str(key)
-                        }
-                    }
-                }
+                // Characters go on to the input method.
+                _ if !ctrl => return,
+                _ => (),
+            }
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+        if self.letter_key(e, w, cx) {
+            return;
+        }
+        if self.lift.is_some() {
+            if key == "escape" {
+                self.lift = None
             }
             cx.notify();
             return;
         }
+        if key == "escape" && self.leave_panel() {
+            cx.notify();
+            return;
+        }
         if key == "escape" {
+            if self.close_menus() {
+                cx.notify();
+                return;
+            }
             if self.editor.radial_corner().is_some()
                 && !self.editor.dragging()
                 && self.pan.is_none()
@@ -1378,6 +1572,17 @@ impl Studio {
                 cx.notify();
                 return;
             }
+            if self.tool == Tool::Ornament
+                && !self.editor.dragging()
+                && self.pan.is_none()
+                && self.leave_ornament()
+            {
+                // The next Escape leaves the tool.
+                self.abort();
+                self.note.clear();
+                cx.notify();
+                return;
+            }
             if self.tool == Tool::Direct
                 && !self.editor.dragging()
                 && self.pan.is_none()
@@ -1392,19 +1597,28 @@ impl Studio {
                 && self.pan.is_none()
                 && self.shaping.is_none()
                 && self.tool == Tool::Select;
-            let canceled = self.editor.dragging() || self.pan.is_some() || self.shaping.is_some();
+            let canceled = self.editor.dragging()
+                || self.pan.is_some()
+                || self.shaping.is_some()
+                || !self.ornaments.stroke.is_empty();
             self.abort();
             self.target = None;
             if !canceled {
                 self.pen = Pen::default();
                 self.editor.clear_anchors();
+                self.editor.selection_mode = SelectionMode::Auto;
                 self.tool = Tool::Select;
                 self.target = None;
                 self.leave_tools();
             }
             self.note.clear();
             if idle && !self.editor.leave_group() {
-                self.editor.select(None, false)
+                // Like a group, the bench is left once nothing is selected.
+                if self.benched() && self.editor.selected().is_empty() {
+                    self.close_bench(true)
+                } else {
+                    self.editor.select(None, false)
+                }
             }
             cx.notify();
             return;
@@ -1413,6 +1627,34 @@ impl Studio {
             self.space = true;
             cx.notify();
             return;
+        }
+        if key == "tab"
+            && !(ctrl || m.alt || m.shift)
+            && !self.editor.dragging()
+            && self.pan.is_none()
+            && self.editor.transforming().is_none()
+            && self.ornaments.stroke.is_empty()
+            && !self.pen.active()
+        {
+            if !e.is_held {
+                if self.menus.radial.is_some() {
+                    self.menus.close();
+                } else {
+                    let p = self.view.center() + self.camera.screen(self.cursor).to_vec2();
+                    let at = if self.on_canvas(p) {
+                        p
+                    } else {
+                        self.free().center()
+                    };
+                    self.open_radial(at);
+                }
+                cx.stop_propagation();
+                cx.notify();
+            }
+            return;
+        }
+        if self.menus.open() {
+            self.menus.close();
         }
         if self.editor.proportional_drag() && !ctrl && matches!(key, "[" | "]") {
             self.change_range(if key == "]" { RANGE } else { 1. / RANGE }, m, cx);
@@ -1438,7 +1680,15 @@ impl Studio {
             cx.notify();
             return;
         }
-        if self.editor.dragging() || self.pan.is_some() {
+        if self.editor.dragging() || self.pan.is_some() || !self.ornaments.stroke.is_empty() {
+            return;
+        }
+        if key == "enter" && ctrl && self.benched() {
+            self.act(
+                Action::Ornament(ornaments::OrnamentAction::Close(true)),
+                w,
+                cx,
+            );
             return;
         }
         if let Some(kind) = transform_key(key)
@@ -1497,6 +1747,12 @@ impl Studio {
                 return;
             }
         }
+        if !ctrl && self.tool == Tool::Ornament && matches!(key, "backspace" | "delete") {
+            self.note.clear();
+            self.delete_ornament();
+            cx.notify();
+            return;
+        }
         if !ctrl && self.tool == Tool::Direct && matches!(key, "backspace" | "delete") {
             if !self.editor.anchors().is_empty() {
                 if self.editor.join_target().is_some() {
@@ -1514,7 +1770,17 @@ impl Studio {
             cx.notify();
             return;
         }
-        if key == "a" && !m.alt && !m.shift && self.tool == Tool::Direct {
+        if ctrl && key == "a" && self.tool == Tool::Select && !m.alt && !m.shift {
+            self.editor.select_all_shapes();
+            cx.notify();
+            return;
+        }
+        if (ctrl || self.editor.selection_mode == SelectionMode::Auto)
+            && key == "a"
+            && !m.alt
+            && !m.shift
+            && self.tool == Tool::Direct
+        {
             // A held key first switches the tool and must not go on to select.
             if !e.is_held {
                 self.editor.select_all_anchors();
@@ -1561,7 +1827,7 @@ impl Studio {
                 "j" if self.tool == Tool::Direct => Action::Continuity,
                 "l" if self.tool == Tool::Direct => Action::LockG2,
                 "c" if self.tool == Tool::Direct => Action::OpenPath,
-                "n" if self.tool == Tool::Direct => Action::Inspect,
+                "n" if self.tool == Tool::Direct && !m.shift => Action::Inspect,
                 "y" if self.tool == Tool::Direct => Action::Harmonize,
                 "b" if self.tool == Tool::Direct && m.shift => Action::NextSymmetry,
                 "b" if self.tool == Tool::Direct => Action::Symmetry,
@@ -1598,9 +1864,23 @@ impl Studio {
                     Action::Range(Some(if key == "]" { RANGE } else { 1. / RANGE }))
                 }
                 "enter" if self.tool == Tool::Build => Action::Divide,
+                "enter" if self.tool == Tool::Select => {
+                    let Some(id) = self.editor.curve_id() else {
+                        return;
+                    };
+                    if self.editor.item(id).text().is_none() {
+                        return;
+                    }
+                    self.type_in(id, None);
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
                 "m" if m.shift => Action::Tool(Tool::Build),
                 "r" if m.shift => Action::Tool(Tool::Pivot),
                 "s" if m.shift => Action::Tool(Tool::Serif),
+                "f" if m.shift => Action::Tool(Tool::Ornament),
+                "n" => Action::Tool(Tool::Pencil),
                 "w" => Action::Tool(Tool::Width),
                 // Never the whole shape while its endings or width profiles are edited.
                 "delete" | "backspace" if self.tool == Tool::Serif => Action::RemoveSerif,
@@ -1609,6 +1889,7 @@ impl Studio {
                 "v" => Action::Tool(Tool::Select),
                 "a" => Action::Tool(Tool::Direct),
                 "p" => Action::Tool(Tool::Pen),
+                "t" => Action::Tool(Tool::Text),
                 "f" => Action::Tool(Tool::Frame),
                 "r" => Action::Tool(Tool::Rect),
                 "e" => Action::Tool(Tool::Ellipse),
@@ -1620,8 +1901,10 @@ impl Studio {
                 "g" => Action::Grid,
                 "x" => Action::Snap,
                 "0" => Action::Zoom(0.),
-                "1" => Action::Fit(false),
-                "2" => Action::Fit(true),
+                "home" => Action::Fit(false),
+                "1" => Action::Mode(SelectionMode::Vertex),
+                "2" => Action::Mode(SelectionMode::Edge),
+                "3" => Action::Mode(SelectionMode::Face),
                 "=" | "+" => Action::Zoom(1.2),
                 "-" => Action::Zoom(1. / 1.2),
                 "f2" => Action::Rename,
@@ -1643,17 +1926,19 @@ impl Studio {
             return;
         }
         let p = pt(e.position);
-        if !self.view.contains(p) || self.editor.dragging() || self.scripted() {
+        if !self.on_canvas(p) || self.editor.dragging() || self.scripted() {
             return;
         }
+        self.menus.close();
         self.focus.focus(w);
         self.note.clear();
         self.hex = None;
         self.number = None;
         self.rename = None;
+        let free = self.free();
         self.editor.guide_view = Some(Rect::from_points(
-            self.world(self.view.origin()),
-            self.world(Point::new(self.view.x1, self.view.y1)),
+            self.world(free.origin()),
+            self.world(Point::new(free.x1, free.y1)),
         ));
         let q = self.world(p);
         self.cursor = q;
@@ -1662,12 +1947,41 @@ impl Studio {
             self.pan = Some((p, self.camera))
         } else if self.shaping.is_some() {
             self.apply_plan(q)
-        } else if let Some((id, sign)) = self.badge_at(q) {
-            if let Err(msg) = self.editor.press_mark(id, sign) {
+        } else if self.press_brush_anchor(q) {
+            self.hover = None;
+            self.curve_hover = None
+        } else if self.editor.selection_mode == SelectionMode::Face && self.tool == Tool::Select {
+            self.editor.press(q, self.camera.zoom, e.modifiers.shift)
+        } else if self.editor.selection_mode == SelectionMode::Auto
+            && let Some((id, sign)) = self.badge_at(q)
+        {
+            if let Some(val) = self
+                .editor
+                .relation(id)
+                .filter(|t| t.kind.measure().is_some())
+                .and_then(|_| self.editor.relation_value(id))
+            {
+                let text = format!("{val:.1}");
+                let text = text.strip_suffix(".0").unwrap_or(&text).to_string();
+                if e.click_count >= 2 {
+                    self.number = Some(NumberInput {
+                        field: Field::Relation(id),
+                        percent: false,
+                        text,
+                    });
+                } else {
+                    self.editor.begin_scrub(Field::Relation(id), val);
+                    self.scrub = Some(Scrub::new(p.x, 1.));
+                    self.badge_scrub = Some((id, p.x, val));
+                }
+            } else if let Err(msg) = self.editor.press_mark(id, sign) {
                 self.note = msg.into()
             }
+        } else if self.tool == Tool::Text {
+            self.press_letters(q, e, cx)
         } else if matches!(self.tool, Tool::Select | Tool::Direct)
             && !(e.modifiers.alt || e.modifiers.shift)
+            && self.editor.selection_mode == SelectionMode::Auto
             && self.editor.press_axis(q, self.camera.zoom)
         {
             self.hover = None;
@@ -1692,6 +2006,10 @@ impl Studio {
             self.press_pivot(q, e.modifiers.shift)
         } else if self.tool == Tool::Serif {
             self.press_serif(q, e.modifiers)
+        } else if self.tool == Tool::Ornament {
+            self.press_ornament(q, e)
+        } else if self.tool == Tool::Pencil {
+            self.ornaments.stroke = vec![q]
         } else if self.tool == Tool::Width {
             self.hover = None;
             let radius = 11. / self.camera.zoom;
@@ -1719,6 +2037,12 @@ impl Studio {
         {
             // Each double click goes one group deeper, and then to the points.
             self.hover = None
+        } else if self.tool == Tool::Select
+            && e.click_count >= 2
+            && !(e.modifiers.alt || e.modifiers.shift)
+            && let Some(id) = self.editor.text_at(q, self.camera.zoom)
+        {
+            self.type_in(id, Some(q))
         } else if self.tool == Tool::Direct
             || (self.tool == Tool::Select
                 && e.modifiers.alt
@@ -1734,7 +2058,7 @@ impl Studio {
                     .is_some_and(|id| !self.editor.item(id).kind.frame()))
         {
             self.editor.edit_radial_corner(None);
-            if self.tool == Tool::Direct {
+            if self.tool == Tool::Direct && self.editor.selection_mode == SelectionMode::Auto {
                 if self
                     .joint_badge()
                     .is_some_and(|(rect, _, _)| rect.contains(p))
@@ -1791,7 +2115,8 @@ impl Studio {
         } else if self.editor.press_grip(q, self.camera.zoom, false) {
             self.hover = None
         } else if e.modifiers.shift || !self.editor.press_turn(q, self.camera.zoom) {
-            self.editor.press(q, self.camera.zoom, e.modifiers.shift)
+            self.editor.press(q, self.camera.zoom, e.modifiers.shift);
+            self.layers.refollow()
         }
 
         cx.notify()
@@ -1804,11 +2129,32 @@ impl Studio {
             return;
         }
         let p = pt(e.position);
-        if self.carry(p) {
+        if self.radial_motion(p) {
             cx.notify();
             return;
         }
-        if !self.view.contains(p) && self.pan.is_none() && !self.editor.dragging() {
+        if e.pressed_button.is_none() && !self.scripted() {
+            self.lift = None;
+            self.leave_panel();
+        }
+        if self.panels_wait() {
+            cx.notify()
+        }
+        if self.carry_panel(p) || self.lift_to(p) || self.carry(p) {
+            cx.notify();
+            return;
+        }
+        if self.letters.selecting {
+            self.cursor = self.world(p);
+            self.editor.type_press(self.cursor, true);
+            cx.notify();
+            return;
+        }
+        if !self.on_canvas(p)
+            && self.pan.is_none()
+            && !self.editor.dragging()
+            && self.ornaments.stroke.is_empty()
+        {
             let crossings = matches!(self.tool, Tool::Build | Tool::Pivot | Tool::Serif);
             // The highlighted part and the direction of O follow the pointer, so
             // let it leave. A transform may also start while it is outside.
@@ -1824,6 +2170,10 @@ impl Studio {
         } else if self.pen.pressing() {
             self.pen
                 .drag(self.cursor, self.camera.zoom, e.modifiers.shift)
+        } else if !self.ornaments.stroke.is_empty() {
+            self.ornaments.stroke.push(self.cursor)
+        } else if let Some(pull) = self.ornaments.pull {
+            self.editor.drag_to(pull.place(p), false, 0.)
         } else if let Some(scrub) = &mut self.scrub {
             self.editor
                 .drag_to(scrub.advance(p.x, e.modifiers.shift), false, 0.);
@@ -1858,7 +2208,9 @@ impl Studio {
                 .curve_at(self.cursor, self.camera.zoom)
                 .filter(|target| !matches!(target, CurveTarget::Segment(..)));
         } else if self.tool == Tool::Direct {
-            self.curve_hover = if (!e.modifiers.alt && self.over_round())
+            self.curve_hover = if self.editor.selection_mode != SelectionMode::Auto {
+                self.editor.curve_at(self.cursor, self.camera.zoom)
+            } else if (!e.modifiers.alt && self.over_round())
                 || self
                     .joint_badge()
                     .is_some_and(|(rect, _, _)| rect.contains(p))
@@ -1867,7 +2219,9 @@ impl Studio {
             } else {
                 self.editor.curve_at(self.cursor, self.camera.zoom)
             };
-            self.follow_tension(e.modifiers.alt)
+            self.follow_tension(
+                e.modifiers.alt || self.editor.selection_mode != SelectionMode::Auto,
+            )
         } else if matches!(self.tool, Tool::Build | Tool::Pivot) {
             let q = self.cursor;
             let busy = if self.tool == Tool::Build {
@@ -1882,12 +2236,19 @@ impl Studio {
             let busy = self.editor.serif_handle_at(q, z).is_some()
                 || self.editor.serif_edge_at(q, z).is_some();
             self.hover = if busy { None } else { self.shape_at(q) };
+        } else if self.tool == Tool::Ornament {
+            self.hover_ornament()
         } else if self.tool == Tool::Width {
             let (q, z) = (self.cursor, self.camera.zoom);
             let radius = 11. / z;
             let busy = self.editor.width_handle_at(q, radius).is_some()
                 || self.editor.width_spine_at(q, radius).is_some();
             self.hover = if busy { None } else { self.shape_at(q) };
+        } else if self.tool == Tool::Text {
+            self.hover = self
+                .editor
+                .text_at(self.cursor, self.camera.zoom)
+                .filter(|_| self.editor.typing().is_none());
         } else if self.tool == Tool::Select {
             self.hot = self.editor.handle_at(self.cursor, self.camera.zoom);
             self.hover = if self.hot.is_none()
@@ -1908,7 +2269,22 @@ impl Studio {
         if self.scripted() || (e.button == MouseButton::Middle && self.pan.is_none()) {
             return;
         }
-        if self.drop_carried() {
+        if self.drop_panel() || self.drop_lift() || self.drop_carried() {
+            cx.notify();
+            return;
+        }
+        if let Some((id, start_x, val)) = self.badge_scrub.take()
+            && (pt(e.position).x - start_x).abs() < 3.
+        {
+            self.editor.cancel();
+            self.scrub = None;
+            let text = format!("{val:.1}");
+            let text = text.strip_suffix(".0").unwrap_or(&text).to_string();
+            self.number = Some(NumberInput {
+                field: Field::Relation(id),
+                percent: false,
+                text,
+            });
             cx.notify();
             return;
         }
@@ -1919,6 +2295,15 @@ impl Studio {
                 0.,
             );
         }
+        if let Some(pull) = self.ornaments.pull.take() {
+            self.editor.drag_to(pull.place(pt(e.position)), false, 0.)
+        }
+        if !self.ornaments.stroke.is_empty() {
+            self.finish_stroke();
+            cx.notify();
+            return;
+        }
+        self.letters.selecting = false;
         self.pen.release();
         if let Some((handle, _)) = self.pairing.take() {
             // Canceling the press brings the previous selection back.
@@ -1956,7 +2341,14 @@ impl Studio {
             self.scrub = None;
             if !matches!(
                 self.tool,
-                Tool::Direct | Tool::Build | Tool::Pivot | Tool::Serif | Tool::Width
+                Tool::Direct
+                    | Tool::Build
+                    | Tool::Pivot
+                    | Tool::Serif
+                    | Tool::Width
+                    | Tool::Text
+                    | Tool::Ornament
+                    | Tool::Pencil
             ) {
                 self.tool = Tool::Select;
             }
@@ -2018,8 +2410,15 @@ impl Studio {
             .drag_with_modifiers(self.cursor, m.shift, self.camera.grid(), m.control);
         cx.notify()
     }
-    fn wheel(&mut self, e: &ScrollWheelEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn wheel(&mut self, e: &ScrollWheelEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if self.on_canvas(pt(e.position)) {
+            self.interrupt_review(w, cx);
+        }
         if self.variations.is_some() {
+            return;
+        }
+        if self.menus.close() {
+            cx.notify();
             return;
         }
         let p = pt(e.position);
@@ -2028,8 +2427,7 @@ impl Studio {
             self.change_range((dy * 0.0015).clamp(-1., 1.).exp(), e.modifiers, cx);
             return;
         }
-        if !self.view.contains(p) || self.editor.dragging() || self.pan.is_some() || self.scripted()
-        {
+        if !self.on_canvas(p) || self.editor.dragging() || self.pan.is_some() || self.scripted() {
             return;
         }
         // Hold what the pointer shows now, even while the view still moves.
@@ -2046,6 +2444,7 @@ fn main() {
         eprintln!("{e}");
         std::process::exit(2)
     });
+    letters::read_ahead();
     // Taking pictures must not interrupt typing in another window.
     let quiet = review.as_ref().is_some_and(|r| r.capture);
     Application::new()
@@ -2071,6 +2470,12 @@ fn main() {
                 },
                 move |w, cx| {
                     let view = cx.new(|cx| Studio::new(w, cx));
+                    if review.is_none() {
+                        view.update(cx, |s, _| {
+                            s.open_library();
+                            s.open_panels()
+                        })
+                    }
                     if review.is_some() {
                         view.update(cx, |s, _| {
                             s.review = review;
@@ -2090,7 +2495,8 @@ fn main() {
                             return true;
                         };
                         let s = view.read(cx);
-                        if (!s.editor.dirty() && !s.pen.active()) || s.close_ok {
+                        let typed = s.editor.typing().is_some_and(|t| t.count() > 0);
+                        if (!s.unsaved() && !s.pen.active() && !typed) || s.close_ok {
                             return true;
                         }
                         let answer = w.prompt(

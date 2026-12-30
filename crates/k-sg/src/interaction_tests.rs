@@ -92,6 +92,15 @@ fn canvas_events(view: &gpui::Entity<Studio>, w: &mut Window, cx: &mut App) {
         s.tool = Tool::Direct;
         s.fit(true);
     });
+    for (key, mode) in [
+        ("1", SelectionMode::Vertex),
+        ("2", SelectionMode::Edge),
+        ("3", SelectionMode::Face),
+        ("a", SelectionMode::Auto),
+    ] {
+        w.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
+        assert_eq!(view.read(cx).editor.selection_mode, mode);
+    }
     let screen = |p: Point, cx: &App| {
         let s = view.read(cx);
         s.view.center() + s.camera.screen(p).to_vec2()
@@ -1025,7 +1034,7 @@ fn relation_events(view: &gpui::Entity<Studio>, w: &mut Window, cx: &mut App) {
     let doc = |cx: &App| view.read(cx).editor.doc().clone();
     let rect = |id: Id, cx: &App| view.read(cx).editor.eval(id).rect;
 
-    // A sign lets its own shape go, and leaves the selection alone.
+    // Clicking a numeric relation badge opens direct text input; Escape cancels, Enter commits.
     let sign = {
         let s = view.read(cx);
         let b = s.badges().into_iter().find(|b| b.sign == 1).unwrap();
@@ -1034,8 +1043,28 @@ fn relation_events(view: &gpui::Entity<Studio>, w: &mut Window, cx: &mut App) {
     motion(sign, w, cx);
     down(sign, w, cx);
     up(sign, w, cx);
-    assert_eq!(view.read(cx).editor.relation(id).unwrap().members(), 2);
-    assert_eq!(view.read(cx).editor.selected().len(), 3);
+    assert!(
+        view.read(cx)
+            .number
+            .as_ref()
+            .is_some_and(|n| n.field == Field::Relation(id))
+    );
+    key("escape", w, cx);
+    assert!(view.read(cx).number.is_none());
+    assert_eq!(doc(cx), before);
+
+    // Dragging a numeric relation badge horizontally scrubs its value; 1 Undo restores it.
+    down(sign, w, cx);
+    let dragged = sign + Vec2::new(20., 0.);
+    let drag_ev = MouseMoveEvent {
+        position: place(dragged, cx),
+        pressed_button: Some(button),
+        modifiers: Default::default(),
+    };
+    view.update(cx, |s, cx| s.motion(&drag_ev, w, cx));
+    up(dragged, w, cx);
+    assert!(view.read(cx).number.is_none());
+    assert_ne!(doc(cx), before);
     key("ctrl-z", w, cx);
     assert_eq!(doc(cx), before);
 
@@ -1081,6 +1110,660 @@ fn relation_events(view: &gpui::Entity<Studio>, w: &mut Window, cx: &mut App) {
     assert_eq!(doc(cx), before);
 }
 
+/// Typing the way an input method on Windows calls the window.
+fn letter_events(view: &gpui::Entity<Studio>, w: &mut Window, cx: &mut App) {
+    use gpui::EntityInputHandler;
+    let mut e = Editor::default();
+    e.create(Point::ZERO, Kind::Ellipse, INK);
+    e.drag_to(Point::new(400., 200.), false, 0.);
+    e.finish();
+    e.select(None, false);
+    let before = e.doc().clone();
+    view.update(cx, |s, _| {
+        s.editor = e;
+        s.tool = Tool::Select;
+        s.fit(false);
+    });
+    let key = |k: &str, w: &mut Window, cx: &mut App| {
+        w.dispatch_keystroke(gpui::Keystroke::parse(k).unwrap(), cx);
+    };
+    let click = |p: Point, count: usize, w: &mut Window, cx: &mut App| {
+        let position = view.update(cx, |s, _| {
+            let p = s.view.center() + s.camera.screen(p).to_vec2();
+            point(px(p.x as f32), px(p.y as f32))
+        });
+        let down = MouseDownEvent {
+            button: MouseButton::Left,
+            position,
+            click_count: count,
+            ..Default::default()
+        };
+        let up = MouseUpEvent {
+            button: MouseButton::Left,
+            position,
+            click_count: count,
+            modifiers: Default::default(),
+        };
+        view.update(cx, |s, cx| {
+            s.down(&down, w, cx);
+            s.up(&up, w, cx)
+        })
+    };
+    let content = |cx: &App| {
+        let typing = view.read(cx).editor.typing();
+        typing.map(|t| t.content().to_owned())
+    };
+    key("t", w, cx);
+    assert!(view.read(cx).tool == Tool::Text);
+    // A click without letters changes nothing.
+    click(Point::new(20., 230.), 1, w, cx);
+    assert_eq!(content(cx).as_deref(), Some(""));
+    key("escape", w, cx);
+    assert!(view.read(cx).tool == Tool::Select);
+    assert_eq!(*view.read(cx).editor.doc(), before);
+    assert!(!view.read(cx).editor.can_redo());
+
+    key("t", w, cx);
+    click(Point::new(20., 230.), 1, w, cx);
+    view.update(cx, |s, cx| {
+        s.replace_and_mark_text_in_range(None, "か𠮷", Some(3..3), w, cx);
+        assert_eq!(s.marked_text_range(w, cx), Some(0..3));
+        let selected = s.selected_text_range(false, w, cx).unwrap();
+        assert_eq!(selected.range, 3..3);
+        // The candidates appear at the caret, on the canvas.
+        let area = Bounds::default();
+        let a = s.bounds_for_range(0..0, area, w, cx).unwrap();
+        let b = s.bounds_for_range(3..3, area, w, cx).unwrap();
+        assert!(s.view.contains(pt(a.origin)) && a.origin.x < b.origin.x);
+        s.replace_text_in_range(None, "家", w, cx);
+        assert_eq!(s.marked_text_range(w, cx), None);
+        // A canceled composition leaves nothing.
+        s.replace_and_mark_text_in_range(None, "ぞく", None, w, cx);
+        s.replace_text_in_range(None, "", w, cx);
+        assert_eq!(s.text_for_range(0..9, &mut None, w, cx).unwrap(), "家");
+    });
+    // Keys of other tools do not act on typed letters.
+    key("enter", w, cx);
+    view.update(cx, |s, cx| s.replace_text_in_range(None, "AB", w, cx));
+    key("left", w, cx);
+    key("backspace", w, cx);
+    assert_eq!(content(cx).as_deref(), Some("家\nB"));
+    key("ctrl-z", w, cx);
+    assert_eq!(content(cx).as_deref(), Some("家\nAB"));
+    key("ctrl-shift-z", w, cx);
+    key("ctrl-a", w, cx);
+    key("delete", w, cx);
+    assert_eq!(content(cx).as_deref(), Some(""));
+    key("ctrl-z", w, cx);
+    key("escape", w, cx);
+    assert_eq!(content(cx), None);
+    assert_ne!(*view.read(cx).editor.doc(), before);
+    key("ctrl-z", w, cx);
+    assert_eq!(*view.read(cx).editor.doc(), before);
+    key("ctrl-shift-z", w, cx);
+    // Two clicks go back into the letters, and outside ends typing.
+    let at = |cx: &App| {
+        let ed = &view.read(cx).editor;
+        let item = ed.doc().items().find(|i| i.text().is_some()).unwrap();
+        ed.eval(item.id).rect.center()
+    };
+    let p = at(cx);
+    click(p, 1, w, cx);
+    click(p, 2, w, cx);
+    assert_eq!(content(cx).as_deref(), Some("家\nB"));
+    click(Point::new(390., 10.), 1, w, cx);
+    assert_eq!(content(cx), None);
+    key("f2", w, cx);
+    view.update(cx, |s, cx| {
+        s.replace_and_mark_text_in_range(None, "なまえ", None, w, cx);
+        assert_eq!(s.marked_text_range(w, cx), Some(0..3));
+        s.replace_text_in_range(None, "名前", w, cx);
+        assert_eq!(s.rename.as_ref().unwrap().text, "名前");
+    });
+    key("escape", w, cx);
+    // The search of the list takes the letters while it is open.
+    view.update(cx, |s, cx| {
+        s.act(Action::Letters(letters::LetterStep::Pick), w, cx);
+        s.replace_and_mark_text_in_range(None, "ご", None, w, cx);
+        s.replace_text_in_range(None, "ゴシ", w, cx);
+        assert_eq!(s.marked_text_range(w, cx), None);
+        assert_eq!(s.selected_text_range(false, w, cx).unwrap().range, 2..2)
+    });
+    key("escape", w, cx);
+    key("escape", w, cx);
+    assert!(view.read(cx).tool == Tool::Select)
+}
+
+/// Ornaments on the canvas: grips, single copies, both benches and the pencil.
+fn ornament_events(view: &gpui::Entity<Studio>, w: &mut Window, cx: &mut App) {
+    use ornaments::{OrnamentAction, Reach};
+    let mut e = Editor::default();
+    let path = BezPath::from_svg("M0 0.5C0.3 -0.2 0.7 1.2 1 0.5").unwrap();
+    let mut item = Item::new(Kind::Path(path), Rect::new(0., 0., 600., 200.), INK);
+    (item.fill, item.stroke) = (None, Some(INK));
+    e.insert(vec![item], Vec2::ZERO);
+    e.snap = false;
+    e.smart = false;
+    let leaf = presets().iter().find(|p| p.key == "leaf").unwrap().brush();
+    e.add_brush(&leaf).unwrap();
+    view.update(cx, |s, _| {
+        s.editor = e;
+        s.tool = Tool::Ornament;
+        s.fit(false);
+    });
+    let key = |k: &str, w: &mut Window, cx: &mut App| {
+        w.dispatch_keystroke(gpui::Keystroke::parse(k).unwrap(), cx);
+    };
+    let send = |p: Point, what: &str, w: &mut Window, cx: &mut App| {
+        view.update(cx, |s, cx| {
+            let p = s.view.center() + s.camera.screen(p).to_vec2();
+            let position = point(px(p.x as f32), px(p.y as f32));
+            let button = MouseButton::Left;
+            let alt = gpui::Modifiers {
+                alt: true,
+                ..Default::default()
+            };
+            match what {
+                "move" => s.motion(
+                    &MouseMoveEvent {
+                        position,
+                        pressed_button: Some(button),
+                        modifiers: Default::default(),
+                    },
+                    w,
+                    cx,
+                ),
+                "up" => s.up(
+                    &MouseUpEvent {
+                        button,
+                        position,
+                        modifiers: Default::default(),
+                        click_count: 1,
+                    },
+                    w,
+                    cx,
+                ),
+                _ => s.down(
+                    &MouseDownEvent {
+                        button,
+                        position,
+                        click_count: if what == "down" { 1 } else { 2 },
+                        modifiers: if what == "alt" {
+                            alt
+                        } else {
+                            Default::default()
+                        },
+                        ..Default::default()
+                    },
+                    w,
+                    cx,
+                ),
+            }
+        })
+    };
+    let doc = |cx: &App| view.read(cx).editor.doc().clone();
+    let changes = |cx: &App| {
+        let e = &view.read(cx).editor;
+        let shown = e.eval(e.primary().unwrap()).decorated().unwrap();
+        shown.spots.iter().filter(|s| s.edited).count()
+    };
+    // One press, a pull that Escape takes back, and one that Undo takes back.
+    let drag = |from: Point, w: &mut Window, cx: &mut App| {
+        let before = doc(cx);
+        send(from, "down", w, cx);
+        send(from + Vec2::new(20., 30.), "move", w, cx);
+        assert_ne!(doc(cx), before);
+        key("escape", w, cx);
+        assert_eq!(doc(cx), before);
+        send(from, "up", w, cx);
+        send(from, "down", w, cx);
+        send(from + Vec2::new(10., 10.), "move", w, cx);
+        send(from + Vec2::new(20., 30.), "up", w, cx);
+        assert_ne!(doc(cx), before);
+        key("ctrl-z", w, cx);
+        assert_eq!(doc(cx), before);
+    };
+    let size = {
+        let s = view.read(cx);
+        let mut grips = s.editor.decor_grips(s.camera.zoom).into_iter();
+        grips.find(|g| g.handle == DecorHandle::Size).unwrap().at
+    };
+    drag(size, w, cx);
+    // The middle of a copy that has no grips of its own.
+    let body = {
+        let s = view.read(cx);
+        let id = s.editor.primary().unwrap();
+        let spots = &s.editor.eval(id).decorated().unwrap().spots;
+        let spot = &spots[spots.len() / 2];
+        let mut line = (0..=40).map(|k| spot.anchor.lerp(spot.tip, f64::from(k) / 40.));
+        let slot = spot.slot;
+        line.rfind(|p| {
+            let hit = s.editor.spot_at(*p, s.camera.zoom);
+            hit.is_some_and(|(_, found, _)| found == slot)
+                && !s
+                    .editor
+                    .decor_grips(1.)
+                    .iter()
+                    .any(|g| g.at.distance(*p) < 14.)
+        })
+        .expect("a copy without a body")
+    };
+    drag(body, w, cx);
+    // The brush itself: a double click, a point, and Ctrl Enter.
+    let before = doc(cx);
+    let anchor = |cx: &App| {
+        let e = &view.read(cx).editor;
+        let k = e.curve_id().unwrap();
+        e.eval(k).path.elements()[1].end_point().unwrap()
+    };
+    let alter = |w: &mut Window, cx: &mut App| {
+        assert!(view.read(cx).tool == Tool::Direct);
+        let p = anchor(cx);
+        send(p, "down", w, cx);
+        send(p + Vec2::new(9., -14.), "move", w, cx);
+        send(p + Vec2::new(9., -14.), "up", w, cx);
+        assert!(anchor(cx).distance(p) > 5.)
+    };
+    send(body, "double", w, cx);
+    send(body, "up", w, cx);
+    assert!(view.read(cx).benched_brush());
+    alter(w, cx);
+    key("ctrl-enter", w, cx);
+    assert!(!view.read(cx).benched());
+    assert_ne!(doc(cx).brushes(), before.brushes());
+    assert_eq!(changes(cx), 0);
+    key("ctrl-z", w, cx);
+    assert_eq!(doc(cx), before);
+    // Only this copy.
+    send(body, "alt", w, cx);
+    send(body, "up", w, cx);
+    assert!(view.read(cx).benched() && !view.read(cx).benched_brush());
+    alter(w, cx);
+    key("ctrl-enter", w, cx);
+    assert_eq!(doc(cx).brushes(), before.brushes());
+    assert_eq!(changes(cx), 1);
+    key("ctrl-z", w, cx);
+    assert_eq!(doc(cx), before);
+    // Cancel leaves nothing behind.
+    view.update(cx, |s, _| {
+        s.run_ornament(OrnamentAction::Open(Reach::Brush))
+    })
+    .unwrap();
+    alter(w, cx);
+    view.update(cx, |s, _| s.run_ornament(OrnamentAction::Close(false)))
+        .unwrap();
+    assert_eq!(doc(cx), before);
+    // The pencil.
+    view.update(cx, |s, _| s.tool = Tool::Pencil);
+    let stroke = (0..=30).map(|k| {
+        let x = f64::from(k) * 10.;
+        Point::new(100. + x, 260. + 30. * (x / 60.).sin())
+    });
+    let stroke: Vec<_> = stroke.collect();
+    let draw = |w: &mut Window, cx: &mut App| {
+        send(stroke[0], "down", w, cx);
+        for p in &stroke[1..] {
+            send(*p, "move", w, cx)
+        }
+    };
+    draw(w, cx);
+    key("escape", w, cx);
+    send(stroke[30], "up", w, cx);
+    assert_eq!(doc(cx), before);
+    draw(w, cx);
+    send(stroke[30], "up", w, cx);
+    assert_eq!(doc(cx).items().count(), before.items().count() + 1);
+    let e = &view.read(cx).editor;
+    let count = e.eval(e.primary().unwrap()).path.elements().len();
+    assert!(count < 12, "{count} points");
+    key("ctrl-z", w, cx);
+    assert_eq!(doc(cx), before);
+    view.update(cx, |s, _| s.tool = Tool::Select)
+}
+
+/// Clicks on the canvas bring the line of the shape into view.
+fn layer_events(view: &gpui::Entity<Studio>, w: &mut Window, cx: &mut App) {
+    let (e, ids, _) = workspace::tests::many();
+    let before = e.doc().clone();
+    view.update(cx, |s, _| {
+        s.replace(before.clone(), None);
+        s.editor.snap = false;
+    });
+    let shown = |w: &mut Window, cx: &mut App| {
+        view.update(cx, |_, cx| cx.notify());
+        w.draw(cx).clear();
+        view.read(cx).layers.window()
+    };
+    let click = |id: Id, w: &mut Window, cx: &mut App| {
+        view.update(cx, |s, cx| {
+            let p = s.view.center() + s.camera.screen(s.editor.eval(id).rect.center()).to_vec2();
+            let position = point(px(p.x as f32), px(p.y as f32));
+            let button = MouseButton::Left;
+            let down = MouseDownEvent {
+                button,
+                position,
+                click_count: 1,
+                ..Default::default()
+            };
+            s.down(&down, w, cx);
+            let up = MouseUpEvent {
+                button,
+                position,
+                modifiers: Default::default(),
+                click_count: 1,
+            };
+            s.up(&up, w, cx)
+        })
+    };
+    let (top, bottom) = shown(w, cx);
+    assert!(top == 0. && bottom < 27., "the list has to be too long");
+    // The third square from the back is on line 27, below the frontmost ones.
+    click(ids[2], w, cx);
+    let (top, bottom) = shown(w, cx);
+    assert!(top > 0. && top <= 27. && bottom >= 28., "{top} {bottom}");
+    // Scrolling by hand lasts until the next click on the canvas.
+    view.read(cx).layers.scroll_by_hand(0.);
+    assert_eq!(shown(w, cx).0, 0.);
+    click(ids[2], w, cx);
+    assert!(shown(w, cx).1 >= 28.);
+    // A line that is in view does not move the list.
+    let still = shown(w, cx);
+    click(ids[3], w, cx);
+    assert_eq!(shown(w, cx), still);
+    click(ids[29], w, cx);
+    assert_eq!(shown(w, cx).0, 0.);
+    assert_eq!(view.read(cx).editor.doc(), &before);
+}
+
+/// A sign in Layers selects what it connects, and the others can join later.
+fn tie_events(view: &gpui::Entity<Studio>, w: &mut Window, cx: &mut App) {
+    let ids = view.update(cx, |s, _| {
+        let mut e = Editor::default();
+        let bars = [0., 100., 200.].map(|x| {
+            let r = Rect::new(x, 0., x + 40. + x / 10., 300.);
+            let bar = Item::new(Kind::Rectangle { radius: 0. }, r, 0x112233);
+            e.insert(vec![bar], Vec2::ZERO);
+            e.primary().unwrap()
+        });
+        e.select(Some(bars[0]), false);
+        e.select(Some(bars[1]), true);
+        e.relate(RelationKind::EqualWidth).unwrap();
+        e.select(Some(bars[2]), false);
+        s.replace(e.doc().clone(), None);
+        s.editor.select(Some(bars[2]), false);
+        bars
+    });
+    let tie = view.read(cx).editor.doc().relations()[0].id;
+    view.update(cx, |s, cx| {
+        s.act(Action::RelationShapes(tie), w, cx);
+        assert_eq!(s.editor.selected(), &ids[..2]);
+        s.editor.select(Some(ids[2]), true);
+        s.act(Action::Join(tie), w, cx);
+        assert_eq!(s.editor.eval(ids[2]).rect.width(), 40.);
+        s.act(Action::RelationShapes(tie), w, cx);
+        assert_eq!(s.editor.selected(), ids);
+        cx.notify()
+    });
+    // With the signs of all three in Layers and the entry in the inspector.
+    w.draw(cx).clear();
+    w.dispatch_keystroke(gpui::Keystroke::parse("ctrl-z").unwrap(), cx);
+    assert_eq!(view.read(cx).editor.relation(tie).unwrap().members(), 2);
+    view.update(cx, |s, cx| {
+        s.editor.select(Some(ids[0]), false);
+        s.act(Action::Join(tie), w, cx);
+        assert!(!s.note.is_empty(), "two cannot lose one of them");
+        assert_eq!(s.editor.relation(tie).unwrap().members(), 2)
+    })
+}
+
+/// Lines of the left panel are dragged to other places and into relations.
+fn lift_events(view: &gpui::Entity<Studio>, w: &mut Window, cx: &mut App) {
+    let [a, b, c, d] = view.update(cx, |s, _| {
+        let mut e = Editor::default();
+        let ids = [0., 100., 200., 300.].map(|x| {
+            let r = Rect::new(x, 0., x + 40., 100. + x);
+            let bar = Item::new(Kind::Rectangle { radius: 0. }, r, 0x112233);
+            e.insert(vec![bar], Vec2::ZERO);
+            e.primary().unwrap()
+        });
+        e.select(Some(ids[2]), false);
+        e.select(Some(ids[3]), true);
+        e.relate(RelationKind::EqualWidth).unwrap();
+        e.group().unwrap();
+        s.replace(e.doc().clone(), None);
+        ids
+    });
+    let draw = |w: &mut Window, cx: &mut App| {
+        view.update(cx, |_, cx| cx.notify());
+        w.draw(cx).clear()
+    };
+    let doc = |cx: &App| view.read(cx).editor.doc().clone();
+    let shapes = |cx: &App| -> Vec<Id> {
+        let lines = &view.read(cx).layers.order;
+        let item = |l: &(Layer, usize)| match l.0 {
+            Layer::Item(id) => Some(id),
+            Layer::Group(_) => None,
+        };
+        lines.iter().filter_map(item).collect()
+    };
+    let carry = |p: Point, w: &mut Window, cx: &mut App| {
+        let e = MouseMoveEvent {
+            position: point(px(p.x as f32), px(p.y as f32)),
+            pressed_button: Some(MouseButton::Left),
+            modifiers: Default::default(),
+        };
+        view.update(cx, |s, cx| s.motion(&e, w, cx));
+        draw(w, cx)
+    };
+    let drop = |w: &mut Window, cx: &mut App| {
+        let e = MouseUpEvent {
+            button: MouseButton::Left,
+            position: point(px(0.), px(0.)),
+            modifiers: Default::default(),
+            click_count: 1,
+        };
+        view.update(cx, |s, cx| s.up(&e, w, cx));
+        draw(w, cx)
+    };
+    let take = |relations, line, cx: &mut App| {
+        assert!(view.update(cx, |s, _| s.take_line(relations, line)));
+    };
+    let line = |relations, k, cx: &App| view.read(cx).line_point(relations, k);
+    let undo = |w: &mut Window, cx: &mut App| {
+        w.dispatch_keystroke(gpui::Keystroke::parse("ctrl-z").unwrap(), cx);
+        draw(w, cx)
+    };
+    draw(w, cx);
+    // The group with d and c, then b and a.
+    let before = doc(cx);
+    assert_eq!(shapes(cx), [d, c, b, a]);
+    let still = |w: &mut Window, cx: &mut App| {
+        for _ in 0..100 {
+            if !view.read(cx).layers.gliding() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(8));
+            draw(w, cx)
+        }
+        panic!("the lines never come to rest")
+    };
+    still(w, cx);
+
+    // Without a movement it is a click.
+    take(false, 5, cx);
+    drop(w, cx);
+    assert_eq!(view.read(cx).editor.selected(), [a]);
+    assert_eq!(doc(cx), before);
+
+    // To the front. The others make room, and glide there.
+    take(false, 5, cx);
+    let top = line(false, 1, cx) - Vec2::new(0., 14.);
+    carry(top, w, cx);
+    assert!(view.read(cx).layers.gliding());
+    assert_eq!(view.read(cx).layers.lines[0].0, None);
+    assert_eq!(doc(cx), before, "nothing changes before the release");
+    drop(w, cx);
+    assert_eq!(shapes(cx), [a, d, c, b]);
+    still(w, cx);
+    undo(w, cx);
+    assert_eq!(doc(cx), before);
+
+    // Between the lines of the group, and out again further to the left.
+    take(false, 5, cx);
+    carry(line(false, 3, cx), w, cx);
+    drop(w, cx);
+    assert_eq!(shapes(cx), [d, a, c, b]);
+    assert_eq!(view.read(cx).editor.layer_items(Layer::Item(a)), [a]);
+    let inside = doc(cx).groups().keys().copied().next().unwrap();
+    let held = view.read(cx).editor.layer_items(Layer::Group(inside));
+    assert_eq!(held.len(), 3);
+    undo(w, cx);
+    assert_eq!(doc(cx), before);
+
+    // Escape puts everything back, and the release does nothing more.
+    take(false, 5, cx);
+    carry(top, w, cx);
+    w.dispatch_keystroke(gpui::Keystroke::parse("escape").unwrap(), cx);
+    drop(w, cx);
+    assert_eq!(doc(cx), before);
+
+    // Into the relation, and one of its shapes out of it.
+    let tie = before.relations()[0].id;
+    let members = |cx: &App| view.read(cx).editor.relation(tie).unwrap().members();
+    take(false, 5, cx);
+    carry(line(true, 1, cx), w, cx);
+    drop(w, cx);
+    assert_eq!(members(cx), 3);
+    let joined = doc(cx);
+    take(true, 2, cx);
+    let canvas = view.read(cx).view.center();
+    carry(canvas, w, cx);
+    drop(w, cx);
+    assert_eq!(members(cx), 2);
+    undo(w, cx);
+    assert_eq!(doc(cx), joined);
+    undo(w, cx);
+    assert_eq!(doc(cx), before);
+    // Two of them cannot lose one.
+    take(true, 2, cx);
+    carry(canvas, w, cx);
+    drop(w, cx);
+    assert_eq!(doc(cx), before);
+    assert!(!view.read(cx).note.is_empty())
+}
+
+/// Panels are dragged by their names, and cover the canvas below them.
+fn panel_events(view: &gpui::Entity<Studio>, w: &mut Window, cx: &mut App) {
+    const KIND: PanelKind = PanelKind::Shape;
+    view.update(cx, |s, _| {
+        s.replace(Document::sample(), None);
+        s.editor.select(Some(3), false);
+        s.panels = Default::default();
+    });
+    let draw = |w: &mut Window, cx: &mut App| {
+        // The place of a panel is known after it was drawn once.
+        for _ in 0..2 {
+            view.update(cx, |_, cx| cx.notify());
+            w.draw(cx).clear()
+        }
+    };
+    let position = |p: Point| point(px(p.x as f32), px(p.y as f32));
+    let take = |grip: Vec2, cx: &mut App| {
+        view.update(cx, |s, _| {
+            let at = s.panel_area(KIND).unwrap().origin() + grip;
+            s.take_panel(KIND, at)
+        })
+    };
+    let go = |p: Point, w: &mut Window, cx: &mut App| {
+        let e = MouseMoveEvent {
+            position: position(p),
+            pressed_button: Some(MouseButton::Left),
+            modifiers: Default::default(),
+        };
+        view.update(cx, |s, cx| s.motion(&e, w, cx));
+        draw(w, cx)
+    };
+    let release = |p: Point, w: &mut Window, cx: &mut App| {
+        let e = MouseUpEvent {
+            button: MouseButton::Left,
+            position: position(p),
+            modifiers: Default::default(),
+            click_count: 1,
+        };
+        view.update(cx, |s, cx| s.up(&e, w, cx));
+        draw(w, cx)
+    };
+    let click = |p: Point, w: &mut Window, cx: &mut App| {
+        let e = MouseDownEvent {
+            button: MouseButton::Left,
+            position: position(p),
+            click_count: 1,
+            ..Default::default()
+        };
+        view.update(cx, |s, cx| s.down(&e, w, cx));
+        release(p, w, cx)
+    };
+    let area = |cx: &App| view.read(cx).panel_area(KIND).unwrap();
+    let selected = |cx: &App| view.read(cx).editor.primary();
+    draw(w, cx);
+    let stage = view.read(cx).view;
+    let (before, doc) = (area(cx), view.read(cx).editor.doc().clone());
+    assert!((before.x1 - stage.x1).abs() < 1.5, "{before:?} {stage:?}");
+    let grip = Vec2::new(90., 17.);
+
+    // The canvas does not get what happens on a panel.
+    click(Point::new(before.x0 + 6., stage.y1 - 6.), w, cx);
+    assert_eq!(selected(cx), Some(3));
+
+    // Escape during the drag, then the same again up to the release.
+    let left = Point::new(stage.x0 + 20., stage.center().y);
+    take(grip, cx);
+    go(left, w, cx);
+    assert_eq!(view.read(cx).free(), stage, "it left its column");
+    assert!(view.read(cx).panel_hint().is_some());
+    w.dispatch_keystroke(gpui::Keystroke::parse("escape").unwrap(), cx);
+    release(left, w, cx);
+    assert_eq!(area(cx), before);
+    assert_eq!(selected(cx), Some(3), "Escape only ends the drag");
+    take(grip, cx);
+    go(left, w, cx);
+    release(left, w, cx);
+    assert!((area(cx).x0 - stage.x0).abs() < 1.5, "{:?}", area(cx));
+
+    // Over the canvas it only covers what is right below.
+    take(grip, cx);
+    let middle = Point::new(stage.center().x, stage.y0 + 60.);
+    go(middle, w, cx);
+    release(middle, w, cx);
+    let floating = area(cx);
+    assert!((floating.origin() - (middle - grip)).hypot() < 2.);
+    assert_eq!(view.read(cx).free(), stage);
+    click(floating.center(), w, cx);
+    assert_eq!(selected(cx), Some(3));
+    take(grip, cx);
+    release(floating.origin() + grip, w, cx);
+    assert_eq!(area(cx), floating, "a click moves nothing");
+    view.update(cx, |s, _| s.fold_panel(KIND));
+    draw(w, cx);
+    assert!(area(cx).height() < 40.);
+    view.update(cx, |s, _| s.fold_panel(KIND));
+    draw(w, cx);
+    assert_eq!(area(cx), floating);
+
+    // Closed, it leaves the canvas free again.
+    view.update(cx, |s, _| s.toggle_panel(KIND));
+    draw(w, cx);
+    assert!(!view.read(cx).panel_shown(KIND));
+    assert!(view.read(cx).on_canvas(floating.center()));
+    assert_eq!(view.read(cx).editor.doc(), &doc);
+    assert!(!view.read(cx).editor.can_undo(), "panels are no edits");
+    view.update(cx, |s, _| {
+        s.panels = Default::default();
+        panels::test_panels(s);
+        s.panels = Default::default()
+    })
+}
+
 #[test]
 #[ignore = "opens a GPUI test window on a graphical desktop"]
 fn captured_motion_outside_window() {
@@ -1092,6 +1775,7 @@ fn captured_motion_outside_window() {
             let test = view.clone();
             w.on_next_frame(move |w, _| {
                 w.on_next_frame(move |w, cx| {
+                    test.update(cx, |s, cx| review::test_demo_input(s, w, cx));
                     scrub_events(&test, w, cx);
                     test.update(cx, |s, cx| {
                         let original = s.camera;
@@ -1121,6 +1805,12 @@ fn captured_motion_outside_window() {
                     serif_events(&test, w, cx);
                     tension_events(&test, w, cx);
                     relation_events(&test, w, cx);
+                    letter_events(&test, w, cx);
+                    ornament_events(&test, w, cx);
+                    layer_events(&test, w, cx);
+                    tie_events(&test, w, cx);
+                    lift_events(&test, w, cx);
+                    panel_events(&test, w, cx);
                     passed.store(true, Ordering::Relaxed);
                     cx.quit()
                 })

@@ -1,6 +1,6 @@
 title つなぎ目を Squircle でなじませる
 open metaball.svg
-try 全体をドラッグで囲んで `Ctrl+B`。右パネルの Metaball で Round と Squircle を切り替えて、つなぎ目を見比べます。
+try 全体をドラッグで囲んで `Ctrl+B`。右の Metaball で Round と Squircle を切り替えて、つなぎ目を見比べます。
 try Squircle のときに出る Smooth を左右にドラッグすると、なじませ方の強さが変わります。
 try オレンジのハンドルや、ダブルクリックで選んだ中の図形を動かして、つなぎ目が急に変わらないか確かめます。
 demo

@@ -225,6 +225,7 @@ impl Editor {
             i.deformers.clear();
             i.serifs.clear();
             i.widths.clear();
+            i.skeleton = None;
             i.min_width = 0.;
             if let Some((kind, rect)) = front {
                 i.kind = kind;
@@ -260,7 +261,11 @@ impl Editor {
     /// from what the canvas shows.
     pub(super) fn has_effects(&self, id: Id) -> bool {
         let i = self.item(id);
-        !(i.deformers.is_empty() && i.serifs.is_empty() && i.widths.is_empty() && i.min_width == 0.)
+        !(i.deformers.is_empty()
+            && i.serifs.is_empty()
+            && i.widths.is_empty()
+            && i.skeleton.is_none()
+            && i.min_width == 0.)
     }
     /// Move a pin of every item that shares the frame of the primary one. With
     /// Shift the pin at the other end of its side moves the opposite way.

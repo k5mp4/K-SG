@@ -540,3 +540,121 @@ fn a_unique_part_is_not_mirrored_onto_its_origin() {
     near(rect(&e, id), kept);
     assert!(rect(&e, other).x1 > corner.x + 10.);
 }
+
+/// 三 without its first stroke, as Mincho fonts draw it.
+fn letters(e: &mut Editor) -> Id {
+    let bar = |y: f64, w: f64| {
+        format!(
+            "M10 {y} L{} {y} L{} {} L{} {} L{} {} L12 {} Z ",
+            w,
+            w + 11.,
+            y - 12.,
+            w + 30.,
+            y + 3.,
+            w + 27.,
+            y + 6.,
+            y + 6.,
+        )
+    };
+    let path = BezPath::from_svg(&(bar(60., 90.) + &bar(140., 150.))).unwrap();
+    let r = path.bounding_box();
+    let unit = Affine::scale_non_uniform(1. / r.width(), 1. / r.height())
+        * Affine::translate(-r.origin().to_vec2());
+    add(e, Kind::Path(unit * path), r)
+}
+#[test]
+fn separated_ornaments_are_copies_of_one_part() {
+    let mut e = Editor::default();
+    let id = letters(&mut e);
+    let before = e.doc().clone();
+    let bounds = e.bounds(true);
+    e.separate_uroko().unwrap();
+    assert_eq!(e.doc().items().count(), 3);
+    let (&part, shown) = e.doc().parts().iter().next().unwrap();
+    assert_eq!(
+        (e.doc().parts().len(), shown.name.as_str()),
+        (1, "Uroko 01")
+    );
+    assert_eq!(e.doc().copies(part).count(), 2);
+    // All of it is one selected group, which looks the same.
+    assert!(e.selected_group().is_some());
+    assert_eq!(e.bounds(true), bounds);
+    assert_eq!(
+        Document::decode(&e.doc().encode().unwrap()).unwrap(),
+        *e.doc()
+    );
+    let after = e.doc().clone();
+    e.undo();
+    assert_eq!(*e.doc(), before);
+    assert_eq!(e.primary(), Some(id));
+    e.redo();
+    assert_eq!(*e.doc(), after);
+
+    // An edit of one ornament changes the other one, too.
+    let ids: Vec<_> = e.doc().items().map(|i| i.id).collect();
+    let area = |e: &Editor, id| e.eval(id).outline().area().abs();
+    let sizes: Vec<_> = ids.iter().map(|&id| area(&e, id)).collect();
+    choose(&mut e, &[ids[1]]);
+    let peak = e.eval(ids[1]).path.elements()[1].end_point().unwrap();
+    e.press_curve(peak, 1., false, false).unwrap();
+    e.finish();
+    assert!(e.nudge_points(Vec2::new(0., -10.), false));
+    let now: Vec<_> = ids.iter().map(|&id| area(&e, id)).collect();
+    assert_eq!(now[0], sizes[0]);
+    assert!(now[1] > sizes[1] + 1. && (now[2] - now[1]).abs() < 1e-6);
+}
+#[test]
+fn later_ornaments_use_the_same_part() {
+    let mut e = Editor::default();
+    letters(&mut e);
+    e.separate_uroko().unwrap();
+    letters(&mut e);
+    e.separate_uroko().unwrap();
+    assert_eq!(e.doc().parts().len(), 1);
+    // Another color needs a part of its own.
+    letters(&mut e);
+    e.command(Command::Fill(Some(0xff572e)));
+    e.separate_uroko().unwrap();
+    assert_eq!(e.doc().parts().len(), 2);
+    // What was separated has no ornaments left.
+    let before = e.doc().clone();
+    let plain = e.doc().items().next().unwrap().id;
+    choose(&mut e, &[plain]);
+    assert!(e.separate_uroko().is_err());
+    assert_eq!(*e.doc(), before)
+}
+#[test]
+fn several_letters_separate_at_once() {
+    let mut e = Editor::default();
+    let a = letters(&mut e);
+    let b = letters(&mut e);
+    let plain = add(&mut e, Kind::Ellipse, Rect::new(300., 0., 340., 40.));
+    choose(&mut e, &[a, b, plain]);
+    e.group().unwrap();
+    let before = e.doc().clone();
+    e.separate_uroko().unwrap();
+    // The ellipse stays as it is.
+    assert_eq!(e.doc().items().count(), 7);
+    assert!(e.doc().items().any(|i| i.id == plain));
+    let part = *e.doc().parts().keys().next().unwrap();
+    assert_eq!(e.doc().copies(part).count(), 4);
+    e.undo();
+    assert_eq!(*e.doc(), before)
+}
+#[test]
+fn separating_refuses_what_it_cannot_keep() {
+    let mut e = Editor::default();
+    assert!(e.separate_uroko().is_err());
+    let id = letters(&mut e);
+    e.make_part().unwrap();
+    let before = e.doc().clone();
+    assert!(e.separate_uroko().is_err());
+    e.detach().unwrap();
+    choose(&mut e, &[id]);
+    e.edit_effects(EffectEdit::Add(Effect::corner_pin()))
+        .unwrap();
+    let bent = e.doc().clone();
+    assert!(e.separate_uroko().is_err());
+    assert_eq!(*e.doc(), bent);
+    assert_ne!(before, bent)
+}

@@ -1,0 +1,62 @@
+title 鏡像から放射状の花を作る
+open petal.svg
+try 青い図形を選び、右のSymmetryでMirrorを押します。
+try 図形の左右にポインターを合わせ、残す側を選びます。上下に合わせると上下対称になります。ここでは左側をクリックして確定します。
+try 軸の端にあるひし形をドラッグします。残した側を動かさずに幅を変えられます。
+try `A`で点やハンドルを動かすと、反対側も動きます。`Shift+B`で左右対称と点対称を切り替えます。別々の図形でも対になっていれば連動します。
+try `B`で連動を切り、片側だけを編集します。もう一度`B`を押すと、両側が再び連動します。
+try Releaseで対称を解除し、同じ図形にRadialをかけます。花びらにしたい部分をクリックします。
+try Countを左右にドラッグして、花びらの枚数を変えます。
+try `A`でDirect selectionに切り替えます。花びらの点を1つ動かすと、すべての花びらが同じように変わります。
+demo
+step 1
+click 300 350
+symmetry mirror
+step 2
+move 170 350
+move 440 350
+move 300 160
+move 170 350
+click 170 350
+shot mirror
+step 3
+down 306 69
+drag 356 69
+up
+axis 80
+shot axis
+step 4
+key a
+down 130 300
+drag 105 275
+up
+shot linked
+key shift-b
+shot mode
+step 5
+key b
+down 200 470
+drag 175 485
+key escape
+up
+key b
+key v
+step 6
+symmetry release
+symmetry radial
+move 305 155
+move 430 310
+click 430 310
+shot radial
+step 7
+petals 9
+shot nine
+petals 5
+shot five
+step 8
+key a
+shot points
+down 452 142
+drag 390 270
+up
+shot petals

@@ -1,7 +1,7 @@
 title 頂点の数
 open facets.svg
 try 図形をクリックで選び、`A` で Direct selection に切り替えます。
-try 右パネルの Points で Simplify を押します。
+try 右の Points で Simplify を押します。
 try Count を左右にドラッグして見比べます。
 try Count をダブルクリックして数値を入力します。
 demo

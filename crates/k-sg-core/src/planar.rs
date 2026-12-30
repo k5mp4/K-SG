@@ -93,7 +93,7 @@ impl Points {
 
 /// Even-odd containment. Kurbo splits curves into monotone copies whose rounded
 /// ends may not meet, which loses crossings. Here neighbors share exact values.
-fn covered(path: &BezPath, p: Point) -> bool {
+pub(crate) fn covered(path: &BezPath, p: Point) -> bool {
     winding(path, p) % 2 != 0
 }
 fn winding(path: &BezPath, p: Point) -> i32 {
@@ -370,6 +370,116 @@ pub(crate) fn union(pieces: &[BezPath], limit: Option<(&BezPath, bool)>) -> Opti
     Some(planar.outline(|r| chosen[r]))
 }
 
+/// The outline of areas that each follow the nonzero rule, for painting with the
+/// even-odd rule. None if they already look the same, or are too complex.
+pub(crate) fn even(pieces: &[&BezPath]) -> Option<BezPath> {
+    let sources: Vec<_> = pieces
+        .iter()
+        .map(|path| Source { path, filled: true })
+        .collect();
+    let planar = Planar::new(&sources)?;
+    let mut differs = false;
+    let chosen: Vec<_> = planar
+        .regions
+        .iter()
+        .map(|r| {
+            r.probe.is_some_and(|p| {
+                let turns = || pieces.iter().map(|path| winding(path, p));
+                let inside = turns().any(|t| t != 0);
+                differs |= inside != (turns().sum::<i32>() % 2 != 0);
+                inside
+            })
+        })
+        .collect();
+    differs.then(|| planar.outline(|r| chosen[r]))
+}
+
+/// Whether outlines may cross or touch themselves or each other. This only
+/// compares polygons, so it is much faster than dividing the plane.
+pub(crate) fn touches(pieces: &[&BezPath], tolerance: f64) -> bool {
+    struct Edge {
+        p: Point,
+        q: Point,
+        contour: usize,
+    }
+    let mut edges = Vec::new();
+    let mut contour = 0;
+    for piece in pieces {
+        let mut last = Point::ZERO;
+        let mut start = Point::ZERO;
+        kurbo::flatten(piece.iter(), tolerance, |el| {
+            let to = match el {
+                MoveTo(p) => {
+                    contour += 1;
+                    (start, last) = (p, p);
+                    return;
+                }
+                ClosePath => start,
+                _ => el.end_point().unwrap_or(last),
+            };
+            if to != last {
+                edges.push(Edge {
+                    p: last,
+                    q: to,
+                    contour,
+                })
+            }
+            last = to
+        });
+    }
+    edges.sort_by(|a, b| a.p.x.min(a.q.x).total_cmp(&b.p.x.min(b.q.x)));
+    edges.iter().enumerate().any(|(k, a)| {
+        let right = a.p.x.max(a.q.x);
+        let (low, high) = (a.p.y.min(a.q.y), a.p.y.max(a.q.y));
+        let ahead = edges[k + 1..].iter();
+        ahead
+            .take_while(|b| b.p.x.min(b.q.x) <= right)
+            .filter(|b| b.p.y.min(b.q.y) <= high && b.p.y.max(b.q.y) >= low)
+            .any(|b| {
+                let neighbors = a.contour == b.contour && (a.q == b.p || b.q == a.p);
+                let side = |e: &Edge, p: Point| (e.q - e.p).cross(p - e.p);
+                !neighbors && side(a, b.p) * side(a, b.q) <= 0. && side(b, a.p) * side(b, a.q) <= 0.
+            })
+    })
+}
+
+/// The outline of what the first area covers in the direction that most of it
+/// turns, and of any other piece. Loops the other way round are left out. None
+/// if the first area alone looks the same.
+pub(crate) fn solid(pieces: &[&BezPath]) -> Option<BezPath> {
+    let sources: Vec<_> = pieces
+        .iter()
+        .map(|path| Source { path, filled: true })
+        .collect();
+    let planar = Planar::new(&sources)?;
+    let sign = if pieces[0].area() < 0. { -1 } else { 1 };
+    // Area and winding do not have to agree on the direction.
+    let probe = planar
+        .regions
+        .iter()
+        .filter_map(|r| Some((r.area.abs(), winding(pieces[0], r.probe?))))
+        .fold([0.; 2], |mut sum, (area, turns)| {
+            sum[usize::from(turns * sign > 0)] += if turns == 0 { 0. } else { area };
+            sum
+        });
+    let sign = if probe[0] > probe[1] { -sign } else { sign };
+    let mut differs = pieces.len() > 1;
+    let chosen: Vec<_> = planar
+        .regions
+        .iter()
+        .map(|r| {
+            r.probe.is_some_and(|p| {
+                let turns = winding(pieces[0], p);
+                let inside =
+                    turns * sign > 0 || pieces[1..].iter().any(|path| winding(path, p) != 0);
+                differs |= inside != (turns % 2 != 0);
+                inside
+            })
+        })
+        .collect();
+    differs.then(|| planar.outline(|r| chosen[r]))
+}
+
 impl Planar {
     pub fn new(sources: &[Source]) -> Option<Self> {
         let count: usize = sources.iter().map(|s| s.path.elements().len()).sum();
@@ -499,7 +609,7 @@ impl Planar {
                         }
                     }
                 }
-                if self.coincide(a, b) {
+                if self.coincide(a, b) || self.parts(a, b) {
                     continue;
                 }
                 for (s, t) in crossings(u, v, eps, extent) {
@@ -529,6 +639,35 @@ impl Planar {
         }
     }
 
+    /// Whether two neighbors only meet at the anchor between them, because a line
+    /// through it has one on each side. Searching such a pair for crossings is
+    /// slow, since smooth curves stay close to each other there.
+    fn parts(&self, a: usize, b: usize) -> bool {
+        let (a, b) = (&self.segs[a], &self.segs[b]);
+        let shared = |v: &usize| a.ends.contains(v);
+        let mut both = b.ends.iter().filter(|v| shared(v));
+        let (Some(&at), None) = (both.next(), both.next()) else {
+            return false;
+        };
+        let arms = |s: &Seg| {
+            let c = s.curve.to_cubic();
+            if s.ends[0] == at {
+                [c.p1 - c.p0, c.p2 - c.p0, c.p3 - c.p0]
+            } else {
+                [c.p2 - c.p3, c.p1 - c.p3, c.p0 - c.p3]
+            }
+        };
+        let (u, v) = (arms(a), arms(b));
+        // Handles without a length lie on the anchor.
+        let long = |p: &&Vec2| p.hypot() > self.eps * 4.;
+        let [Some(x), Some(y)] = [&u, &v].map(|arms| arms.iter().find(long)) else {
+            return false;
+        };
+        let across = x.normalize() - y.normalize();
+        let clear = self.eps * 2. * across.hypot();
+        u.iter().filter(long).all(|p| p.dot(across) > clear)
+            && v.iter().filter(long).all(|p| p.dot(across) < -clear)
+    }
     /// Duplicated shapes repeat whole curves. Merge them later without searching.
     fn coincide(&self, a: usize, b: usize) -> bool {
         let (a, b) = (&self.segs[a], &self.segs[b]);

@@ -1,0 +1,79 @@
+Selection
+1	頂点を選ぶ	Vertex
+2	辺を選ぶ	Edge
+3	面を選ぶ	Face
+A	自動判別に戻る	Direct selection
+V	図形を選ぶ	Select
+Shift + Click	選択を追加・解除	Toggle selection
+Ctrl+A	すべて選ぶ	Select all
+Arrows	1ずつ移動	Move by 1
+Shift+Arrows	10ずつ移動	Move by 10
+View
+F	選択にフォーカス	Focus selection
+Home	全体を表示	Fit all
+0	等倍に戻す	Actual size
++ / -	拡大・縮小	Zoom in / out
+H / Space	手のひら・一時移動	Pan / hold to pan
+G / X	グリッド・吸着	Grid / snap
+M	スマートガイド	Smart guides
+Tools
+Shift+F	Frame	Frame
+P	Pen	Pen
+R / E	Rectangle / Ellipse	Rectangle / Ellipse
+S / U	Radial / Squircle	Radial / Squircle
+W	Width	Width
+Shift+S	Serif	Serif
+Shift+M	Shape Builder	Shape Builder
+Shift+R	Pivot	Pivot
+Shift+G	Variation Grid	Variation Grid
+Q	Corner pin	Corner pin
+O / Shift+O	反転・逆向きに反転	Flip / other axis
+Direct selection
+A → A	全頂点を選ぶ	Select all vertices
+G / S / R	移動・伸縮・回転	Move / scale / rotate
+G → X / Y	移動軸を固定	Lock axis
+I / T	平行・直角にそろえる	Parallel / perpendicular
+C / Ctrl+J	パスを開く・つなぐ	Open / join path
+E	先端に点を追加	Add extrema
+D / Shift+D	連動・距離の測り方	Falloff / distance mode
+[ / ]	連動範囲を調整	Adjust radius
+B / Shift+B	対称編集・次の軸	Symmetry / next axis
+J / K	接続・曲率を表示	Joints / curvature
+Y / L	G2に整える・固定	Harmonize / lock G2
+N	輪郭を検査	Inspect
+Edit
+Ctrl+Z	元に戻す	Undo
+Ctrl+Y	やり直す	Redo
+Ctrl+C / V	コピー・貼り付け	Copy / paste
+Ctrl+D	複製	Duplicate
+Delete	選択を削除	Delete selection
+F2	名前を変更	Rename
+Esc	操作を取り消す	Cancel
+Enter	確定	Confirm
+Objects
+Ctrl+G	グループ化	Group
+Ctrl+Shift+G	グループ解除	Ungroup
+Ctrl+[ / ]	背面・前面へ移動	Lower / raise
+Ctrl+K	Partを作成	Create part
+Ctrl+Shift+K	連動を解除	Detach
+Ctrl+M	マスクを作成	Mask
+Ctrl+Shift+M	マスクを解除	Release mask
+Ctrl+B	Metaballを作成	Metaball
+Ctrl+Shift+B	Metaballを解除	Release metaball
+Ctrl+Alt+B	Blendを作成	Blend
+Ctrl+Shift+O	線を図形に変換	Outline stroke
+SVG
+Ctrl+E	フレームを書き出す	Export frame
+Ctrl+Shift+E	選択を書き出す	Export selection
+Ctrl+Shift+C	SVGをコピー	Copy SVG
+Variation Grid
+1 – 9	候補を選ぶ	Choose a cell
+X / Y	軸の項目を変更	Cycle axis
+Arrows	変化量を調整	Adjust step
+Enter	候補を展開	Expand grid
+Files (GPUI)
+Ctrl+N	新規作成	New
+Ctrl+O	ファイルを開く	Open
+Ctrl+S	保存	Save
+Ctrl+Shift+S	別名で保存	Save as
+Ctrl+Alt+E	全フレームを書き出す	Export all frames

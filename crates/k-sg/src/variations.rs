@@ -181,13 +181,14 @@ impl Workspace {
                                 )
                             }
                         };
-                        if let Some(c) = i.fill {
+                        let bare = i.decor().is_some_and(|d| d.bare);
+                        if let Some(c) = i.fill.filter(|_| !bare) {
                             for side in e.sides() {
                                 draw(&side.area, side.color(c), i.appearance.fill_alpha, None)
                             }
                             draw(e.outline(), c, i.appearance.fill_alpha, None)
                         }
-                        if let Some(c) = i.stroke {
+                        if let Some(c) = i.stroke.filter(|_| !bare) {
                             let stroke = e.stroke_area.is_none().then_some(i.width * z);
                             draw(
                                 e.stroke_area.as_ref().unwrap_or(e.outline()),
@@ -195,6 +196,9 @@ impl Workspace {
                                 i.appearance.stroke_alpha,
                                 stroke,
                             )
+                        }
+                        for b in e.ornaments(i) {
+                            draw(&b.path, b.color, b.alpha, b.line.map(|v| v * z))
                         }
                     },
                 )

@@ -1,0 +1,59 @@
+title 線を輪郭に変えて太さを描き分ける
+open ribbons.svg
+try 青い帯を選び、StrokeのAlignをInside、Center、Outsideの順に切り替えます。
+try Widthで線の太さを決め、`Ctrl+Shift+O`で線をシェイプに変換します。`V`で塗りから引き離し、`A`で輪郭を確認します。
+try `W`でWidthに切り替えます。青い帯や緑の曲線をクリックして、幅を変える範囲を作ります。
+try 丸いハンドルをドラッグすると、両側が対称に膨らんだりくびれたりします。`Alt`を押しながら動かすと片側だけを調整できます。
+try 中心線の空いた所をクリックして幅の調整点を追加します。四角い点をドラッグすると位置を変えられます。
+try 緑の曲線でも幅を変えます。オレンジの縦棒をなぞると、その区間だけを滑らかに太くできます。
+demo
+step 1
+click 230 152
+align inside
+align center
+align outside
+width 20
+shot outside
+step 2
+key ctrl-shift-o
+expect shapes 4
+hold ctrl
+down 230 120
+drag 230 30
+up
+hold none
+key a
+shot outline
+key v
+step 3
+key w
+click 230 152
+step 4
+down 230 130
+drag 230 102
+up
+shot swell
+step 5
+click 295 152
+down 295 114
+drag 295 144
+up
+click 165 152
+hold alt
+down 165 114
+drag 165 88
+up
+hold none
+shot uneven
+step 6
+click 250 340
+down 250 320
+drag 250 288
+up
+down 496 175
+drag 496 315
+up
+down 522 245
+drag 560 245
+up
+shot profile

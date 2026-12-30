@@ -14,12 +14,16 @@ try {
     $files = Get-ChildItem reviews/*.review | Sort-Object { [int]($_.BaseName -split '-')[0] }, BaseName
     foreach ($file in $files) {
         $text = [IO.File]::ReadAllText($file.FullName)
+        # desktop の行がある台本は、ブラウザ版にない操作を使う。
+        if ($text -match '(?m)^desktop\s*$') { continue }
         $scenes.Add(@($file.BaseName, $text))
         if ($text -notmatch '(?m)^open (.+?)\s*$') { throw "open がありません: $($file.Name)" }
         $name = $Matches[1]
         $art[$name] = [IO.File]::ReadAllText((Join-Path $root "reviews/$name"))
     }
-    $data = @{ scenes = $scenes; art = $art } | ConvertTo-Json -Depth 4 -Compress
+    $catalog = [IO.File]::ReadAllText((Join-Path $root 'reviews/tutorials.tsv'))
+    $shortcuts = [IO.File]::ReadAllText((Join-Path $root 'reviews/shortcuts.tsv'))
+    $data = @{ shortcuts = $shortcuts; scenes = $scenes; art = $art; catalog = $catalog } | ConvertTo-Json -Depth 4 -Compress
     [IO.File]::WriteAllText((Join-Path $public 'scenes.json'), $data)
 } finally {
     Pop-Location

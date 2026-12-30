@@ -1,7 +1,10 @@
 import { renderCanvas } from "./canvas.js";
-import { renderPanels, updateFields, fold } from "./panels.js";
+import { calm, renderPanels, updateFields, fold, refollow, resetLayers } from "./panels.js";
+import { createLift } from "./lift.js";
 import { createReview } from "./review.js";
 import { openFeedback } from "./feedback.js";
+import { createFonts, family, showNames, styleLike, FIRST } from "./fonts.js";
+import { createTyping } from "./typing.js";
 import { chooseLanguage, switchLanguage, t } from "./lang.js";
 import { started, welcome } from "./welcome.js";
 const $ = (id) => document.getElementById(id);
@@ -28,17 +31,24 @@ let width,
   state,
   gesture,
   scrub;
-let tool = "select",
+let mode = 0,
+  tool = "select",
   space = false,
   preview = false,
   grid = true;
 let cursor, lastClick, notice, modal, symmetry, plan, details, tunni, look, glide, carry, problem;
 let comb = false,
   joints = true;
+// 一覧に出す書体の種類、続けてクリックした回数、新しい文字に使う書体。
+let picking = false,
+  clicks = 1,
+  face = [FIRST.Gothic, "Regular"];
+const gone = new Set();
 // ポインターがキャンバスの外にあるときは、何にも重なっていないものとして扱う。
 let over = false,
   held = [false, false];
 const AWAY = [1e9, 1e9];
+canvas.onmousedown = (e) => e.preventDefault();
 const small = matchMedia("(max-width: 750px)");
 let pointer = [420, 164],
   sample = $("sample").value;
@@ -56,10 +66,83 @@ function call(...args) {
   return result.Ok;
 }
 const options = call("options");
+const fonts = createFonts((name, style, data) => {
+  const ptr = wasm.font(data.length);
+  new Uint8Array(wasm.memory.buffer, ptr, data.length).set(data);
+  if (call("addFont", name, style) === undefined) throw Error(notice);
+});
+const FAILED = "書体を Google Fonts から読み込めませんでした。通信を確認して、もう一度選んでください。";
+/** 書体を読み、文字に使えるようになったら true を返す。 */
+async function loadFont(name, style) {
+  const file = fonts.load(name, style);
+  if (fonts.busy) requestAnimationFrame(() => state && sync());
+  const ok = await file;
+  gone[ok ? "delete" : "add"](name + "\n" + style);
+  if (!ok) notice = family(name) ? FAILED : t(`${name} は一覧にないので、文字を変えられません。`);
+  return ok;
+}
+/** 入力中か選んでいる文字、なければこれから入力する文字の書体を変える。 */
+async function setFont(name, style) {
+  style = styleLike(family(name), style);
+  const wanted = state?.studio.text.wanted ?? [];
+  // 一緒に変わるほかの文字にも、その書体が必要になる。
+  await Promise.all(wanted.map((f) => fonts.load(...f)));
+  const ok = await loadFont(name, style);
+  if (ok) {
+    face = [name, style];
+    call("font", name, style);
+  }
+  sync();
+  return ok;
+}
+const typed = () => state?.studio.text.typing;
+const typing = createTyping({
+  typing: typed,
+  screen: ([x, y]) => [left + x * scale, top + y * scale],
+  sync: () => sync(),
+  edit(...args) {
+    notice = null;
+    call(...args);
+    sync();
+  },
+  undo: (redo) => action(redo ? "redo" : "undo"),
+  end() {
+    if (picking) picking = false;
+    else choose("select");
+    sync();
+  },
+});
+let waits = 0;
+/** 文字の入力を始める。書体がまだなければ、読んでからやり直す。文字がなければ null を返す。 */
+function enterText(op, ...args) {
+  const result = call(op, ...args);
+  if (result?.wait) retryText(result, op, args);
+  else if (result) tool = "text";
+  sync();
+  return result;
+}
+async function retryText({ wait, fresh }, op, args) {
+  const turn = ++waits;
+  const [, x, y] = args;
+  typing.wait(x == null ? pointer : [x, y]);
+  const known = !fresh || family(wait[0]);
+  const ok = known ? await loadFont(...wait) : await setFont(...face);
+  // 待っている間に別の場所をクリックしたり、ツールを替えたりしたら始めない。
+  if (turn !== waits || !typing.waiting) return;
+  const result = ok && call(op, ...args);
+  if (result && !result.wait) {
+    tool = "text";
+    readScene();
+    if (typed()) typing.resume();
+    else typing.drop();
+  } else typing.drop();
+  sync();
+}
 const names = {
   select: "Select",
   edit: "Direct selection",
   pen: "Pen",
+  text: "Text",
   pan: "Hand",
   build: "Shape builder",
   pivot: "Pivot",
@@ -73,6 +156,7 @@ const hints = {
   select: "金色の点をドラッグして変形　·　数値はダブルクリックで入力",
   edit: "余白からドラッグで点を囲む　·　Shift で追加　·　Alt で片側を編集",
   pen: "クリックで角、ドラッグで曲線　·　Enter で確定　·　始点で閉じる",
+  text: "クリックで文字を入力　·　既存の文字はクリックで編集　·　Esc で終了",
   pivot: "輪の付いた点を中心に、図形をドラッグして回転　·　点をクリックして中心を変更",
   build: "領域をドラッグして結合　·　Alt で削除　·　Enter ですべて分割",
   width: "閉じた図形を横切るようにドラッグして幅を調整する範囲を選びます。",
@@ -107,17 +191,27 @@ function sync(light = false) {
   readScene();
   state.studio.comb = comb;
   state.studio.joints = joints;
-  details = tool === "edit" ? call("diagnostics", +comb + 2 * Number(joints), 0, 0, scale) : null;
+  const text = state.studio.text;
+  text.open = picking;
+  text.busy = fonts.busy;
+  text.gone = gone.has(text.family + "\n" + text.style);
+  // 選んだ文字の書体は、数値や文字を変える前に読んでおく。
+  for (const f of text.wanted)
+    if (!gone.has(f.join("\n")) && !fonts.busy) loadFont(...f).then(() => sync());
+  details = !mode && tool === "edit" ? call("diagnostics", +comb + 2 * Number(joints), 0, 0, scale) : null;
   const drafting = tool === "pen" && (state.nodes.length || state.restore);
   look = observe();
-  $("undo").disabled = drafting ? !state.nodes.length : !state.undo;
-  $("redo").disabled = drafting ? !state.restore : !state.redo;
+  const busy = !!typed();
+  $("undo").disabled = drafting ? !state.nodes.length : !state.undo && !busy;
+  $("redo").disabled = drafting ? !state.restore : !state.redo && !busy;
   $("draft").hidden = tool !== "pen" || preview;
   $("finish").disabled = state.nodes.length < 2;
   $("close").disabled = !state.canClose;
   if (gesture || scrub || modal) updateFields(state.studio.fields);
-  else if (!light) renderPanels(state, tool, options);
+  else if (!light && !lift.active) renderPanels(state, tool, options);
   draw();
+  typing.show();
+  if ((busy || typing.waiting) && document.activeElement === document.body && !review.playing) typing.focus();
 }
 /** ポインターとドラッグに応じて重ねる表示。 */
 function observe() {
@@ -149,13 +243,15 @@ function draw() {
     ? gesture
       ? "grabbing"
       : "grab"
-    : symmetry != null || shapes.includes(tool) || tool === "pen"
-      ? state.close
-        ? "pointer"
-        : "crosshair"
-      : gesture
-        ? "move"
-        : "default";
+    : tool === "text"
+      ? "text"
+      : symmetry != null || shapes.includes(tool) || tool === "pen"
+        ? state.close
+          ? "pointer"
+          : "crosshair"
+        : gesture
+          ? "move"
+          : "default";
   if (look?.turn != null && !hand()) canvas.style.cursor = "none";
   for (const id of tools) $(id).setAttribute("aria-pressed", !preview && id === (space ? "pan" : tool));
   for (const [id, on] of Object.entries({
@@ -166,8 +262,9 @@ function draw() {
     palette: !$("presets").hidden,
   }))
     $(id).setAttribute("aria-pressed", on);
-  $("current").textContent = preview ? "Preview" : names[tool] || tool;
+  $("current").textContent = preview ? "Preview" : ["", "Vertex", "Edge", "Face"][mode] || names[tool] || tool;
   hint.textContent = t(
+    lift.hint() ||
     notice ||
     (hand()
       ? "ドラッグで表示を移動　·　ホイールで拡大縮小"
@@ -177,9 +274,16 @@ function draw() {
           ? "ポインターを動かして調整　·　Enter で確定　·　Escape で取り消す"
           : gesture || scrub
             ? "放して確定　·　Escape で取り消す"
+            : mode ? "1 で頂点　·　2 で辺　·　3 で面　·　A で自動判別"
             : tool === "select" && !state.bounds
               ? "余白からドラッグで範囲選択　·　Shift で追加"
-              : hints[tool] || "ドラッグで作成　·　Shift で縦横同寸　·　Alt で中心から描画"),
+              : typing.waiting
+                ? "書体を読み込んでいます。そのまま入力できます　·　Esc で取り消す"
+                : tool === "text" && fonts.busy
+                  ? "書体を読み込んでいます"
+                  : tool === "text" && typed()
+                    ? "Enter で改行　·　Alt ← → で字間を調整　·　Esc で確定"
+                    : hints[tool] || "ドラッグで作成　·　Shift で縦横同寸　·　Alt で中心から描画"),
   );
   hint.title = hint.textContent;
 }
@@ -267,7 +371,18 @@ function finishPen(closed) {
   tool = "edit";
   return true;
 }
-function choose(next) {
+function endTyping() {
+  typing.drop();
+  if (typed()) {
+    call("typeEnd");
+    readScene();
+  }
+}
+function choose(next, selection = 0) {
+  if (next !== "text") {
+    endTyping();
+    picking = false;
+  }
   if (tool === "pen" && next !== "pen") {
     if (state.nodes.length >= 2 && !finishPen(false)) return;
     wasm.pen_cancel();
@@ -276,10 +391,14 @@ function choose(next) {
   if (next === "build" || next === "pivot") call("builder", next, ...pointer);
   if (next === "pen") call("clear");
   tunni = null;
+  mode = selection;
+  wasm.selection_mode(mode);
   if (next !== "edit") wasm.clear_anchors();
   preview = false;
   tool = next;
   symmetry = plan = cursor = null;
+  // 最初の書体を読み始めておく。
+  if (next === "text" && !state.studio.text.family) setFont(...face);
 }
 canvas.onpointerdown = (e) => {
   if (review.blocks(e) || gesture || scrub || (!e.isPrimary && e.pointerType === "touch")) return;
@@ -306,7 +425,9 @@ canvas.onpointerdown = (e) => {
       lastClick.tool === tool &&
       e.timeStamp - lastClick.time < 400 &&
       Math.hypot(e.clientX - lastClick.x, e.clientY - lastClick.y) < 5);
+  clicks = e.twice ? 2 : twice ? clicks + 1 : 1;
   lastClick = cursor = null;
+  picking = false;
   // G、S、R の途中では、離したときに確定する。
   if (modal) return;
   if (!pan && symmetry != null) {
@@ -314,7 +435,7 @@ canvas.onpointerdown = (e) => {
     symmetry = plan = null;
     return sync();
   }
-  if (!pan && (tool === "select" || tool === "edit")) {
+  if (!mode && !pan && (tool === "select" || tool === "edit")) {
     for (const [id, , , signs] of state.studio.marks) {
       const index = signs.findIndex(([u, v]) => Math.hypot(u - x, v - y) * z < 11);
       if (index >= 0) {
@@ -334,12 +455,20 @@ canvas.onpointerdown = (e) => {
     const snap = (v) => (state.studio.snap ? Math.round(v / step) * step : v);
     wasm.pen_push(snap(x), snap(y));
   } else if (!pan) {
-    if (twice && tool === "select") {
-      if (!call("enter", 0, x, y, z) && state.studio.primary) choose("edit");
+    if (!mode && twice && tool === "select") {
+      if (call("enter", 0, x, y, z)) return sync();
+      const letters = e.altKey || e.shiftKey ? null : enterText("typeOver", 0, x, y, z);
+      if (letters === null && state.studio.primary) choose("edit");
+      return sync();
+    }
+    if (tool === "text") {
+      const started = enterText("typePress", clicks, x, y, z, e.shiftKey);
+      gesture = { id: e.pointerId, letters: true, drag: started?.drag, x: e.clientX, y: e.clientY };
+      if (!e.script) canvas.setPointerCapture(e.pointerId);
       return sync();
     }
     if (tool === "edit" && e.shiftKey && !e.altKey && call("pair", 0, x, y, z)) return sync();
-    const pull = tool === "edit" && !e.altKey && !e.shiftKey && call("tunni", tunni?.[0] || 0, x, y, z);
+    const pull = !mode && tool === "edit" && !e.altKey && !e.shiftKey && call("tunni", tunni?.[0] || 0, x, y, z);
     const active = pull?.[2]
       ? call("pull", pull[0], x, y, z, !!twice)
       : tool === "pivot"
@@ -372,6 +501,10 @@ canvas.onpointermove = (e) => {
     top = gesture.top + e.clientY - gesture.y;
     return draw();
   }
+  if (gesture?.letters) {
+    if (gesture.drag) call("typeDrag", 0, x, y);
+    return sync();
+  }
   if (gesture || modal) {
     if (tool === "pen") wasm.pen_drag(x, y, scale, e.shiftKey);
     else wasm.motion(x, y, scale, e.shiftKey, e.altKey, e.ctrlKey, e.altKey && tool === "select");
@@ -386,7 +519,7 @@ function hover() {
     return sync(true);
   }
   const before = JSON.stringify([tunni, look]);
-  if (tool === "edit") tunni = held[1] ? null : call("tunni", tunni?.[0] || 0, ...pointer, scale);
+  if (!mode && tool === "edit") tunni = held[1] ? null : call("tunni", tunni?.[0] || 0, ...pointer, scale);
   look = observe();
   if (JSON.stringify([tunni, look]) !== before) draw();
 }
@@ -403,6 +536,8 @@ function end(commit) {
   if (canvas.hasPointerCapture(g.id)) canvas.releasePointerCapture(g.id);
   if (g.pan) {
     if (!commit) ({ left, top } = g);
+  } else if (g.letters) {
+    typing.focus();
   } else if (tool === "pen") {
     if (commit) wasm.pen_release();
     else wasm.pen_history(false);
@@ -423,6 +558,8 @@ canvas.onpointerup = (e) => {
   if (gesture?.id !== e.pointerId) return;
   if (!gesture.pan && Math.hypot(e.clientX - gesture.x, e.clientY - gesture.y) < 5)
     lastClick = { time: e.timeStamp, x: e.clientX, y: e.clientY, tool };
+  // 選択中の図形をクリックし直したときも、Layers にその行を見せる。
+  if (lastClick && tool === "select") refollow();
   canvas.onpointermove(e);
   end(true);
 };
@@ -465,7 +602,32 @@ document.addEventListener("pointermove", (e) => {
   placePart(part, e);
 });
 document.addEventListener("pointerup", () => (carry = null));
+/** 左パネルで行を運ぶ。 */
+const lift = createLift({
+  call,
+  draw,
+  blocks: (e) => review.blocks(e) || gesture || scrub || modal,
+  links: () => state.studio.links,
+  /** 運ぶ行が選択に入っていなければ、その行を選ぶ。 */
+  pick(row) {
+    notice = lastClick = cursor = null;
+    if (tool !== "edit" || row.startsWith("g")) choose("select");
+    if (row.startsWith("g")) call("groupLayer", +row.slice(1), 0);
+    else call("layer", +row, 0);
+    sync();
+  },
+  done(text) {
+    if (text) notice = text;
+    sync();
+  },
+  takeOut: (tie, item) => action("takeOut", `${tie} ${item}`),
+});
 function historyStep(redo) {
+  // 入力中は、まず入力を1つずつ戻す。
+  if (typed()) {
+    if (call("typeUndo", redo)) return;
+    endTyping();
+  }
   tunni = null;
   problem = null;
   if (tool === "pen" && (state.nodes.length || state.restore)) wasm.pen_history(redo);
@@ -480,6 +642,7 @@ function endModal(commit) {
 }
 /** 変更があれば確かめてから apply を呼ぶ。チュートリアルの変更は捨ててよい。 */
 function discard(apply) {
+  endTyping();
   const changed = state.undo || state.redo || state.nodes.length || state.restore;
   if (review.active || !changed) return apply();
   const dialog = $("confirm");
@@ -492,9 +655,12 @@ function discard(apply) {
   dialog.showModal();
 }
 function clear(next) {
+  resetLayers();
+  mode = 0;
+  wasm.selection_mode(0);
   gesture = scrub = modal = null;
   tool = next;
-  preview = comb = false;
+  preview = comb = picking = false;
   joints = true;
   held = [false, false];
   cursor = symmetry = plan = lastClick = notice = tunni = problem = null;
@@ -551,6 +717,7 @@ function feedback() {
   end(false);
   endScrub(false);
   endModal(false);
+  endTyping();
   sync();
   openFeedback(
     () => ({
@@ -564,10 +731,17 @@ function feedback() {
     },
   );
 }
+/** 文字の入力を続けたまま使えるボタン。 */
+const KEEP = new Set(
+  "undo redo fonts fontKind fontFamily fontStyle letters fit zoom plus minus palette grid theme fold foldGroup showLayers showInspector".split(
+    " ",
+  ),
+);
 function action(op, arg = "", shift = false) {
   if (op === "feedback") return feedback();
   if (gesture || scrub || modal) return;
   lastClick = notice = cursor = null;
+  if (!KEEP.has(op)) endTyping();
   if (tools.includes(op)) choose(op);
   else
     switch (op) {
@@ -592,6 +766,23 @@ function action(op, arg = "", shift = false) {
       case "preview":
         preview = !preview;
         break;
+      case "fonts":
+        picking = !picking && (family(state.studio.text.family)?.kind ?? "Gothic");
+        if (picking) showNames();
+        break;
+      case "fontKind":
+        picking = arg;
+        break;
+      case "fontFamily":
+        return setFont(arg, state.studio.text.style);
+      case "fontStyle":
+        return setFont(state.studio.text.family, arg);
+      case "letters": {
+        const t = state.studio.text;
+        const on = { Kerning: t.kerning, "Tight kana": t.proportional, Ligatures: t.ligatures }[arg];
+        call(op, arg, !on);
+        break;
+      }
       case "grid":
         grid = !grid;
         break;
@@ -610,6 +801,7 @@ function action(op, arg = "", shift = false) {
         const id = op === "showLayers" ? "layers" : "inspector";
         $(id).classList.toggle("open");
         $(id === "layers" ? "inspector" : "layers").classList.remove("open");
+        refollow();
         break;
       }
       case "export":
@@ -626,6 +818,16 @@ function action(op, arg = "", shift = false) {
       case "foldGroup":
         fold("g" + arg);
         break;
+      case "foldTie":
+        fold("r" + arg);
+        break;
+      case "takeOut": {
+        const [tie, item] = arg.split(" ").map(Number);
+        const name = state.studio.links.find((r) => r[0] === tie)?.[2];
+        const shape = state.paths.find((p) => p.id === item)?.name;
+        if (call(op, tie, item) !== undefined) notice = t(`${shape} を ${name} から外しました`);
+        break;
+      }
       case "groupLayer":
         choose("select");
         call(op, +arg, +shift);
@@ -639,6 +841,10 @@ function action(op, arg = "", shift = false) {
         break;
       case "joints":
         joints = !joints;
+        break;
+      case "relationShapes":
+        choose("select");
+        call(op, +arg);
         break;
       case "layer":
         if (tool !== "edit") choose("select");
@@ -714,6 +920,7 @@ async function changeLanguage() {
   await switchLanguage();
   review.render();
   sync();
+  typing.focus();
 }
 document.addEventListener("click", (e) => {
   const b = e.target.closest("button");
@@ -852,6 +1059,8 @@ function takeOver(e) {
   if (!e.isTrusted || kept || !review.interrupt()) return false;
   over = mouse?.target === canvas;
   if (over) pointer = point(mouse);
+  // 文字の入力中に止めたときは、続きの文字を受け取れるようにする。
+  if (e.type === "keydown") typing.focus();
   return true;
 }
 window.addEventListener("pointermove", (e) => (mouse = e), true);
@@ -895,7 +1104,13 @@ window.onkeydown = (e) => {
     return;
   }
   if ($("confirm").open) return;
+  if (lift.active) {
+    e.preventDefault();
+    if (key === "escape") lift.cancel();
+    return;
+  }
   if (e.target instanceof HTMLInputElement && e.target.type !== "color") {
+    if (e.isComposing || e.keyCode === 229) return;
     if (key === "escape") e.target.value = e.target.defaultValue;
     if (key === "enter" || key === "escape") {
       e.preventDefault();
@@ -903,6 +1118,8 @@ window.onkeydown = (e) => {
     }
     return;
   }
+  if ((typed() || typing.waiting) && !gesture && !scrub && !(e.target instanceof HTMLSelectElement) && typing.key(e))
+    return;
   if (e.target instanceof HTMLSelectElement && ["arrowdown", "arrowup", "enter", " "].includes(key))
     return;
   if (key === "enter" && e.target instanceof HTMLButtonElement) return;
@@ -913,7 +1130,8 @@ window.onkeydown = (e) => {
     endScrub(false);
     endModal(false);
     symmetry = plan = notice = null;
-    if (preview) preview = false;
+    if (picking) picking = false;
+    else if (preview) preview = false;
     else if (!busy && !call("escape", tool)) {
       wasm.pen_cancel();
       readScene();
@@ -985,12 +1203,27 @@ window.onkeydown = (e) => {
     return action("finish");
   }
   if (key === "enter" && tool === "build") return action("divide");
+  if (key === "enter" && tool === "select" && !hand()) {
+    const chosen = state.paths.filter((p) => p.selected);
+    if (chosen.length !== 1 || !chosen[0].text) return;
+    e.preventDefault();
+    return enterText("typeIn", chosen[0].id);
+  }
   if (key === "f2" && $("rename")) {
     e.preventDefault();
     $("rename").focus();
     return $("rename").select();
   }
-  if (key === "2") return fit(true, true);
+  if (/^[123]$/.test(key) && !gesture && !scrub) {
+    lastClick = notice = null;
+    choose(key === "3" ? "select" : "edit", Number(key));
+    return sync();
+  }
+  if (key === "f" && !shift) return fit(true, true);
+  if (key === "home") {
+    e.preventDefault();
+    return fit(false, true);
+  }
   if (key === "o" && tool === "serif" && state.studio.edges.length)
     return action(shift ? "swap" : "flipSerif");
   if (shift && key === "r") return action("pivot");
@@ -1005,7 +1238,7 @@ window.onkeydown = (e) => {
   if (["edit", "serif"].includes(tool) && !preview && "gsr".includes(key))
     return action("transform", { g: "Grab", s: "Stretch", r: "Rotate" }[key]);
   if (tool === "edit" && !preview) {
-    if (key === "a") {
+    if (key === "a" && !mode) {
       wasm.select_all(false);
       return sync();
     }
@@ -1031,6 +1264,7 @@ window.onkeydown = (e) => {
     v: "select",
     a: "edit",
     p: "pen",
+    t: "text",
     h: "pan",
     f: "Frame",
     r: "Rectangle",
@@ -1044,7 +1278,6 @@ window.onkeydown = (e) => {
     x: "snap",
     o: shift ? "flipV" : "flipH",
     0: "zoom",
-    1: "fit",
     "+": "plus",
     "=": "plus",
     "-": "minus",
@@ -1061,6 +1294,7 @@ window.onkeyup = (e) => {
 window.onblur = (e) => {
   if (review.blocks(e)) return;
   space = false;
+  lift.cancel();
   end(false);
   endScrub(false);
   endModal(false);
@@ -1078,7 +1312,9 @@ function resize() {
   if (card.parentElement !== home) home.prepend(card);
   width = canvas.clientWidth;
   height = canvas.clientHeight;
-  fit();
+  // 画面のキーボードが開いても、入力中の場所を動かさない。
+  if (typed()) sync();
+  else fit();
 }
 /** 台本の入力を、本物と同じ処理に渡す。 */
 function scripted([x, y], more) {
@@ -1118,6 +1354,7 @@ const review = createReview({
     return done;
   },
   cancel() {
+    lift.cancel();
     end(false);
     endModal(false);
     symmetry = plan = lastClick = null;
@@ -1140,6 +1377,14 @@ const review = createReview({
     }),
   part: (at) => state.studio.parts.length > 0 && placePart(state.studio.parts[0][0], scripted(at)),
   problem: showProblem,
+  type: (text, marked) => {
+    // Web 版の書体の一覧には、名前の検索がない。
+    if (!picking) typing.type(text, marked);
+  },
+  font: (kind, style) => setFont(FIRST[kind], style),
+  action,
+  lift,
+  calm,
   symmetry: (kind) => action("symmetry", kind),
 });
 call("start", sample);

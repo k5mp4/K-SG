@@ -40,7 +40,7 @@
     </button>
     <i></i><button id="minus" title="Zoom out">−</button
     ><button id="zoom" title="100% (0)">100%</button> <button id="plus" title="Zoom in">+</button
-    ><button id="fit" title="全体表示 (1)">Fit</button><i></i>
+    ><button id="fit" title="全体表示 (Home)">Fit</button><i></i>
     <button id="export" class="primary" title="フレームを SVG で書き出す (Ctrl+E)">
       <svg viewBox="0 0 24 24"><path d="M3 12v8h18v-8M12 15V3m-5 5 5-5 5 5" /></svg>Export SVG
     </button>
@@ -52,6 +52,7 @@
         >Layers
       </h2>
       <div id="tree"></div>
+      <div id="ties"></div>
       <div id="parts"></div>
       <div id="arrange">
         <button data-action="raise" title="前面へ">↑</button
@@ -65,6 +66,14 @@
     </aside>
     <main>
       <canvas aria-label="図形とベジェ曲線の編集"></canvas>
+      <textarea
+        id="letters"
+        aria-label="文字の入力"
+        autocapitalize="off"
+        autocomplete="off"
+        spellcheck="false"
+        tabindex="-1"
+      ></textarea>
       <div id="script" hidden>
         <p class="badge"><b>Demo</b>操作すると止まります</p>
         <p></p>
@@ -98,6 +107,9 @@
               <circle cx="11.5" cy="11.5" r="2" />
             </svg>
           </button>
+          <button id="text" title="Text (T)">
+            <svg viewBox="0 0 24 24"><path d="M5 8V4h14v4M12 4v16M9 20h6" /></svg>
+          </button>
           <button id="pan" title="Pan (Space)">
             <svg viewBox="0 0 24 24">
               <path
@@ -124,7 +136,7 @@
             <svg viewBox="0 0 24 24"><path d="M12 2v20M9 5Q-4 12 9 19ZM15 7q12 5 0 10Z" /></svg>
           </button>
           <i></i>
-          <button id="Frame" title="Frame (F)">
+          <button id="Frame" title="Frame (Shift+F)">
             <svg viewBox="0 0 24 24"><path d="M6 2v20M18 2v20M2 6h20M2 18h20" /></svg>
           </button>
           <button id="Radial" title="Radial (S)">

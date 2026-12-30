@@ -1,4 +1,4 @@
-// D1 に届いた感想を feedback/ にダウンロードする。
+// D1 に届いた感想を feedback/ にダウンロードし、見るためのページを作る。
 // 使い方: node feedback.mjs [--remote] [delete 受付番号]
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { expiry } from "./expiry.js";
+import { page } from "./feedback-page.mjs";
 
 const wrangler = join(import.meta.dirname, "node_modules/wrangler/bin/wrangler.js");
 const BATCH = 2_000_000;
@@ -44,6 +45,16 @@ export function createInbox({ target, folder }) {
     await writeFile(join(draft, "feedback.json"), JSON.stringify(record, null, 2) + "\n");
     await rename(draft, join(folder, row.id));
   }
+  /** 手元にある感想を [番号, 内容] の配列で返す。読めない記録は除く。 */
+  async function saved() {
+    const list = [];
+    for (const id of await readdir(folder).catch(() => [])) {
+      if (!valid(id)) continue;
+      const text = await readFile(join(folder, id, "feedback.json"), "utf8").catch(() => null);
+      if (text) list.push([id, JSON.parse(text)]);
+    }
+    return list;
+  }
   return {
     /** まだ手元にない感想だけを保存し、件数を返す。 */
     async download() {
@@ -75,10 +86,8 @@ export function createInbox({ target, folder }) {
     async expire(now = new Date()) {
       const limit = expiry(now);
       let count = 0;
-      for (const id of await readdir(folder).catch(() => [])) {
-        if (!valid(id)) continue;
-        const text = await readFile(join(folder, id, "feedback.json"), "utf8").catch(() => null);
-        if (!text || !(JSON.parse(text).received < limit)) continue;
+      for (const [id, { received }] of await saved()) {
+        if (!(received < limit)) continue;
         await rm(join(folder, id), { recursive: true });
         count++;
       }
@@ -91,6 +100,14 @@ export function createInbox({ target, folder }) {
       const copy = existsSync(join(folder, id));
       if (copy) await rm(join(folder, id), { recursive: true });
       return rows.length > 0 || copy;
+    },
+    /** 手元にある感想を並べたページを作り、その場所を返す。 */
+    async writePage(place) {
+      const records = (await saved()).map(([id, record]) => ({ ...record, id }));
+      const file = join(folder, "index.html");
+      await mkdir(folder, { recursive: true });
+      await writeFile(file, page(records, place));
+      return file;
     },
   };
 }
@@ -105,6 +122,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   try {
     if (command === "delete" && id && !rest.length) {
       const found = await inbox.remove(id);
+      await inbox.writePage(place);
       console.log(found ? `${id} を${place}と保存先から削除しました。` : `${id} は見つかりませんでした。`);
       process.exitCode = +!found;
     } else if (command) {
@@ -114,6 +132,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       const expired = await inbox.expire();
       console.log(`${place}から${added}件ダウンロードしました。保存先: ${folder}`);
       if (expired) console.log(`1年を過ぎた${expired}件を保存先から削除しました。`);
+      console.log(`ブラウザで見る: ${pathToFileURL(await inbox.writePage(place)).href}`);
     }
   } catch (error) {
     console.error(error.message);

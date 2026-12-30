@@ -1,7 +1,7 @@
 title Serif: 辺に とめ・はね・はらい を付ける
 open serif.svg
-try `Shift+S` で Serif ツールにして、線の端の辺をクリックします。右パネルで選んだ形がすぐに付きます。
-try 辺を選んだまま、右パネルの Serif、Brush、Tome、Hane、Harai を押し比べます。
+try `Shift+S` で Serif ツールにして、線の端の辺をクリックします。右の Serif で選んだ形がすぐに付きます。
+try 辺を選んだまま、右の Serif、Brush、Tome、Hane、Harai を押し比べます。
 try 丸い点 A と B をドラッグすると先端が自由に動きます。小さい四角は曲線の始まり、小さい丸は曲線のふくらみです。
 try `Alt` を押しながらドラッグすると両端が対称に、`Shift` を押すと水平か垂直に動きます。
 try `Shift`＋クリックで複数の辺を選び、Length などの数値をまとめて変えます。Flip ends で左右を入れ替えます。
@@ -13,7 +13,7 @@ key shift-s
 say Shift S で Serif ツールにします。辺に重ねると、付けられる辺が光ります
 move 204 252
 shot 1-hover
-say クリックすると、右パネルで選んだ形が付きます
+say クリックすると、右の Serif で選んだ形が付きます
 click 204 250
 shot 2-serif
 expect serifs 1
@@ -43,7 +43,7 @@ shot 9-dragging
 up
 shot 9-pulled
 step 0
-say 右パネルの数値でも調整できます
+say 右の数値でも調整できます
 flare a reach 1.6
 flare a curve 0.5
 shot 9-numbers

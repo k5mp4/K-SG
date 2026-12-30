@@ -2,6 +2,7 @@
 //! Run with `--review [scene]` to try them by hand or `--review-capture [scene]`
 //! to save pictures. Normal editing never reads the scripts.
 use super::*;
+use crate::ornaments::{NewOrnament, OrnamentAction, Reach};
 use gpui::{
     AsyncWindowContext, HighlightStyle, Keystroke, PlatformInput, StyledText, WeakEntity, div,
     point, rgb,
@@ -46,6 +47,8 @@ enum Step {
     /// Edited points in use on a shape with numbers.
     Edits(usize),
     SetSide(Align),
+    Arrange(Arrange),
+    Lift(LiftStep),
     Part(PartStep),
     Parts(usize),
     Effect(EffectEdit),
@@ -62,6 +65,72 @@ enum Step {
     Handles(usize),
     Unchanged,
     Fill(u32),
+    /// Hand over letters like an input method. True leaves them marked.
+    Type(String, bool),
+    /// A sans serif or serif font with Japanese letters, and its style.
+    Font(bool, String),
+    Letters(letters::LetterStep),
+    Content(String),
+    Ornament(OrnamentAction),
+    /// A built-in brush by its key, as in `presets`.
+    Brush(String),
+    /// Take a file as if it was dropped on the window.
+    BrushFile(String),
+    /// Save and open the document again.
+    Reload,
+    /// Scroll the inspector and the panels down by this much.
+    Panel(f64),
+    Dock(DockStep),
+    /// The panels beside the canvas, in the usual order.
+    Panels(Vec<PanelKind>),
+    Theme,
+    /// Open or control the context / radial menus in a desktop review scene.
+    Menu(MenuStep),
+    Ornaments(usize),
+    /// Visible copies of brushes on the selected path, and those with changes.
+    Copies(usize),
+    Changed(usize),
+    Brushes(usize),
+}
+/// Lines of the left panel. Those of the layers and of the relations count from
+/// 1, as they are shown at that moment.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum LiftStep {
+    Take(Line),
+    /// To a line, and so far to the side of it.
+    Carry(Line, f64),
+    Drop,
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Line {
+    Layer(usize),
+    Relation(usize),
+    Canvas,
+}
+/// Panels beside the canvas. They are held like the lines of the left panel.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum DockStep {
+    Take(PanelKind),
+    /// To the side of the canvas.
+    Side(PanelSide),
+    /// Above another panel, or below it.
+    Beside(PanelKind, bool),
+    /// Over the canvas, from its corner in pixels.
+    Float(f64, f64),
+    Drop,
+    /// Escape puts the panel back.
+    Leave,
+    Toggle(PanelKind),
+    Fold(PanelKind),
+    Reset,
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum MenuStep {
+    Context(Point),
+    Sub(crate::menus::Submenu),
+    Radial(Point),
+    Flick(Vec2),
+    Close,
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum BlendStep {
@@ -78,6 +147,7 @@ enum TieStep {
     Strength(usize, Strength),
     Value(usize, f64),
     Remove(usize),
+    Join(usize),
     Shape(SymmetryKind),
     ReleaseSymmetry,
 }
@@ -103,6 +173,8 @@ enum PartStep {
 #[derive(Clone, Debug, Default)]
 struct Scene {
     name: String,
+    genre: String,
+    tool: String,
     title: String,
     art: String,
     hints: Vec<String>,
@@ -141,6 +213,8 @@ impl Scene {
                 "title" => scene.title = rest.into(),
                 "open" => scene.art = rest.into(),
                 "try" => scene.hints.push(rest.into()),
+                // web/build.ps1 leaves these scenes out of the browser version.
+                "desktop" if !demo => {}
                 "demo" => demo = true,
                 "key" => {
                     Keystroke::parse(rest).map_err(|_| fail("unknown key"))?;
@@ -166,12 +240,16 @@ impl Scene {
                 "double" => steps.push(Step::Twice(at()?)),
                 "click" => steps.extend([Step::Down(at()?), Step::Up]),
                 "shot" if !rest.is_empty() => steps.push(Step::Shot(rest.replace(' ', "-"))),
-                "width" | "minimum" => {
+                "width" | "minimum" | "vertical" | "horizontal" | "harai" | "hane" | "uroko" => {
                     let value = rest.parse().map_err(|_| fail("value"))?;
-                    let field = if word == "width" {
-                        Field::Width
-                    } else {
-                        Field::MinWidth
+                    let field = match word {
+                        "width" => Field::Width,
+                        "minimum" => Field::MinWidth,
+                        "vertical" => Field::SkeletonVertical,
+                        "horizontal" => Field::SkeletonHorizontal,
+                        "harai" => Field::SkeletonHarai,
+                        "hane" => Field::SkeletonHane,
+                        _ => Field::SkeletonUroko,
                     };
                     steps.push(Step::SetField(field, value))
                 }
@@ -181,6 +259,25 @@ impl Scene {
                         .find(|k| k.name().eq_ignore_ascii_case(rest))
                         .ok_or_else(|| fail("unknown kind"))?,
                 ))),
+                "drop" => steps.push(Step::Lift(LiftStep::Drop)),
+                "lift" | "carry" => {
+                    let mut words = rest.split(' ');
+                    let list = words.next().unwrap_or_default();
+                    let mut number = || words.next().map(str::parse::<f64>).transpose();
+                    let k = number().map_err(|_| fail("line"))?.unwrap_or(0.) as usize;
+                    let aside = number().map_err(|_| fail("distance"))?.unwrap_or(0.);
+                    let line = match list {
+                        "layer" if k > 0 => Line::Layer(k),
+                        "relation" if k > 0 => Line::Relation(k),
+                        "canvas" if word == "carry" => Line::Canvas,
+                        _ => return Err(fail("layer N, relation N or canvas")),
+                    };
+                    steps.push(Step::Lift(if word == "lift" {
+                        LiftStep::Take(line)
+                    } else {
+                        LiftStep::Carry(line, aside)
+                    }))
+                }
                 "balance" => steps.push(Step::Curve(CurveStep::Balance)),
                 "relate" => steps.push(Step::Tie(TieStep::Relate(
                     RelationKind::ALL
@@ -198,6 +295,7 @@ impl Scene {
                     steps.push(Step::Tie(match strength {
                         Some(s) => TieStep::Strength(k, s),
                         None if what == "remove" => TieStep::Remove(k),
+                        None if what == "join" => TieStep::Join(k),
                         None => TieStep::Value(k, what.parse().map_err(|_| fail("value"))?),
                     }))
                 }
@@ -352,6 +450,41 @@ impl Scene {
                     steps.push(Step::SetField(Field::Serif(end, param), value))
                 }
                 "effects" => steps.push(Step::AddEffect),
+                "type" | "compose" => steps.push(Step::Type(rest.into(), word == "compose")),
+                "font" => {
+                    let (name, style) = rest.split_once(' ').unwrap_or((rest, "Regular"));
+                    let serif = match name {
+                        "gothic" => false,
+                        "mincho" => true,
+                        _ => return Err(fail("gothic or mincho")),
+                    };
+                    steps.push(Step::Font(serif, style.into()))
+                }
+                "size" | "tracking" | "leading" => {
+                    let value = rest.parse().map_err(|_| fail("value"))?;
+                    let field = match word {
+                        "size" => Field::FontSize,
+                        "tracking" => Field::Tracking,
+                        _ => Field::Leading,
+                    };
+                    steps.push(Step::SetField(field, value))
+                }
+                "letters" => {
+                    use letters::LetterStep::*;
+                    steps.push(Step::Letters(match rest {
+                        "fonts" => Pick,
+                        "left" => Set(TextEdit::Align(TextAlign::Left)),
+                        "center" => Set(TextEdit::Align(TextAlign::Center)),
+                        "right" => Set(TextEdit::Align(TextAlign::Right)),
+                        "tight" => Set(TextEdit::Proportional(true)),
+                        "loose" => Set(TextEdit::Proportional(false)),
+                        "path" => MakePath,
+                        "split" => Split,
+                        "skeleton" => Skeleton,
+                        "separate" => Separate,
+                        _ => return Err(fail("unknown letters step")),
+                    }))
+                }
                 "effect" => {
                     let (what, k) = rest.split_once(' ').unwrap_or((rest, "0"));
                     let k: usize = k.parse().map_err(|_| fail("place"))?;
@@ -381,6 +514,13 @@ impl Scene {
                     "outside" => Align::Outside,
                     _ => return Err(fail("unknown side")),
                 })),
+                // The last word of a name, or the axis: arrange left, arrange vertical
+                "arrange" => steps.push(Step::Arrange(
+                    Arrange::ALL
+                        .into_iter()
+                        .find(|a| format!("{a:?}").eq_ignore_ascii_case(rest))
+                        .ok_or_else(|| fail("unknown arrangement"))?,
+                )),
                 "anchors" => steps.push(Step::SetAnchors(rest.parse().map_err(|_| fail("count"))?)),
                 "angle" | "length" => {
                     let field = if word == "angle" {
@@ -391,8 +531,92 @@ impl Scene {
                     let value = rest.parse().map_err(|_| fail("value"))?;
                     steps.push(Step::SetField(field, value))
                 }
+                "ornament" => steps.push(Step::Ornament(
+                    ornament(rest).ok_or_else(|| fail("unknown ornament step"))?,
+                )),
+                // The name of the number, the ornament from 0, and the value.
+                "amount" => {
+                    let words: Vec<_> = rest.split(' ').collect();
+                    let [name, k, value] = words[..] else {
+                        return Err(fail("name place value"));
+                    };
+                    let param = amount(name).ok_or_else(|| fail("unknown number"))?;
+                    let k = k.parse().map_err(|_| fail("place"))?;
+                    let value = value.parse().map_err(|_| fail("value"))?;
+                    steps.push(Step::SetField(Field::Decor(k, param), value))
+                }
+                "brush" if presets().iter().any(|p| p.key == rest) => {
+                    steps.push(Step::Brush(rest.into()))
+                }
+                "import" => steps.push(Step::BrushFile(rest.into())),
+                "reload" => steps.push(Step::Reload),
+                "panel" => steps.push(Step::Panel(rest.parse().map_err(|_| fail("pixels"))?)),
+                "theme" => steps.push(Step::Theme),
+                "dock" => {
+                    let words: Vec<_> = rest.split_whitespace().collect();
+                    let kind = |name: &str| panel(name).ok_or_else(|| fail("unknown panel"));
+                    let number = |v: &str| v.parse().map_err(|_| fail("pixels"));
+                    steps.push(Step::Dock(match words.as_slice() {
+                        ["take", name] => DockStep::Take(kind(name)?),
+                        ["left"] => DockStep::Side(PanelSide::Left),
+                        ["right"] => DockStep::Side(PanelSide::Right),
+                        ["above", name] => DockStep::Beside(kind(name)?, false),
+                        ["below", name] => DockStep::Beside(kind(name)?, true),
+                        ["to", x, y] => DockStep::Float(number(x)?, number(y)?),
+                        ["drop"] => DockStep::Drop,
+                        ["escape"] => DockStep::Leave,
+                        ["toggle", name] => DockStep::Toggle(kind(name)?),
+                        ["fold", name] => DockStep::Fold(kind(name)?),
+                        ["reset"] => DockStep::Reset,
+                        _ => return Err(fail("unknown dock step")),
+                    }))
+                }
+                "menu" => {
+                    let parts: Vec<_> = rest.split_whitespace().collect();
+                    let step = match parts.as_slice() {
+                        ["context", x, y] => MenuStep::Context(Point::new(
+                            x.parse().map_err(|_| fail("x"))?,
+                            y.parse().map_err(|_| fail("y"))?,
+                        )),
+                        ["radial", x, y] => MenuStep::Radial(Point::new(
+                            x.parse().map_err(|_| fail("x"))?,
+                            y.parse().map_err(|_| fail("y"))?,
+                        )),
+                        ["flick", dx, dy] => MenuStep::Flick(Vec2::new(
+                            dx.parse().map_err(|_| fail("dx"))?,
+                            dy.parse().map_err(|_| fail("dy"))?,
+                        )),
+                        ["sub", name] => MenuStep::Sub(match *name {
+                            "effects" => crate::menus::Submenu::Effects,
+                            "symmetry" => crate::menus::Submenu::Symmetry,
+                            "relations" => crate::menus::Submenu::Relations,
+                            "combine" => crate::menus::Submenu::Combine,
+                            "arrange" => crate::menus::Submenu::Arrange,
+                            "anchor" => crate::menus::Submenu::Anchor,
+                            "curve" => crate::menus::Submenu::Curve,
+                            "direct" => crate::menus::Submenu::Direct,
+                            _ => return Err(fail("unknown submenu")),
+                        }),
+                        ["close"] => MenuStep::Close,
+                        _ => return Err(fail("unknown menu step")),
+                    };
+                    steps.push(Step::Menu(step));
+                }
                 "expect" => steps.push(match rest.split_once(' ') {
+                    Some(("ornaments", n)) => {
+                        Step::Ornaments(n.parse().map_err(|_| fail("count"))?)
+                    }
+                    Some(("copies", n)) => Step::Copies(n.parse().map_err(|_| fail("count"))?),
+                    Some(("changed", n)) => Step::Changed(n.parse().map_err(|_| fail("count"))?),
+                    Some(("brushes", n)) => Step::Brushes(n.parse().map_err(|_| fail("count"))?),
                     None if rest == "unchanged" => Step::Unchanged,
+                    Some(("panels", "none")) => Step::Panels(vec![]),
+                    Some(("panels", names)) => {
+                        let all: Option<_> = names.split_whitespace().map(panel).collect();
+                        Step::Panels(all.ok_or_else(|| fail("unknown panel"))?)
+                    }
+                    // Line breaks are written as \n.
+                    Some(("text", v)) => Step::Content(v.replace("\\n", "\n")),
                     Some(("relations", n)) => {
                         Step::Relations(n.parse().map_err(|_| fail("count"))?)
                     }
@@ -416,6 +640,121 @@ impl Scene {
         }
         Ok(scene)
     }
+}
+fn panel(name: &str) -> Option<PanelKind> {
+    let mut all = PanelKind::ALL.into_iter();
+    all.find(|k| k.name().eq_ignore_ascii_case(name))
+}
+/// Buttons of the Ornament tool.
+fn ornament(text: &str) -> Option<OrnamentAction> {
+    use OrnamentAction as A;
+    let words: Vec<_> = text.split(' ').collect();
+    let place = |n: usize| words.get(n)?.parse::<usize>().ok();
+    let last = words.last()?.to_lowercase();
+    let same = |name: &str| name.replace(' ', "").eq_ignore_ascii_case(&last);
+    Some(match words[0] {
+        "width" => A::Add(NewOrnament::Width),
+        "offset" => A::Add(NewOrnament::Offset),
+        "spiral" => A::Add(NewOrnament::Spiral),
+        "branch" => A::Add(NewOrnament::Branch),
+        "symmetry" => A::Add(NewOrnament::Symmetry),
+        "choose" => A::Choose(place(1)),
+        "edit-brush" => A::Open(Reach::Brush),
+        "edit-copy" => A::Open(Reach::Copy),
+        "edit-branch" => A::Open(Reach::Branch),
+        "done" => A::Close(true),
+        "cancel" => A::Close(false),
+        "push" => A::Push,
+        "relink" => A::Spot(SpotEdit::Relink),
+        "reset" => A::Spot(SpotEdit::Reset),
+        "expand" => A::Expand,
+        "release" => A::Release,
+        "guide" => A::Guide,
+        "path" => A::Edit(DecorEdit::Bare),
+        "swap" => A::Swap,
+        "create" => A::Library(library::LibraryAction::Create),
+        "own" => A::Apply(library::BrushKey::Mine(place(1)?)),
+        "toggle" => A::Edit(DecorEdit::Toggle(place(1)?)),
+        "colors" => A::Edit(DecorEdit::Colors(place(1)?)),
+        "attach" => A::Edit(DecorEdit::Attach(place(1)?)),
+        "inherit" => A::Edit(DecorEdit::Inherit(place(1)?)),
+        "swirl" => A::Edit(DecorEdit::Swap(place(1)?, place(2)?)),
+        "curl" => A::Edit(DecorEdit::Curl(place(1)?, place(2)?)),
+        "mode" => {
+            let mode = BrushMode::ALL.into_iter().find(|m| same(m.name()))?;
+            A::Edit(DecorEdit::Mode(place(1)?, mode))
+        }
+        "side" => {
+            let side = BrushSide::ALL.into_iter().find(|s| same(s.name()))?;
+            A::Edit(DecorEdit::Side(place(1)?, side))
+        }
+        "mirror" => {
+            let kind = MirrorKind::ALL.into_iter().find(|m| same(m.name()))?;
+            A::Edit(DecorEdit::Mirror(place(1)?, kind))
+        }
+        "shape" => {
+            use RampKind as K;
+            let kinds = [
+                K::Size,
+                K::Spacing,
+                K::Rotation,
+                K::Offset,
+                K::Width,
+                K::Opacity,
+            ];
+            let kind = kinds
+                .into_iter()
+                .find(|k| k.name().eq_ignore_ascii_case(words[2.min(words.len() - 1)]))?;
+            let shape = RampShape::ALL.into_iter().find(|s| same(s.name()))?;
+            A::Edit(DecorEdit::Ramp(place(1)?, kind, Ramp::shape(shape)))
+        }
+        _ => return None,
+    })
+}
+/// A number of an ornament by its name without spaces. Those of a curl at the
+/// end have a 2 behind them.
+fn amount(name: &str) -> Option<DecorParam> {
+    let all = NewOrnament::ALL
+        .map(|n| n.make())
+        .into_iter()
+        .chain(BrushMode::ALL.map(|mode| {
+            Make::Brush(Box::new(CurveBrush {
+                mode,
+                ..Default::default()
+            }))
+        }))
+        .flat_map(|m| DecorLayer::new(m).params())
+        .flat_map(|(_, params)| params)
+        .chain([DecorParam::WidthRatio]);
+    let (name, end) = match name.strip_suffix('2') {
+        Some(name) => (name, true),
+        None => (name, false),
+    };
+    let second = |p: &DecorParam| {
+        use DecorParam::*;
+        matches!(p, Radius(1) | Turns(1) | Decay(1) | Turn(1))
+    };
+    let mut all = all.filter(|p| second(p) == end);
+    all.find(|p| p.name().replace(' ', "").eq_ignore_ascii_case(name))
+}
+/// The pointer of a script.
+pub(crate) fn paint_arrow(w: &mut Window, p: Point, pressed: bool) {
+    let mut arrow = BezPath::new();
+    arrow.move_to((0., 0.));
+    for v in [
+        (0., 17.),
+        (4.4, 13.),
+        (7.4, 19.5),
+        (10.4, 18.),
+        (7.5, 11.8),
+        (13., 11.),
+    ] {
+        arrow.line_to(v)
+    }
+    arrow.close_path();
+    let map = |v: Point| p + v.to_vec2();
+    paint::path(w, &arrow, map, Some(3.5), 0xffffff);
+    paint::path(w, &arrow, map, None, if pressed { 0xe0218a } else { INK });
 }
 /// The text of a hint and the ranges of its keys, which are written in backticks.
 fn marked(hint: &str) -> (String, Vec<std::ops::Range<usize>>) {
@@ -451,29 +790,65 @@ fn modifiers(names: &str) -> Option<Modifiers> {
     }
     Some(m)
 }
-fn read_scenes(folder: &Path) -> Result<Vec<Scene>, String> {
-    let entries = std::fs::read_dir(folder)
-        .map_err(|e| format!("{}: {e}. Run from the repository root", folder.display()))?;
-    let mut files: Vec<_> = entries
-        .filter_map(|e| Some(e.ok()?.path()))
-        .filter(|p| p.extension().is_some_and(|e| e == "review"))
-        .collect();
-    // 10 comes after 9.
-    files.sort_by_key(|p| {
-        let name = p.file_stem().unwrap_or_default().to_string_lossy();
-        let number = name.split('-').next().and_then(|n| n.parse::<u32>().ok());
-        (number, p.clone())
-    });
-    if files.is_empty() {
-        return Err("No review scenes".into());
+fn read_scene(folder: &Path, name: &str) -> Result<Scene, String> {
+    let path = folder.join(format!("{name}.review"));
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    Scene::parse(name, &text)
+}
+
+// One row per tutorial, in the same order as the web menu. Old names are
+// shortcuts, except when capturing an individual regression script.
+fn tutorials(
+    folder: &Path,
+    requested: Option<&str>,
+    capture: bool,
+) -> Result<(Vec<Scene>, usize), String> {
+    let catalog = std::fs::read_to_string(folder.join("tutorials.tsv"))
+        .map_err(|e| format!("tutorials.tsv: {e}"))?;
+    let mut scenes = Vec::new();
+    let mut at = requested.is_none().then_some(0);
+    for line in catalog.lines() {
+        let fields: Vec<_> = line.split('\t').collect();
+        let [genre, tool, name, aliases @ ..] = fields.as_slice() else {
+            return Err(format!("チュートリアルの行を読めません。{line}"));
+        };
+        if let Some(id) = requested
+            && (id == *name || aliases.contains(&id))
+        {
+            if capture && id != *name {
+                return Ok((vec![read_scene(folder, id)?], 0));
+            }
+            at = Some(scenes.len());
+        }
+        let mut scene = read_scene(folder, name)?;
+        scene.genre = genre.to_string();
+        scene.tool = tool.to_string();
+        scenes.push(scene);
     }
-    files
-        .iter()
-        .map(|p| {
-            let text = std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?;
-            Scene::parse(&p.file_stem().unwrap_or_default().to_string_lossy(), &text)
-        })
-        .collect()
+    if scenes.is_empty() {
+        return Err("チュートリアルがありません。".into());
+    }
+    if let Some(id) = requested
+        && at.is_none()
+        && folder.join(format!("{id}.review")).is_file()
+    {
+        let mut scene = read_scene(folder, id)?;
+        scene.genre = "デスクトップ".into();
+        scene.tool = scene.title.clone();
+        if capture {
+            return Ok((vec![scene], 0));
+        }
+        let idx = scenes.len();
+        scenes.push(scene);
+        return Ok((scenes, idx));
+    }
+    let at = at.ok_or_else(|| {
+        format!(
+            "チュートリアルが見つかりません。{}",
+            requested.unwrap_or_default()
+        )
+    })?;
+    Ok((scenes, at))
 }
 fn read_art(path: &Path) -> Result<Document, String> {
     let data = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -484,10 +859,15 @@ fn read_art(path: &Path) -> Result<Document, String> {
     }
 }
 
+#[derive(Default)]
 pub struct Review {
     scenes: Vec<Scene>,
     at: usize,
     pub capture: bool,
+    capture_one: bool,
+    menu: bool,
+    shortcuts: bool,
+    scroll: gpui::ScrollHandle,
     /// Replay one scene at a readable pace and quit.
     demo: bool,
     caption: String,
@@ -495,7 +875,7 @@ pub struct Review {
     hint: usize,
     /// The last key, until the next caption.
     pressed: String,
-    /// Real input is ignored while a script runs.
+    /// The script owns input until it finishes or the user takes over.
     playing: bool,
     injecting: bool,
     /// A restarted scene makes the previous script stop.
@@ -517,33 +897,15 @@ impl Review {
             return Ok(None);
         };
         let capture = args[i] == "--review-capture";
-        let mut scenes = read_scenes(Path::new(FOLDER))?;
-        let mut at = 0;
-        if let Some(name) = args.get(i + 1) {
-            at = scenes.iter().position(|s| s.name == *name).ok_or_else(|| {
-                let names: Vec<_> = scenes.iter().map(|s| s.name.as_str()).collect();
-                format!("Unknown scene {name}. Available: {}", names.join(", "))
-            })?;
-            if capture {
-                scenes = vec![scenes.swap_remove(at)];
-                at = 0;
-            }
-        }
+        let name = args.get(i + 1).map(String::as_str);
+        let (scenes, at) = tutorials(Path::new(FOLDER), name, capture)?;
         Ok(Some(Self {
             scenes,
             at,
             capture,
+            capture_one: capture && name.is_some(),
             demo: args[i] == "--review-demo",
-            caption: String::new(),
-            hint: 0,
-            pressed: String::new(),
-            playing: false,
-            injecting: false,
-            run: 0,
-            original: Document::default(),
-            held: Modifiers::default(),
-            pointer: None,
-            failures: vec![],
+            ..Self::default()
         }))
     }
 }
@@ -610,6 +972,9 @@ impl Player<'_> {
         // Several events, because strokes see more than the last position.
         const STEPS: u32 = 16;
         for i in 1..=STEPS {
+            if self.with(|r| r.run) != Some(self.run) {
+                return;
+            }
             let p = from + (at - from) * (f64::from(i) / f64::from(STEPS));
             self.with(|r| r.pointer = Some((p, pressed)));
             let Some(position) = self.read(|s| s.window_position(p)) else {
@@ -623,8 +988,119 @@ impl Player<'_> {
             self.sleep(self.pace).await;
         }
     }
+    async fn lift(&mut self, step: LiftStep) {
+        let place = |s: &Studio, line| match line {
+            Line::Layer(k) => s.line_point(false, k),
+            Line::Relation(k) => s.line_point(true, k),
+            Line::Canvas => s.view.center(),
+        };
+        if let LiftStep::Take(Line::Relation(k)) | LiftStep::Carry(Line::Relation(k), _) = step {
+            self.read(|s| s.show_relation(k));
+        }
+        match step {
+            LiftStep::Take(line) => {
+                let (relations, k) = match line {
+                    Line::Relation(k) => (true, k),
+                    Line::Layer(k) => (false, k),
+                    Line::Canvas => return,
+                };
+                self.with(|r| r.pointer = None);
+                if self.read(|s| s.take_line(relations, k)) == Some(false) {
+                    self.check(|_| Some("no such line".into()))
+                }
+            }
+            LiftStep::Carry(line, aside) => {
+                let ends = self.read(|s| Some((s.lift.as_ref()?.at(), place(s, line))));
+                let Some((from, to)) = ends.flatten() else {
+                    return self.check(|_| Some("nothing is held".into()));
+                };
+                let to = to + Vec2::new(aside, 0.);
+                const STEPS: u32 = 24;
+                for i in 1..=STEPS {
+                    if self.with(|r| r.run) != Some(self.run) {
+                        return;
+                    }
+                    let p = from + (to - from) * (f64::from(i) / f64::from(STEPS));
+                    self.read(|s| s.lift_to(p));
+                    self.sleep(self.pace).await
+                }
+            }
+            LiftStep::Drop => {
+                self.check(|s| s.lift_fault().map(str::to_owned));
+                self.read(|s| s.drop_lift());
+            }
+        }
+    }
+    async fn dock(&mut self, step: DockStep) {
+        let Some(goal) = self.read(|s| {
+            let (view, free) = (s.view, s.free());
+            let middle = view.center().y;
+            match step {
+                DockStep::Side(PanelSide::Left) => Some(Point::new(free.x0 + 24., middle)),
+                DockStep::Side(PanelSide::Right) => Some(Point::new(free.x1 - 24., middle)),
+                DockStep::Float(x, y) => Some(view.origin() + Vec2::new(x, y)),
+                DockStep::Beside(kind, below) => s.panel_area(kind).map(|r| {
+                    let y = if below { r.y1 - 4. } else { r.y0 + 4. };
+                    Point::new(r.center().x, y.min(view.y1 - 4.))
+                }),
+                _ => None,
+            }
+        }) else {
+            return;
+        };
+        self.with(|r| r.pointer = None);
+        match step {
+            DockStep::Take(kind) => {
+                let held = self.read(|s| {
+                    let at = s.panel_area(kind).filter(|_| s.panel_shown(kind));
+                    at.map(|r| s.take_panel(kind, r.origin() + Vec2::new(70., 16.)))
+                });
+                if held.flatten().is_none() {
+                    self.check(|_| Some("no such panel".into()))
+                }
+            }
+            DockStep::Drop => {
+                if self.read(|s| s.drop_panel()) == Some(false) {
+                    self.check(|_| Some("nothing is held".into()))
+                }
+            }
+            DockStep::Leave => {
+                self.read(|s| s.leave_panel());
+            }
+            DockStep::Toggle(kind) => {
+                self.read(|s| s.toggle_panel(kind));
+            }
+            DockStep::Fold(kind) => {
+                self.read(|s| s.fold_panel(kind));
+            }
+            DockStep::Reset => {
+                self.read(|s| s.reset_panels());
+            }
+            DockStep::Side(_) | DockStep::Beside(..) | DockStep::Float(..) => {
+                let from = self.read(|s| s.panel_pointer()).flatten();
+                let (Some(from), Some(to)) = (from, goal) else {
+                    return self.check(|_| Some("nothing is held".into()));
+                };
+                const STEPS: u32 = 24;
+                for i in 1..=STEPS {
+                    if self.with(|r| r.run) != Some(self.run) {
+                        return;
+                    }
+                    let p = from + (to - from) * (f64::from(i) / f64::from(STEPS));
+                    self.read(|s| s.carry_panel(p));
+                    self.sleep(self.pace).await
+                }
+            }
+        }
+        // The next step may ask where the panels are now.
+        self.sleep(60).await
+    }
     fn button(&mut self, down: bool, click_count: usize) {
+        let run = self.run;
         let state = self.with(|r| {
+            if r.run != run {
+                return None;
+            }
             let (p, pressed) = r.pointer.as_mut()?;
             *pressed = down;
             Some((*p, r.held))
@@ -710,7 +1186,12 @@ impl Player<'_> {
                 }
                 Step::Up => self.button(false, 1),
                 Step::Hint(k) => {
-                    self.with(|r| r.hint = k);
+                    self.with(|r| {
+                        r.hint = k;
+                        if k > 0 {
+                            r.scroll.scroll_to_item(k - 1);
+                        }
+                    });
                 }
                 Step::Say(text) => {
                     let pause = 1200 + 40 * text.chars().count() as u64;
@@ -729,8 +1210,14 @@ impl Player<'_> {
                         self.sleep(60).await;
                         self.button(false, count)
                     }
-                    self.with(|r| r.pressed = "ダブルクリック".into());
+                    let run = self.run;
+                    self.with(|r| {
+                        if r.run == run {
+                            r.pressed = "ダブルクリック".into();
+                        }
+                    });
                 }
+                Step::Lift(step) => self.lift(step).await,
                 Step::Wheel(notches) => {
                     self.with(|r| r.pressed = "ホイール".into());
                     let at = self
@@ -837,9 +1324,10 @@ impl Player<'_> {
                     let done = self.read(|s| {
                         s.hover = None;
                         let place = match step {
-                            TieStep::Strength(k, _) | TieStep::Value(k, _) | TieStep::Remove(k) => {
-                                k
-                            }
+                            TieStep::Strength(k, _)
+                            | TieStep::Value(k, _)
+                            | TieStep::Remove(k)
+                            | TieStep::Join(k) => k,
                             _ => 0,
                         };
                         let tie = s.editor.selected_relations().nth(place).map(|t| t.id);
@@ -855,6 +1343,9 @@ impl Player<'_> {
                             TieStep::Remove(_) => {
                                 tie.ok_or(none).map(|t| s.editor.remove_relation(t))
                             }
+                            TieStep::Join(_) => tie
+                                .ok_or(none)
+                                .and_then(|t| s.editor.join_or_leave(t).map(|_| ())),
                             TieStep::Shape(kind) => {
                                 s.shaping = Some(kind);
                                 Ok(())
@@ -915,7 +1406,7 @@ impl Player<'_> {
                     }
                 }
                 Step::AddEffect => {
-                    self.read(|s| s.adding = !s.adding);
+                    self.read(|s| s.show_effects());
                 }
                 Step::Effect(edit) => {
                     let done = self.read(|s| s.editor.edit_effects(edit));
@@ -926,11 +1417,138 @@ impl Player<'_> {
                 Step::SetSide(align) => {
                     self.read(|s| s.editor.command(Command::LineAlign(align)));
                 }
+                Step::Arrange(how) => {
+                    if let Some(Err(why)) = self.read(|s| s.editor.arrange(how)) {
+                        self.check(|_| Some(why.into()))
+                    }
+                }
                 Step::Angle(n) => self.check(|s| {
                     let found = s.editor.handle_value().map(|v| v.0);
                     found
                         .is_none_or(|v| (v - n).abs() > 0.01)
                         .then(|| format!("expected a handle at {n}°, found {found:?}"))
+                }),
+                Step::Type(text, marked) => {
+                    self.read(|s| s.type_scripted(&text, marked));
+                }
+                Step::Font(serif, style) => {
+                    if let Some(Err(why)) = self.read(|s| s.script_font(serif, &style)) {
+                        self.check(|_| Some(why.into()))
+                    }
+                }
+                Step::Letters(step) => {
+                    if let Some(Err(why)) = self.read(|s| s.letter_step(step)) {
+                        self.check(|_| Some(why.into()))
+                    }
+                }
+                Step::Content(text) => self.check(|s| {
+                    let found = s.editor.letters().0.content;
+                    (found != text).then(|| format!("expected the text {text}, found {found}"))
+                }),
+                Step::Ornament(a) => {
+                    let done = self.read(|s| {
+                        s.hover = None;
+                        let done = s.run_ornament(a);
+                        s.leave_tools();
+                        done
+                    });
+                    if let Some(Err(why)) = done {
+                        self.check(|_| Some(why))
+                    }
+                }
+                Step::Brush(key) => {
+                    let done = self.read(|s| {
+                        s.hover = None;
+                        let k = presets().iter().position(|p| p.key == key).unwrap();
+                        s.run_ornament(OrnamentAction::Apply(library::BrushKey::Preset(k)))
+                    });
+                    if let Some(Err(why)) = done {
+                        self.check(|_| Some(why))
+                    }
+                }
+                Step::BrushFile(name) => {
+                    self.read(|s| s.take_brush_files(&[Path::new(FOLDER).join(name)]));
+                }
+                Step::Reload => {
+                    let done = self.read(|s| {
+                        let doc = Document::decode(&s.editor.doc().encode()?)?;
+                        let (camera, tool) = (s.camera, s.tool);
+                        s.replace(doc, None);
+                        (s.camera, s.tool) = (camera, tool);
+                        Ok::<_, String>(())
+                    });
+                    if let Some(Err(why)) = done {
+                        self.check(|_| Some(why))
+                    }
+                }
+                Step::Theme => {
+                    self.read(|s| s.dark = !s.dark);
+                }
+                Step::Menu(step) => {
+                    self.read(|s| match step {
+                        MenuStep::Context(q) => {
+                            let p = s.view.center() + s.camera.screen(q).to_vec2();
+                            s.open_context_menu(p, false);
+                        }
+                        MenuStep::Sub(sub) => {
+                            if let Some(ctx) = s.menus.context.as_mut() {
+                                ctx.submenu = Some(sub);
+                            }
+                        }
+                        MenuStep::Radial(q) => {
+                            let p = s.view.center() + s.camera.screen(q).to_vec2();
+                            s.open_radial(p);
+                        }
+                        MenuStep::Flick(d) => {
+                            if let Some(r) = s.menus.radial.as_mut() {
+                                r.pointer = r.center + d;
+                            }
+                        }
+                        MenuStep::Close => {
+                            s.close_menus();
+                        }
+                    });
+                }
+                Step::Panel(y) => {
+                    self.read(|s| {
+                        let at = point(px(0.), px(-y as f32));
+                        s.inspector.set_offset(at);
+                        s.scroll_panels(y)
+                    });
+                }
+                Step::Dock(step) => self.dock(step).await,
+                Step::Panels(all) => {
+                    self.sleep(60).await;
+                    self.check(|s| {
+                        let shown = PanelKind::ALL.into_iter().filter(|&k| s.panel_shown(k));
+                        let shown: Vec<_> = shown.collect();
+                        (shown != all).then(|| format!("expected panels {all:?}, found {shown:?}"))
+                    })
+                }
+                Step::Ornaments(n) => self.check(|s| {
+                    let item = s.editor.primary().map(|id| s.editor.item(id));
+                    let found = item.and_then(|i| i.decor()).map_or(0, |d| d.layers.len());
+                    (found != n).then(|| format!("expected {n} ornaments, found {found}"))
+                }),
+                Step::Copies(n) => self.check(|s| {
+                    let shown = s
+                        .editor
+                        .primary()
+                        .and_then(|id| s.editor.eval(id).decorated());
+                    let found = shown.map_or(0, |d| d.spots.iter().filter(|s| !s.hidden).count());
+                    (found != n).then(|| format!("expected {n} copies, found {found}"))
+                }),
+                Step::Changed(n) => self.check(|s| {
+                    let shown = s
+                        .editor
+                        .primary()
+                        .and_then(|id| s.editor.eval(id).decorated());
+                    let found = shown.map_or(0, |d| d.spots.iter().filter(|s| s.edited).count());
+                    (found != n).then(|| format!("expected {n} changed copies, found {found}"))
+                }),
+                Step::Brushes(n) => self.check(|s| {
+                    let found = s.editor.doc().brushes().len();
+                    (found != n).then(|| format!("expected {n} brushes, found {found}"))
                 }),
                 Step::Unchanged => self.check(|s| {
                     let r = s.review.as_ref()?;
@@ -979,7 +1597,42 @@ fn rotate(name: &str) -> std::io::Result<()> {
 }
 
 impl Studio {
-    /// Ignore the real mouse and keyboard while a script is running.
+    /// Only interactive playback yields to the user. Injected events and
+    /// automated captures must run to completion without interrupting themselves.
+    pub(crate) fn interrupt_review(&mut self, w: &Window, cx: &mut Context<Self>) -> bool {
+        let Some(r) = self.review.as_mut() else {
+            return false;
+        };
+        if !r.playing || r.injecting || r.capture || r.demo {
+            return false;
+        }
+        r.run += 1;
+        r.playing = false;
+        r.pointer = None;
+        r.held = Modifiers::default();
+        r.hint = 0;
+        r.caption.clear();
+        r.pressed.clear();
+
+        // Roll back only the gesture still in progress, keeping completed edits.
+        if self.pen.pressing() {
+            self.pen.undo();
+        }
+        if self.editor.dragging() || self.pan.is_some() || self.carried.is_some() {
+            self.abort();
+            self.target = None;
+        }
+        self.shaping = None;
+        self.cursor = self.world(pt(w.mouse_position()));
+        self.hover = None;
+        self.hot = None;
+        self.curve_hover = None;
+        self.note = "Demoを止めました。続きから操作できます。Resetで最初の状態に戻ります。".into();
+        cx.notify();
+        true
+    }
+
+    /// Ignore unrelated input while a script still owns the editor.
     pub(crate) fn scripted(&self) -> bool {
         self.review
             .as_ref()
@@ -1008,8 +1661,13 @@ impl Studio {
         let scene = self.review.as_ref()?.scenes.get(at)?.clone();
         self.abort();
         let art = read_art(&Path::new(FOLDER).join(&scene.art));
+        self.panels = Default::default();
+        self.adding = false;
         let r = self.review.as_mut()?;
         r.at = at;
+        r.menu = false;
+        r.shortcuts = false;
+        r.scroll.scroll_to_top_of_item(0);
         r.run += 1;
         r.playing = true;
         r.held = Modifiers::default();
@@ -1035,6 +1693,12 @@ impl Studio {
         };
         self.focus.focus(w);
         cx.notify();
+        if !demo && scene.setup.is_empty() {
+            if let Some(r) = &mut self.review {
+                r.playing = false;
+            }
+            return;
+        }
         cx.spawn_in(w, async move |this, cx| {
             let mut player = Player {
                 studio: &this,
@@ -1073,7 +1737,12 @@ impl Studio {
             self.begin_review(r.at, r.demo, w, cx);
             return;
         }
-        let count = r.scenes.len();
+        let range = if r.capture_one {
+            r.at..r.at + 1
+        } else {
+            0..r.scenes.len()
+        };
+        let count = range.len();
         cx.spawn_in(w, async move |this, cx| {
             let mut player = Player {
                 studio: &this,
@@ -1083,7 +1752,7 @@ impl Studio {
                 pause: 50,
                 capture: true,
             };
-            for at in 0..count {
+            for at in range {
                 let Some((run, scene)) = player.read(|s| s.stage(at)).flatten() else {
                     break;
                 };
@@ -1092,6 +1761,11 @@ impl Studio {
                     player.read(|s| s.fail(format!("output folder: {e}")));
                 }
                 player.sleep(200).await;
+                if scene.name == "56-direct" {
+                    player.with(|r| r.shortcuts = true);
+                    player.shoot("shortcuts").await;
+                    player.with(|r| r.shortcuts = false);
+                }
                 player.play([scene.setup, scene.demo].concat()).await;
             }
             let failures = player
@@ -1141,41 +1815,104 @@ impl Studio {
         let Some((p, pressed)) = pointer.and_then(|r| r.pointer) else {
             return;
         };
-        let p = pt(self.window_position(p));
-        let mut arrow = BezPath::new();
-        arrow.move_to((0., 0.));
-        for v in [
-            (0., 17.),
-            (4.4, 13.),
-            (7.4, 19.5),
-            (10.4, 18.),
-            (7.5, 11.8),
-            (13., 11.),
-        ] {
-            arrow.line_to(v)
-        }
-        arrow.close_path();
-        let map = |v: Point| p + v.to_vec2();
-        paint::path(w, &arrow, map, Some(3.5), 0xffffff);
-        paint::path(w, &arrow, map, None, if pressed { 0xe0218a } else { INK });
+        paint_arrow(w, pt(self.window_position(p)), pressed)
     }
     pub(crate) fn review_card(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
-        let r = self.review.as_ref().filter(|r| !r.capture)?;
+        let r = self.review.as_ref()?;
         let t = self.theme();
         let scene = &r.scenes[r.at];
+        if scene.tool.is_empty() {
+            return None;
+        }
         let count = r.scenes.len();
-        let mut buttons = div().flex().gap(px(4.)).mt(px(4.));
+        let header = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(if r.shortcuts {
+                        "Shortcuts".to_string()
+                    } else {
+                        format!("Tutorial {} / {count}", r.at + 1)
+                    }),
+            )
+            .child(
+                div()
+                    .id("tutorial-keys")
+                    .px(px(6.))
+                    .py(px(3.))
+                    .rounded(px(5.))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(rgb(t.panel)))
+                    .on_click(cx.listener(|s, _, w, cx| {
+                        s.interrupt_review(w, cx);
+                        if let Some(r) = &mut s.review {
+                            r.shortcuts = !r.shortcuts;
+                        }
+                        s.focus.focus(w);
+                        cx.notify();
+                    }))
+                    .child(if r.shortcuts { "Back" } else { "Shortcuts" }),
+            )
+            .child(
+                div()
+                    .id("close-tutorial")
+                    .px(px(8.))
+                    .py(px(3.))
+                    .rounded(px(5.))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(rgb(t.panel)))
+                    .on_click(cx.listener(|s, _, w, cx| {
+                        s.abort();
+                        s.review = None;
+                        s.close_ok = false;
+                        s.variations = None;
+                        s.glide = None;
+                        s.replace(Document::sample(), None);
+                        s.title = "Symbol studies".into();
+                        s.focus.focus(w);
+                        cx.notify();
+                    }))
+                    .child("Close"),
+            );
+        let picker = div()
+            .id("tutorial-picker")
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_between()
+            .h(px(32.))
+            .px(px(9.))
+            .rounded(px(5.))
+            .bg(rgb(t.panel))
+            .cursor_pointer()
+            .hover(move |s| s.bg(rgb(t.field)))
+            .on_click(cx.listener(|s, _, _, cx| {
+                if let Some(r) = &mut s.review {
+                    r.menu = !r.menu;
+                }
+                cx.notify();
+            }))
+            .child(scene.tool.clone())
+            .child(if r.menu { "▴" } else { "▾" });
+        let mut buttons = div().flex().flex_none().gap(px(5.));
         for (name, at, demo) in [
             ("Prev", (r.at + count - 1) % count, false),
-            ("Next", (r.at + 1) % count, false),
+            ("Next", (r.at + 1) % count, true),
             ("Reset", r.at, false),
             ("Demo", r.at, true),
         ] {
             buttons = buttons.child(
                 div()
                     .id(name)
-                    .px(px(9.))
-                    .py(px(4.))
+                    .flex()
+                    .flex_1()
+                    .items_center()
+                    .justify_center()
+                    .h(px(29.))
                     .rounded(px(5.))
                     .bg(rgb(t.panel))
                     .cursor_pointer()
@@ -1184,52 +1921,197 @@ impl Studio {
                     .child(name),
             )
         }
-        let hints = scene.hints.iter().enumerate();
-        Some(
-            div()
-                .flex_none()
+        let card = div()
+            .on_mouse_down_out(cx.listener(|s, _, w, cx| {
+                s.interrupt_review(w, cx);
+            }))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .max_h(gpui::relative(0.55))
+            .gap(px(6.))
+            .px(px(15.))
+            .py(px(13.))
+            .border_b_1()
+            .border_color(rgb(t.edge))
+            .bg(rgb(t.selected))
+            .text_size(px(12.))
+            .child(header);
+        if r.shortcuts {
+            let mut list = div()
+                .id("shortcut-list")
                 .flex()
                 .flex_col()
-                .gap(px(5.))
-                .p(px(16.))
-                .border_b_1()
-                .border_color(rgb(t.edge))
-                .bg(rgb(t.selected))
-                .text_size(px(12.))
-                .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(format!(
-                    "Review {} / {count}   ·   {}",
-                    r.at + 1,
-                    scene.title
-                )))
-                .children(hints.map(|(i, hint)| {
-                    let (text, keys) = marked(&format!("{}.  {hint}", i + 1));
-                    let (ink, back) = if r.hint == i + 1 {
-                        (t.accent, 0xffffff)
-                    } else {
-                        (t.accent, t.surface)
-                    };
+                .min_h_0()
+                .overflow_y_scroll();
+            for line in include_str!("../../../reviews/shortcuts.tsv").lines() {
+                let mut columns = line.split('\t');
+                let key = columns.next().unwrap();
+                let row = div().flex_none().py(px(4.));
+                list = list.child(if let Some(label) = columns.next() {
+                    row.flex()
+                        .items_center()
+                        .justify_between()
+                        .border_b_1()
+                        .border_color(rgb(t.edge))
+                        .child(div().px(px(4.)).bg(rgb(t.panel)).rounded(px(4.)).child(key))
+                        .child(label)
+                } else {
+                    row.mt(px(6.))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(key)
+                });
+            }
+            return Some(card.child(list));
+        }
+        let card = card.child(picker).child(buttons);
+        if r.menu {
+            let mut menu = div()
+                .id("tutorial-menu")
+                .flex()
+                .flex_col()
+                .min_h_0()
+                .overflow_y_scroll()
+                .bg(rgb(t.panel))
+                .rounded(px(5.));
+            let mut genre = "";
+            for (at, entry) in r.scenes.iter().enumerate() {
+                if genre != entry.genre {
+                    genre = &entry.genre;
+                    menu = menu.child(
+                        div()
+                            .flex_none()
+                            .px(px(8.))
+                            .py(px(5.))
+                            .text_color(rgb(t.muted))
+                            .child(entry.genre.clone()),
+                    );
+                }
+                menu = menu.child(
                     div()
-                        .mx(px(-6.))
-                        .px(px(6.))
-                        .rounded(px(5.))
-                        .when(r.hint == i + 1, |s| {
-                            s.bg(rgb(t.accent)).text_color(rgb(0xffffff))
-                        })
-                        .child(StyledText::new(text).with_highlights(keys.into_iter().map(
-                            move |range| {
-                                let key = HighlightStyle {
-                                    color: Some(rgb(ink).into()),
-                                    background_color: Some(rgb(back).into()),
-                                    font_weight: Some(gpui::FontWeight::BOLD),
-                                    ..Default::default()
-                                };
-                                (range, key)
-                            },
-                        )))
-                }))
-                .child(buttons),
+                        .id(("tutorial", at))
+                        .flex_none()
+                        .px(px(15.))
+                        .py(px(5.))
+                        .when(at == r.at, |d| d.text_color(rgb(t.accent)))
+                        .cursor_pointer()
+                        .hover(move |d| d.bg(rgb(t.field)))
+                        .on_click(cx.listener(move |s, _, w, cx| s.begin_review(at, false, w, cx)))
+                        .child(entry.tool.clone()),
+                );
+            }
+            return Some(card.child(menu));
+        }
+        let hints = div()
+            .id("tutorial-hints")
+            .flex()
+            .flex_col()
+            .gap(px(5.))
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&r.scroll)
+            .children(scene.hints.iter().enumerate().map(|(i, hint)| {
+                let (text, keys) = marked(&format!("{}.  {hint}", i + 1));
+                let (ink, back) = if r.hint == i + 1 {
+                    (t.accent, 0xffffff)
+                } else {
+                    (t.accent, t.surface)
+                };
+                div()
+                    .flex_none()
+                    .px(px(3.))
+                    .rounded(px(5.))
+                    .when(r.hint == i + 1, |s| {
+                        s.bg(rgb(t.accent)).text_color(rgb(0xffffff))
+                    })
+                    .child(StyledText::new(text).with_highlights(keys.into_iter().map(
+                        move |range| {
+                            let key = HighlightStyle {
+                                color: Some(rgb(ink).into()),
+                                background_color: Some(rgb(back).into()),
+                                font_weight: Some(gpui::FontWeight::BOLD),
+                                ..Default::default()
+                            };
+                            (range, key)
+                        },
+                    )))
+            }));
+        Some(
+            card.child(
+                div()
+                    .flex_none()
+                    .mt(px(4.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(scene.title.clone()),
+            )
+            .child(hints),
         )
     }
+}
+
+#[cfg(test)]
+pub(super) fn test_demo_input(s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) {
+    let start = |s: &mut Studio| {
+        s.review = Some(Review {
+            playing: true,
+            hint: 1,
+            pointer: Some((Point::ZERO, true)),
+            ..Review::default()
+        });
+    };
+    let key = |name| KeyDownEvent {
+        keystroke: Keystroke::parse(name).unwrap(),
+        is_held: false,
+    };
+    start(s);
+    let selected = s.editor.primary();
+    let before = s.editor.doc().clone();
+    s.editor.begin_scrub(Field::Twist, 0.);
+    s.editor.drag_to(Point::new(0.3, 0.), false, 0.);
+    assert!(s.editor.dragging());
+    assert_ne!(s.editor.doc(), &before);
+    s.key(&key("tab"), w, cx);
+    assert!(s.scripted());
+    s.key(&key("escape"), w, cx);
+    let r = s.review.as_ref().unwrap();
+    assert!(!r.playing && r.pointer.is_none() && r.hint == 0 && r.run == 1);
+    assert!(!s.editor.dragging());
+    assert_eq!(s.editor.doc(), &before);
+    assert_eq!(s.editor.primary(), selected);
+
+    start(s);
+    s.review.as_mut().unwrap().injecting = true;
+    s.key(&key("p"), w, cx);
+    assert!(s.tool == Tool::Pen);
+    s.review.as_mut().unwrap().injecting = false;
+    assert!(s.scripted());
+    s.pen.push(Point::new(10., 10.));
+    s.pen.release();
+    s.pen.push(Point::new(20., 20.));
+    s.key(&key("escape"), w, cx);
+    assert!(s.tool == Tool::Pen && !s.pen.pressing());
+    assert_eq!(s.pen.nodes().len(), 1);
+    s.pen = Pen::default();
+    start(s);
+    s.key(&key("v"), w, cx);
+    assert!(s.tool == Tool::Select && !s.scripted());
+
+    start(s);
+    let wheel = ScrollWheelEvent {
+        position: s.window_position(s.world(s.view.center())),
+        delta: gpui::ScrollDelta::Lines(point(0., 3.)),
+        modifiers: Default::default(),
+        touch_phase: Default::default(),
+    };
+    s.review.as_mut().unwrap().capture = true;
+    s.wheel(&wheel, w, cx);
+    assert!(s.scripted() && s.glide.is_none());
+    s.review.as_mut().unwrap().capture = false;
+    s.wheel(&wheel, w, cx);
+    assert!(!s.scripted() && s.goal().zoom > s.camera.zoom);
+    s.glide = None;
+    s.review = None;
+    s.editor.select(selected, false);
 }
 
 #[cfg(test)]
@@ -1239,7 +2121,12 @@ mod tests {
     #[test]
     fn every_scene_has_artwork_hints_and_pictures() {
         let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reviews");
-        for scene in read_scenes(&folder).unwrap() {
+        for file in std::fs::read_dir(&folder).unwrap() {
+            let path = file.unwrap().path();
+            if !path.extension().is_some_and(|ext| ext == "review") {
+                continue;
+            }
+            let scene = read_scene(&folder, path.file_stem().unwrap().to_str().unwrap()).unwrap();
             let doc = read_art(&folder.join(&scene.art)).unwrap();
             assert!(doc.items().next().is_some(), "{}", scene.name);
             assert!(!scene.hints.is_empty(), "{}", scene.name);
@@ -1251,6 +2138,18 @@ mod tests {
                 assert!(hint.matches('`').count() % 2 == 0, "{hint}");
             }
         }
+    }
+    #[test]
+    fn tutorial_order_and_legacy_names() {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reviews");
+        let (list, at) = tutorials(&folder, Some("12-modal"), false).unwrap();
+        assert_eq!(list.len(), 15);
+        assert_eq!(list[0].tool, "Select");
+        assert_eq!(at, 2);
+        assert_eq!(list[at].name, "56-direct");
+        assert_eq!(list.last().unwrap().tool, "Variation Grid");
+        let (old, _) = tutorials(&folder, Some("12-modal"), true).unwrap();
+        assert_eq!(old[0].name, "12-modal");
     }
     #[test]
     fn mistakes_name_the_line() {

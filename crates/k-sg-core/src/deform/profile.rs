@@ -134,7 +134,7 @@ impl WidthRegion {
 }
 
 /// Evaluate a monotone cubic Hermite spline (Fritsch-Carlson) at `u`.
-fn pchip(xs: &[f64], ys: &[f64], u: f64, open_ends: [bool; 2]) -> f64 {
+pub(crate) fn pchip(xs: &[f64], ys: &[f64], u: f64, open_ends: [bool; 2]) -> f64 {
     let n = xs.len();
     if n == 1 {
         return ys[0];

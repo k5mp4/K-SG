@@ -1,0 +1,180 @@
+title 輪郭を整えて検査する
+open contour.svg
+try 青い図形をクリックし、`A`でDirect selectionに切り替えます。
+try 同じ図形で`1`を押して頂点を、`2`を押して辺を、`3`を押して面をクリックします。`Shift`＋クリックで選択を追加・解除できます。`A`で自動判別に戻ります。
+try 点やハンドルをドラッグします。`D`を押すと隣の点も動きます。動かす範囲はホイールや`[`、`]`で調整します。
+try ドラッグ中は`Esc`で取り消せます。確定後は`Ctrl+Z`で元に戻します。
+try 丸いハンドルを1つ選び、別のハンドルにポインターを合わせます。`I`で平行に、`T`で直角にします。`Shift`＋クリックや範囲選択でハンドルを追加できます。
+try 上の点から左に伸びるハンドルを選びます。`S`で長さを変え、`G`で位置を動かします。
+try `X`か`Y`で移動方向を固定し、同じキーで解除します。クリックか`Enter`で確定し、右クリックか`Esc`で取り消します。
+try `R`を押すと、ハンドルが根元の点を中心に回ります。`Shift`を押しながら回すと15°ずつ動きます。
+try AngleとLengthをドラッグするか、ダブルクリックで数値を入力します。選んだハンドルすべてに反映されます。
+try `Ctrl+A`で全点を選んでから`R`を押すと、図形全体が回ります。
+try 点を`Alt`＋クリックするとハンドルが消えます。`Alt`＋ドラッグで片側を引き出せます。`A`で全点を選べば、まとめて操作できます。
+try 上の点でCorner、Smooth、Symmetric、Autoを切り替えます。片方のハンドルや隣の点を動かし、反対側のハンドルの動きを比べます。
+try 左の曲線にポインターを合わせます。緑の線をドラッグすると、ハンドルの向きを保ったまま曲線の張りを変えられます。
+try 緑の線をダブルクリックして左右の張りをそろえます。曲線の両端を選ぶと、Tension AとBを個別に調整できます。
+try 下の点を選び、`C`でパスを開きます。片端を離すと隙間に点線が出て、塗りは残ります。`Ctrl+J`で両端を直線でつなぎます。
+try 丸い端にポインターを合わせ、`E`で点を追加します。
+try `K`で曲率を表示します。`Y`で全体か選択点をG2に整え、`L`で固定します。角の位置は変わりません。
+try `N`で輪郭を検査します。検査結果の一覧から項目を選ぶか、一覧のNextで問題のある箇所に移動します。
+try Fixで修正します。意図した形ならKeepで残します。図形を編集すると印が消えます。`Esc`で検査を終えます。
+try PointsのSimplifyとCountで頂点を減らします。Countをドラッグして形を比べるか、ダブルクリックで数値を入力します。
+demo
+step 1
+click 350 300
+key a
+step 2
+key 1
+click 400 120
+expect points 1
+shot vertex
+key 2
+click 400 120
+expect points 2
+shot edge
+hold shift
+click 275 430
+expect points 3
+hold none
+shot edges
+key 3
+click 350 300
+expect points 0
+expect selected 1
+shot face
+key a
+step 3
+key d
+down 400 120
+drag 430 80
+wheel 3
+wheel -2
+shot nearby
+step 4
+key escape
+up
+key d
+expect unchanged
+say 青い円が大きいほど、その点は大きく動きます。対称な図形では反対側も動きます。
+step 5
+click 150 300
+expect handles 1
+move 560 120
+key i
+shot parallel
+key t
+shot perpendicular
+key ctrl-z
+key ctrl-z
+step 6
+click 190 120
+expect handles 1
+key s
+move 245 120
+shot scale
+key escape
+move 190 120
+key g
+move 210 160
+step 7
+key x
+key y
+shot axis
+key escape
+step 8
+move 190 120
+key r
+hold shift
+move 235 60
+hold none
+shot rotate
+key escape
+step 9
+angle -165
+length 180
+shot values
+key ctrl-z
+key ctrl-z
+step 10
+key ctrl-a
+move 780 200
+key r
+move 750 350
+shot all
+key escape
+step 11
+hold alt
+down 400 120
+up
+hold none
+shot corner
+key ctrl-z
+step 12
+click 400 120
+kind corner
+kind symmetric
+kind smooth
+kind auto
+down 150 430
+drag 120 460
+up
+shot auto
+key ctrl-z
+key ctrl-z
+key ctrl-z
+key ctrl-z
+key ctrl-z
+step 13
+move 196 226
+down 170 210
+drag 150 170
+up
+expect points 2
+step 14
+double 153 137
+tension a 0.4
+tension b 0.9
+shot tension
+step 15
+click 400 430
+key c
+down 400 430
+drag 330 560
+up
+shot open
+key ctrl-j
+shot joined
+step 16
+move 197 216
+key e
+expect points 1
+shot tip
+step 17
+key k
+click 400 120
+key y
+shot g2
+key l
+key k
+step 18
+key n
+shot inspect
+problem show 1
+step 19
+problem fix 1
+shot fixed
+problem next
+problem keep 1
+key escape
+key home
+step 20
+key v
+key home
+click 350 300
+key a
+anchors 9
+expect anchors 9
+anchors 8
+expect anchors 8
+shot finish

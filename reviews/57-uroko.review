@@ -1,0 +1,61 @@
+title うろこを画から切り離して使い回す
+open text.ksg
+try `T` を押してキャンバスをクリックし、右の書体名のボタンで明朝体を選びます。「三十口」と入力して `Esc` で確定します。
+try 右の Text にある Separate uroko を押します。見た目は変わらず、画とうろこが別の図形になります。
+try 画をダブルクリックして画だけを選び、下へドラッグします。飾りのない形として編集できます。
+try `Esc` で外に出ます。うろこを2回ダブルクリックして中に入り、`A` で点を動かします。同じ形のうろこがすべて変わります。
+try `V` を押し、`Esc` を繰り返して外に出ます。`R` で画を描き、左下の Parts からうろこをドラッグして付けます。
+demo
+step 1
+font mincho
+size 172
+key t
+click 64 260
+type 三十口
+key escape
+shot 1-original
+step 2
+say Separate uroko を押しても、見た目は変わりません
+letters separate
+shot 2-separated
+expect shapes 8
+expect parts 4
+key ctrl-z
+expect shapes 1
+expect parts 0
+key ctrl-shift-z
+step 3
+say ダブルクリックで画だけを選び、下へ動かします。うろこのない形が残ります
+key escape
+double 124 252
+down 124 252
+drag 124 397
+up
+shot 3-strokes
+key ctrl-z
+step 4
+say うろこの中に入り、頂点を動かします。同じ形のうろこがすべて変わります
+key escape
+key escape
+double 202 135
+double 202 135
+key a
+down 202 129
+drag 196 112
+up
+shot 4-edited
+step 5
+say Parts のうろこを、新しく描いた画に付けます
+key v
+key escape
+key escape
+key escape
+key r
+down 90 330
+drag 380 335
+up
+fill 1b1c21
+part 300 380
+drag 375 326
+up
+shot 5-reused

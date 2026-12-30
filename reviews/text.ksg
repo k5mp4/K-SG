@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "next": 2,
+  "items": [
+    {
+      "id": 1,
+      "name": "Poster",
+      "parent": null,
+      "group": null,
+      "rect": { "x0": 0.0, "y0": 0.0, "x1": 640.0, "y1": 420.0 },
+      "kind": { "Frame": { "clip": true } },
+      "fill": 16777215,
+      "stroke": null,
+      "width": 2.0
+    }
+  ]
+}

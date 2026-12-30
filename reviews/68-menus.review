@@ -1,0 +1,41 @@
+title 右クリックメニューとラジアルメニュー
+open deform.svg
+desktop
+try 図形の上で右クリックすると、アイコン中心の2段階層メニューが開きます。Effects、Make symmetric、Relations などに重ねるとアイコン一覧が出ます。
+try キャンバス上で `Tab` を長押ししながら方向へ動かして離すと、ラジアルメニューから素早く呼び出せます。動かさず離すとクリックで選べます。
+try `A` で Direct selection に切り替えて右クリックや `Tab` を押すと、Curvature、Joints、Inspect、Relations などの点・曲線編集メニューに切り替わります。
+demo
+step 1
+say 図形を選んで右クリックメニューを開きます
+click 210 180
+menu context 210 180
+shot 1-context
+say Effects のアイコン一覧を表示します
+menu sub effects
+shot 2-effects-sub
+say Relations のアイコン一覧を表示します
+menu sub relations
+shot 3-relations-sub
+menu close
+step 2
+say Tab で Select ツール用のラジアルメニューを開きます（Relations・Curvature も含む）
+menu radial 340 260
+menu flick -85 0
+shot 4-radial-select
+menu close
+step 3
+say Direct selection (A) で点を選び、右クリックから Direct selection サブメニューを開きます
+key a
+click 80 90
+menu context 210 180
+menu sub direct
+shot 5-direct-sub
+menu close
+say Direct selection (A) のラジアルメニュー（Curvature・Joints・Inspect・Relations 等）
+menu radial 340 260
+menu flick 85 0
+shot 6-radial-direct
+say 暗いテーマでもアイコンと補助ラベルの視認性を確認します
+theme
+shot 7-radial-dark
+menu close

@@ -1,0 +1,48 @@
+title つなぎ目を調整して仕上げる
+open metaball.svg
+try 図形をすべて囲んで`Ctrl+B`を押します。離れていた図形がつながり、間にくびれができます。
+try 右側のオレンジのハンドルを左右に動かし、つながり方を変えます。右のReachでも調整できます。
+try RoundとSquircleを切り替えて、つなぎ目を比べます。Smoothで曲線のなじみ方を調整します。
+try 中の図形をダブルクリックして動かします。動かすたびにつなぎ目の形が変わります。
+try 右のSoftenを上げると、四角の角も丸くなります。Expandで全体を1つのパスにできます。
+try Releaseか`Ctrl+Shift+B`で図形を元のように分けます。
+demo
+step 1
+down 60 60
+drag 860 610
+up
+expect selected 5
+key ctrl-b
+expect selected 5
+shot joined
+step 2
+reach 20
+down 771 322
+drag 801 322
+drag 851 322
+up
+shot reach
+step 3
+smooth 1
+shot squircle
+smooth 0.5
+shot half
+smooth 0.85
+step 4
+double 500 210
+expect selected 1
+down 500 210
+drag 600 170
+drag 560 150
+up
+key escape
+shot move
+step 5
+soften 40
+shot finish
+step 6
+key ctrl-shift-b
+expect selected 5
+shot release
+key ctrl-z
+shot restored

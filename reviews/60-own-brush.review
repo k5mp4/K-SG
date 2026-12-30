@@ -1,0 +1,47 @@
+title 自分の図形や SVG をブラシにする
+open brush-shapes.svg
+desktop
+try 左上の葉と丸を囲んで選択し、右の Arrange にある Create brush を押します。
+try 下の曲線をクリックし、Brushes に並んだ自分のブラシをクリックします。
+try エクスプローラーから SVG ファイルをウィンドウにドロップします。My brushes に登録されます。
+try Curve brush の Attach を選ぶと、始点、中央、終点に置かれます。曲線をクリックすると増え、ドラッグで動きます。
+try Stretch between を選ぶと、両端の形を保って、間だけが曲線に合わせて伸びます。
+demo
+step 1
+down 80 40
+drag 280 160
+up
+expect selected 2
+ornament create
+expect brushes 1
+shot 1-created
+step 2
+click 321 224
+ornament own 0
+amount size 0 70
+amount spacing 0 84
+shot 2-own-brush
+step 3
+say SVG の複合パス、変形、線も、編集できる形で読み込みます
+import brush-import.svg
+shot 3-imported
+ornament choose 0
+ornament swap
+ornament own 1
+shot 4-swapped
+step 4
+say Attach は、クリックした位置に1つずつ置きます
+ornament mode 0 attach
+click 174 284
+click 540 330
+click 692 370
+expect copies 6
+shot 5-attach
+step 5
+say Stretch between は、両端の形を保って間を伸ばします
+ornament choose 0
+ornament swap
+ornament own 0
+ornament mode 0 stretchbetween
+amount size 0 60
+shot 6-between

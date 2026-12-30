@@ -1,12 +1,12 @@
 title 図形を Part にして使い回す
 open parts.svg
-try オレンジの図形と丸を囲んで `Ctrl+K` を押します。その場で Part になり、左下の Parts に並びます。
-try `Alt`＋ドラッグか、Parts からのドラッグでコピーを増やします。大きさ、向き、反転、色はそのコピーだけに残ります。
-try ダブルクリックで中に入り、`A` で点を動かします。紫に光っているコピーも同時に変わります。`Esc` で外に出ます。
-try 右の Make unique で別の Part に分け、Detach（`Ctrl+Shift+K`）で普通の図形に戻します。
+try オレンジの図形と円を囲み、`Ctrl+K`を押します。2つが1つのPartになり、左下のPartsに表示されます。
+try `Alt`＋ドラッグか、Partsからのドラッグでコピーを作ります。大きさや向き、反転、色の変更はそのコピーだけに残ります。
+try コピーをダブルクリックして`A`で点を動かします。紫に光ったコピーも同時に変わります。`Esc`で編集を終えます。
+try 右のMake uniqueで、選んだコピーを別のPartにします。Detachか`Ctrl+Shift+K`で通常の図形に戻せます。
 demo
 step 1
-say 図形を選んで Ctrl + K を押すと、その場で Part になります
+say 図形を選んでCtrl+Kを押すと、その場でPartになります。
 down 60 50
 drag 260 310
 up
@@ -16,7 +16,7 @@ expect parts 1
 shot 1-made
 
 step 2
-say Alt を押しながらドラッグすると、連動するコピーができます
+say Altを押しながらドラッグすると、元の図形と連動するコピーができます。
 hold alt
 down 160 240
 drag 400 240
@@ -26,13 +26,13 @@ drag 640 240
 up
 hold none
 expect shapes 7
-say 反転や色は、そのコピーだけに残ります
+say 反転や色の変更は、選んだコピーだけに残ります。
 move 640 40
 key o
 fill 7c6cff
 shot 2-copies
 
-say Parts からドラッグしても置けます
+say Partsからドラッグしてもコピーを置けます。
 part 780 420
 drag 790 400
 shot 3-carrying
@@ -40,7 +40,7 @@ up
 expect shapes 9
 
 step 3
-say ダブルクリックで中に入り、点を動かすと、すべてのコピーが変わります
+say コピーをダブルクリックして点を動かすと、すべてのコピーが変わります。
 double 400 240
 key a
 click 400 80
@@ -51,13 +51,13 @@ shot 4-editing
 up
 shot 5-edited
 
-say Ctrl + Z を1回押すと、すべてのコピーが元に戻ります
+say Ctrl+Zを1回押すと、すべてのコピーが元に戻ります。
 key ctrl-z
 shot 6-undone
 key ctrl-shift-z
 
 step 4
-say Make unique で、このコピーだけを別の Part に分けます
+say Make uniqueで、選んだコピーだけを別のPartにします。
 key v
 key escape
 key escape
@@ -73,7 +73,7 @@ up
 shot 7-unique
 
 step 0
-say Reset colors で、Part と同じ色に戻します
+say Reset colorsで元のPartと同じ色に戻します。
 key v
 key escape
 key escape
@@ -82,6 +82,6 @@ part reset
 shot 8-reset
 
 step 4
-say Ctrl + Shift + K で連動を外し、普通の図形に戻します
+say Ctrl+Shift+Kで連動を外し、通常の図形に戻します。
 key ctrl-shift-k
 shot 9-detached

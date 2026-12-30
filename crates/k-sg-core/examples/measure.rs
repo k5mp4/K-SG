@@ -1,6 +1,7 @@
 use k_sg_core::*;
 use std::{hint::black_box, time::Instant};
 fn main() {
+    measure_ornaments();
     measure_parts();
     measure_relations();
     for n in [100, 1000, 10000] {
@@ -298,6 +299,68 @@ fn measure_relations() {
         println!(
             "{many} shapes, {bars} related: drag {drag:?}, end {:?}",
             now.elapsed()
+        );
+    }
+}
+
+/// Pull a point of a decorated path, a grip, and a point of the brush.
+fn measure_ornaments() {
+    let wave = "M0 0.5C0.1 -0.2 0.2 -0.2 0.3 0.5C0.4 1.2 0.6 1.2 0.7 0.5C0.8 0.1 0.9 0.1 1 0.4";
+    for (key, count, symmetry) in [
+        ("leaf", 20., false),
+        ("leaf", 200., false),
+        ("leaf", 200., true),
+        ("victorian", 200., false),
+        ("calligraphy", 1., false),
+    ] {
+        let mut e = Editor::new(Document::default());
+        (e.snap, e.smart, e.mirror) = (false, false, false);
+        let r = Rect::new(0., 0., 1600., 400.);
+        let mut item = Item::new(Kind::Path(BezPath::from_svg(wave).unwrap()), r, INK);
+        (item.fill, item.stroke) = (None, Some(INK));
+        e.insert(vec![item], Vec2::ZERO);
+        let id = e.primary().unwrap();
+        let brush = presets().iter().find(|p| p.key == key).unwrap().brush();
+        e.add_brush(&brush).unwrap();
+        if count > 1. {
+            e.edit_decor(DecorEdit::Mode(0, BrushMode::Distribute))
+                .unwrap();
+            e.command(Command::Set(Field::Decor(0, DecorParam::Count), count))
+        }
+        if symmetry {
+            e.add_decor(Make::Symmetry(LiveSymmetry::default()))
+                .unwrap();
+            e.choose_decor(Some(0))
+        }
+        const TIMES: u32 = 50;
+        let mean = |e: &mut Editor, from: Point| {
+            let start = Instant::now();
+            for i in 1..=TIMES {
+                e.drag_to(from + Vec2::new(f64::from(i % 25), 7.), false, 0.);
+                black_box(e.eval(id).decorated());
+            }
+            let each = start.elapsed().as_secs_f64() * 1000. / f64::from(TIMES);
+            e.finish();
+            each
+        };
+        let grip = e.decor_grips(1.);
+        let grip = grip.iter().find(|g| g.handle == DecorHandle::Size).unwrap();
+        assert!(e.press_decor(grip.at, 1.).is_some());
+        let size = mean(&mut e, grip.at);
+        e.undo();
+        let joint = Point::new(480., 200.);
+        e.press_points(joint, 1., false, false, false);
+        e.press_points(joint, 1., false, false, false);
+        let curve = mean(&mut e, joint);
+        let shown = e.eval(id).decorated().unwrap();
+        let (spots, areas) = (shown.spots.len(), shown.batches().iter().count());
+        let now = Instant::now();
+        e.select(Some(id), false);
+        e.expand_decor().unwrap();
+        let expand = now.elapsed().as_secs_f64() * 1000.;
+        println!(
+            "ornament {key} copies={spots} areas={areas} symmetry={symmetry} \
+             size_ms={size:.2} curve_ms={curve:.2} expand_ms={expand:.2}"
         );
     }
 }

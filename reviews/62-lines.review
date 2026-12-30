@@ -1,0 +1,46 @@
+title 線の太さ、平行線、渦、枝
+open ornament-lines.svg
+desktop
+try `Shift F` で上の曲線をクリックし、+ Width profile を押します。線の上の丸をドラッグして太さを変えます。
+try 線をクリックすると、太さの点が増えます。右の Curves でも同じ点を動かせます。
+try + Offset curve と + Spiral を足します。四角や丸のハンドルで、間隔や渦の大きさを変えます。
+try 下の曲線に + Branch を足します。先端をドラッグして向きと大きさを変え、ダブルクリックで枝を編集します。
+try 目のボタンで一時的に隠し、上下のボタンで重なりを変え、Expand で普通の図形に変えます。
+demo
+step 1
+key shift-f
+click 520 150
+ornament width
+amount width 0 22
+shot 1-width
+step 2
+say 線をクリックすると、太さの点が増えます
+down 402 179
+drag 410 196
+up
+shot 2-stop
+step 3
+ornament shape 0 width flat
+amount width 0 7
+amount taperstart 0 0
+amount taperend 0 0
+ornament offset
+amount count 1 3
+amount distance 1 12
+ornament spiral
+amount width 2 7
+shot 3-lines
+step 4
+click 520 400
+ornament width
+ornament branch
+amount count 1 5
+amount size 1 0.8
+ornament side 1 alternate
+shot 4-branches
+ornament edit-branch
+shot 5-branch-edit
+ornament done
+step 5
+ornament expand
+shot 6-expanded

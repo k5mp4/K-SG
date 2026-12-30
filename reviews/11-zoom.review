@@ -1,7 +1,7 @@
 title 滑らかなズーム
 open star.ksg
 try 図形の上でホイールを回します。ポインターの位置を保ったまま、表示が滑らかに変わります。
-try `1`、`2`、`0`、`+`、`-` でも滑らかに変わります。
+try `Home`、`F`、`0`、`+`、`-` でも滑らかに変わります。
 demo
 step 1
 move 20 250
@@ -10,6 +10,6 @@ shot 1-closer
 wheel -6
 shot 2-farther
 step 2
-key 1
+key home
 shot 3-all
 expect unchanged

@@ -1,0 +1,115 @@
+title 星とカードを配置する
+open numbers.ksg
+try 星を選び、ホイールを回して拡大・縮小します。`F`で星にフォーカスし、`Home`で全体を表示します。`0`、`+`、`-`も試せます。
+try 星の内径は金色の点、回転は外側の青い点で調整します。カードを選び、角の外側を`Shift`＋ドラッグすると15°ずつ回ります。`Ctrl+Z`で戻します。
+try 余白からドラッグして星とカードを囲みます。`Shift`で選択を追加できます。選んだ図形はまとめて回せます。ドラッグ中は`Esc`で取り消せます。
+try 図形の左右か上下にポインターを置き、`O`で反転します。`Shift+O`ならもう一方の軸で反転します。同じキーを再度押すと元に戻ります。`A`で点を編集中も使えます。
+try 星を選び、`A`でDirect selectionに切り替えます。星の先端を1つドラッグします。
+try `V`でSelectに戻り、右のInnerやCountを変えます。動かした先端の位置は変わりません。
+try Countを3に減らすと、動かした角が消えても編集内容は残ります。8に戻すと、その角が編集した位置に戻ります。
+try Reset editsで星を元の形に戻します。Make pathで通常のパスに変換します。
+try `Alt`を押しながら星をカードまでドラッグして複製します。フレームも余白を選んで同じように複製できます。
+try 複製した星を矢印キーで動かします。1回押すと1、`Shift`と一緒に押すと10ずつ動きます。
+try `R`で矩形、`E`で楕円を描きます。ドラッグ中に`Alt`を押すと、中心から描けます。
+try 円を2つ描き、余白からドラッグして矩形と一緒に囲みます。右パネルのAlignで上下の中央をそろえ、左右の間隔を均等にします。
+try 左のLayersで星の行を下へドラッグし、カードの行の下で放します。ほかの行が場所を空け、キャンバスでは星がカードの後ろに回ります。
+demo
+step 1
+click 260 260
+wheel 3
+wheel -4
+key f
+shot focus
+key home
+step 2
+click 700 260
+down 872 118
+hold shift
+drag 905 215
+up
+hold none
+shot rotated
+key ctrl-z
+expect unchanged
+step 3
+down 10 20
+drag 670 300
+up
+expect selected 2
+down 10 20
+drag 240 180
+key escape
+up
+expect selected 2
+step 4
+move 920 250
+key o
+shot flipped
+key o
+click 10 20
+step 5
+click 260 260
+key a
+down 260 60
+drag 300 20
+up
+expect edits 1
+step 6
+key v
+inner 0.3
+expect edits 1
+shot shorter
+step 7
+count 3
+count 8
+expect edits 1
+step 8
+edits reset
+key ctrl-z
+edits path
+expect anchors 16
+key ctrl-z
+step 9
+hold alt
+down 260 260
+drag 700 260
+up
+hold none
+expect shapes 3
+step 10
+key right
+key shift-down
+shot copy
+step 11
+key r
+hold alt
+down 700 485
+drag 790 495
+up
+hold none
+expect shapes 4
+shot card
+step 12
+key e
+down 60 475
+drag 110 525
+up
+key e
+down 340 497
+drag 385 542
+up
+expect shapes 6
+down 30 546
+drag 830 493
+up
+expect selected 3
+shot loose
+arrange middle
+arrange horizontal
+shot aligned
+step 13
+lift layer 4
+carry layer 5
+shot carried
+drop
+shot behind

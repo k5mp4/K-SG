@@ -1,7 +1,13 @@
 use super::*;
-use crate::{icons::*, parts::PartAction, workspace::tip};
-use gpui::{CursorStyle, Div, FontWeight, KeyUpEvent, Stateful, canvas, div, rgb};
-use std::collections::BTreeMap;
+use crate::{
+    icons::*,
+    ornaments::{OrnamentAction, Reach},
+    panels::Content,
+    parts::PartAction,
+    workspace::tip,
+};
+use gpui::{CursorStyle, Div, FontWeight, KeyUpEvent, Stateful, canvas, div, rgb, rgba};
+use std::collections::{BTreeMap, BTreeSet};
 pub struct Theme {
     pub panel: u32,
     pub surface: u32,
@@ -32,6 +38,12 @@ fn pairs(all: Vec<Stateful<Div>>) -> Vec<Div> {
 fn col() -> Div {
     div().flex().flex_col()
 }
+fn heading(name: &'static str) -> Div {
+    div()
+        .font_weight(FontWeight::SEMIBOLD)
+        .mb(px(3.))
+        .child(name)
+}
 fn cell() -> Div {
     row().justify_center().h(px(30.)).px(px(9.)).rounded(px(5.))
 }
@@ -46,7 +58,19 @@ fn relation(s: Symmetry) -> &'static str {
 }
 impl Studio {
     pub fn theme(&self) -> Theme {
-        if self.dark {
+        Self::colors_of(self.dark)
+    }
+    /// Whether the canvas is dark. Brushes are mostly black, so they are edited
+    /// on a light ground in both themes.
+    pub(crate) fn night(&self) -> bool {
+        self.dark && !self.benched()
+    }
+    /// The colors on the canvas.
+    pub(crate) fn ground(&self) -> Theme {
+        Self::colors_of(self.night())
+    }
+    fn colors_of(dark: bool) -> Theme {
+        if dark {
             Theme {
                 panel: 0x222428,
                 surface: 0x17181c,
@@ -79,17 +103,20 @@ impl Studio {
         action: Action,
     ) -> Stateful<Div> {
         let t = self.theme();
-        let hover = if matches!(action, Action::Export(false)) {
-            0x3337ce
-        } else if matches!(action,Action::Tool(v) if self.tool==v) {
-            t.accent
-        } else {
-            t.selected
+        // Buttons on a coloured ground stay on it. Alpha is in the last byte.
+        let hover = match action {
+            Action::Export(false) => 0x3337ceff,
+            Action::Tool(v) if self.tool == v => t.accent << 8 | 0xff,
+            Action::Ornament(OrnamentAction::Open(Reach::Brush)) => 0x7529b8ff,
+            Action::Ornament(OrnamentAction::Open(Reach::Copy)) => 0xc26800ff,
+            Action::Ornament(OrnamentAction::Close(true)) => 0xffffffdd,
+            Action::Ornament(OrnamentAction::Close(false)) => 0xffffff55,
+            _ => t.selected << 8 | 0xff,
         };
         cell()
             .id(gpui::SharedString::from(key.into()))
             .cursor_pointer()
-            .hover(move |s| s.bg(rgb(hover)))
+            .hover(move |s| s.bg(rgba(hover)))
             .on_click(cx.listener(move |s, _, w, cx| s.act(action.clone(), w, cx)))
     }
     pub(crate) fn text_button(
@@ -162,7 +189,7 @@ impl Studio {
                     .child(format!(
                         "{}{}",
                         self.title,
-                        if self.editor.dirty() { "  •" } else { "" }
+                        if self.unsaved() { "  •" } else { "" }
                     )),
             )
             .child(self.separator())
@@ -221,22 +248,24 @@ impl Studio {
                     .child("Export SVG"),
             )
     }
+    /// A section of the inspector.
     pub(crate) fn section(&self, name: &'static str) -> Stateful<Div> {
-        let t = self.theme();
+        self.bare(name).p(px(16.)).child(heading(name))
+    }
+    /// A section of a panel. Controls are as wide as in the inspector.
+    pub(crate) fn part(&self, name: &'static str) -> Stateful<Div> {
+        self.bare(name).child(heading(name))
+    }
+    /// The same where the name of the panel already tells what it is.
+    pub(crate) fn bare(&self, name: &'static str) -> Stateful<Div> {
         col()
             // Several sections have buttons of the same name.
             .id(name)
             .gap(px(6.))
-            .p(px(16.))
+            .p(px(12.))
             .border_b_1()
-            .border_color(rgb(t.edge))
+            .border_color(rgb(self.theme().edge))
             .flex_none()
-            .child(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .mb(px(3.))
-                    .child(name),
-            )
     }
     pub(crate) fn field(
         &self,
@@ -246,11 +275,7 @@ impl Studio {
         value: f64,
         scale: f64,
     ) -> Stateful<Div> {
-        let t = self.theme();
-        let editing = self.number.as_ref().filter(|n| n.field == f);
-        let v = if let Some(n) = editing {
-            format!("{}│{}", n.text, if n.percent { "%" } else { "" })
-        } else if matches!(
+        let v = if matches!(
             f,
             Field::HandleAngle | Field::HandleLength | Field::Turn | Field::AxisAngle
         ) {
@@ -265,6 +290,26 @@ impl Studio {
             format!("{value:.0}")
         } else {
             format!("{value:.1}")
+        };
+        self.cell(cx, Some(name), f, value, scale, scale < 0.1, v)
+    }
+    /// A number that is changed by dragging or typing.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn cell(
+        &self,
+        cx: &mut Context<Self>,
+        name: Option<&'static str>,
+        f: Field,
+        value: f64,
+        scale: f64,
+        percent: bool,
+        shown: String,
+    ) -> Stateful<Div> {
+        let t = self.theme();
+        let editing = self.number.as_ref().filter(|n| n.field == f);
+        let v = match editing {
+            Some(n) => format!("{}│{}", n.text, if n.percent { "%" } else { "" }),
+            None => shown,
         };
         row()
             .id(gpui::SharedString::from(format!("{f:?}")))
@@ -283,14 +328,20 @@ impl Studio {
             .justify_between()
             .cursor(CursorStyle::ResizeLeftRight)
             .hover(move |s| s.bg(rgb(t.selected)))
-            .child(
+            .children(name.map(|name| {
                 div()
                     .text_color(rgb(t.muted))
                     .text_size(px(11.))
                     .pl(px(5.))
-                    .child(name),
+                    .child(name)
+            }))
+            .when(name.is_none(), |b| b.justify_center())
+            .child(
+                div()
+                    .truncate()
+                    .when(name.is_some(), |b| b.pr(px(5.)))
+                    .child(v),
             )
-            .child(div().truncate().pr(px(5.)).child(v))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |s, e: &MouseDownEvent, w, cx| {
@@ -303,7 +354,7 @@ impl Studio {
                         }
                         s.number = Some(NumberInput {
                             field: f,
-                            percent: scale < 0.1,
+                            percent,
                             text: String::new(),
                         });
                     } else {
@@ -363,7 +414,7 @@ impl Studio {
     fn pathfinder_panel(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let t = self.theme();
         let ed = &self.editor;
-        let mut panel = self.section("Pathfinder");
+        let mut panel = self.bare("Pathfinder");
         let lines = ed.selected().iter().any(|&id| ed.item(id).stroke.is_some());
         for channel in [Channel::Fill, Channel::Stroke] {
             let current = ed.selected_effect(channel);
@@ -411,11 +462,12 @@ impl Studio {
         panel
     }
     /// Everything that changes the look of the selection but keeps the original.
-    fn effects_panel(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+    /// Without any of it, these are the effects to choose from.
+    fn effects_panel(&self, cx: &mut Context<Self>, used: bool) -> Stateful<Div> {
         let t = self.theme();
         let ed = &self.editor;
         let items = || ed.selected().iter().map(|&id| ed.item(id));
-        let mut panel = self.section("Effects");
+        let mut panel = self.bare("Effects");
         match ed.effect_list() {
             Some(list) => {
                 let last = list.len().saturating_sub(1);
@@ -427,8 +479,7 @@ impl Studio {
                 panel = panel.child(self.hint("図形ごとに Effects が違うため、一覧は出せません。"))
             }
         }
-        let serifs: usize = items().map(|i| i.serifs().len()).sum();
-        for (tool, count) in [(Tool::Serif, serifs), (Tool::Width, ed.width_count())] {
+        for (tool, count) in self.tool_effects() {
             if count > 0 && self.tool != tool {
                 panel = panel.child(
                     self.button(cx, tool.name(), Action::Tool(tool))
@@ -457,11 +508,14 @@ impl Studio {
             !i.deformers().is_empty()
                 || !i.serifs().is_empty()
                 || !i.widths().is_empty()
+                || i.skeleton().is_some()
                 || i.min_width > 0.
         });
+        // The list starts open as long as there is nothing else to see.
+        let adding = self.adding == used;
         panel = panel.child(
             line()
-                .child(self.choice(cx, "+ Add effect", self.adding, "", Action::AddEffect))
+                .child(self.choice(cx, "+ Add effect", adding, "", Action::AddEffect))
                 .when(any, |b| {
                     b.child(self.tile(
                         cx,
@@ -471,7 +525,7 @@ impl Studio {
                     ))
                 }),
         );
-        if self.adding {
+        if adding {
             let all = Effect::all().into_iter().map(|effect| {
                 let key = if matches!(effect, Effect::CornerPin { .. }) {
                     "Q"
@@ -481,7 +535,24 @@ impl Studio {
                 let add = Action::Effect(EffectEdit::Add(effect));
                 self.tile(cx, effect.name(), key, add)
             });
-            panel = panel.children(pairs(all.collect()))
+            let mut all: Vec<_> = all.collect();
+            if ed.selected_metaball().is_none() {
+                all.push(self.tile(
+                    cx,
+                    "Metaball",
+                    "離れた図形を滑らかにつなぎます\nCtrl B",
+                    Action::Metaball,
+                ))
+            }
+            if ed.selected().len() == 2 && ed.selected_morph().is_none() {
+                all.push(self.tile(
+                    cx,
+                    "Blend",
+                    "2つの図形の中間の形を作ります\nCtrl Alt B",
+                    Action::Blend,
+                ))
+            }
+            panel = panel.children(pairs(all))
         }
         panel
     }
@@ -557,7 +628,7 @@ impl Studio {
         entry
     }
     fn serif_panel(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let mut panel = self.section("Serif");
+        let mut panel = self.bare("Serif");
         for styles in SerifStyle::ALL.chunks(3) {
             panel = panel.child(line().children(styles.iter().map(|&style| {
                 let on = style == self.editor.serif_style();
@@ -636,7 +707,7 @@ impl Studio {
         let stop = self.editor.selected_width_stop().unwrap_or(0);
         let stop = region.stops[stop.min(region.stops.len() - 1)];
         Some(
-            self.section("Width")
+            self.bare("Width")
                 .child(
                     line()
                         .child(self.field(cx, "Left", Field::WidthLeft, stop.left, 0.01))
@@ -669,7 +740,7 @@ impl Studio {
         let t = self.theme();
         let is_fill = ch == Channel::Fill;
         let color = item.color(ch);
-        let editing = self.hex.as_ref().filter(|(c, _)| *c == ch);
+        let editing = self.hex.as_ref().filter(|(c, _)| *c == Paint::Item(ch));
         let value = if let Some((_, text)) = editing {
             format!("#{text}│")
         } else {
@@ -680,7 +751,7 @@ impl Studio {
             .child(
                 line()
                     .child(
-                        self.button(cx, "hex", Action::Hex(ch))
+                        self.button(cx, "hex", Action::Hex(Paint::Item(ch)))
                             .flex_1()
                             .justify_start()
                             .text_size(px(12.))
@@ -775,6 +846,51 @@ impl Studio {
             self.editor.prepare_turn(at);
         }
     }
+    fn skeleton_panel(&self, cx: &mut Context<Self>, sk: SkeletonStyle) -> Stateful<Div> {
+        let line = || div().flex().items_center().gap(px(4.));
+        self.part("Skeleton")
+            .child(
+                line()
+                    .child(
+                        self.field(cx, "Vertical", Field::SkeletonVertical, sk.vertical, 0.2)
+                            .tooltip(tip("縦画の太さを調整します")),
+                    )
+                    .child(
+                        self.field(
+                            cx,
+                            "Horizontal",
+                            Field::SkeletonHorizontal,
+                            sk.horizontal,
+                            0.2,
+                        )
+                        .tooltip(tip("横画の太さを調整します")),
+                    ),
+            )
+            .child(
+                line()
+                    .child(
+                        self.field(cx, "Harai", Field::SkeletonHarai, sk.harai, 0.01)
+                            .tooltip(tip("払いを書体から変えます。0%で元のまま、プラスで長く鋭く、マイナスで太くします")),
+                    )
+                    .child(
+                        self.field(cx, "Hane", Field::SkeletonHane, sk.hane, 0.01)
+                            .tooltip(tip("ハネを書体から変えます。0%で元のまま。プラスで伸ばし、ない縦画には加えます")),
+                    ),
+            )
+            .child(
+                line()
+                    .child(
+                        self.field(cx, "Uroko", Field::SkeletonUroko, sk.uroko, 0.01)
+                            .tooltip(tip("ウロコを書体から変えます。0%で元のまま。プラスで大きくし、ない横画には加えます")),
+                    )
+                    .child(self.tile(
+                        cx,
+                        "Expand",
+                        "今の輪郭を通常のパスに変換します",
+                        Action::Effect(EffectEdit::Expand),
+                    )),
+            )
+    }
     /// Text for what the controls cannot show: problems, and what to do next.
     pub(crate) fn hint(&self, text: impl Into<String>) -> Div {
         div()
@@ -793,7 +909,7 @@ impl Studio {
     /// The last inspection. It only runs when the button is pressed.
     fn check_panel(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let t = self.theme();
-        let panel = self.section("Check");
+        let panel = self.part("Check");
         let close = |cx: &mut Context<Self>| self.tile(cx, "Close", "Esc", Action::CloseReport);
         let report = match self.editor.report() {
             None => return panel,
@@ -886,7 +1002,7 @@ impl Studio {
     fn edits_panel(&self, cx: &mut Context<Self>, item: &Item) -> Option<Stateful<Div>> {
         let (used, waiting) = item.point_edits()?;
         Some(
-            self.section("Edits")
+            self.part("Edits")
                 .child(self.hint(format!("点の編集 {used}か所")))
                 .when(waiting > 0, |b| {
                     b.child(self.warning(format!("保留 {waiting}か所。角の数を戻すと復活します。")))
@@ -932,7 +1048,7 @@ impl Studio {
             },
         };
         let mut panel = self
-            .section("Direct selection")
+            .bare("Direct selection")
             .child(
                 line()
                     .child(self.choice(
@@ -1123,7 +1239,7 @@ impl Studio {
                 _ => "接線の長さが 0 のため、判定できません。".into(),
             }))
         }
-        (!lines.is_empty()).then(|| self.section("Anchor").children(lines))
+        (!lines.is_empty()).then(|| self.part("Anchor").children(lines))
     }
     /// How full the selected curve is.
     fn curve_panel(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
@@ -1134,7 +1250,7 @@ impl Studio {
             None => (curve.lengths(), ["Length A", "Length B"], 1.),
         };
         Some(
-            self.section("Curve")
+            self.part("Curve")
                 .child(line().children(
                     [0, 1].map(|k| self.field(cx, names[k], Field::Tension(k), values[k], scale)),
                 ))
@@ -1168,7 +1284,7 @@ impl Studio {
                 .when(!ready, |b| b.text_color(rgb(t.muted)))
         });
         Some(
-            self.section("Handle")
+            self.part("Handle")
                 .child(
                     line()
                         .child(self.field(cx, "Angle", Field::HandleAngle, angle, 1.))
@@ -1184,7 +1300,7 @@ impl Studio {
                 .when(!ready, |b| b.text_color(rgb(t.muted)))
         };
         let (open, closed) = (self.pen.nodes().len() >= 2, self.pen.can_close());
-        self.section("Pen").child(
+        self.bare("Pen").child(
             line()
                 .child(end(cx, "Finish open", "Enter", false, open))
                 .child(end(
@@ -1197,7 +1313,7 @@ impl Studio {
         )
     }
     fn build_panel(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let panel = self.section("Shape builder");
+        let panel = self.bare("Shape builder");
         if self.editor.regions().is_empty() && self.editor.strands().is_empty() {
             return panel.child(self.hint("重なった図形か、自己交差した図形を選択してください。"));
         }
@@ -1209,7 +1325,7 @@ impl Studio {
         )))
     }
     fn pivot_panel(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let panel = self.section("Pivot rotate");
+        let panel = self.bare("Pivot rotate");
         let several = !self.editor.turning().is_empty();
         if self.editor.pivots().is_empty() {
             return panel.child(self.hint(if several {
@@ -1245,7 +1361,7 @@ impl Studio {
             })
     }
     fn metaball_panel(&self, cx: &mut Context<Self>, m: Metaball) -> Stateful<Div> {
-        self.section("Metaball")
+        self.part("Metaball")
             .child(
                 line()
                     .child(
@@ -1307,7 +1423,7 @@ impl Studio {
             }
             _ => None,
         };
-        self.section("Blend")
+        self.part("Blend")
             .child(line().child(self.field(cx, "Weight", Field::BlendWeight, weight, 0.01)))
             .children(status)
             .child(
@@ -1339,7 +1455,7 @@ impl Studio {
         corners: &BTreeMap<u32, f64>,
         edited: bool,
     ) -> Stateful<Div> {
-        let mut panel = self.section("Radial");
+        let mut panel = self.part("Radial");
         for pair in [
             [
                 ("Count", Field::Count, s.count as f64, 0.2),
@@ -1417,6 +1533,44 @@ impl Studio {
             Action::Edit(Command::ResetCorners),
         )
     }
+    /// Icons for one axis on each line. Nothing without something to align to.
+    fn align_panel(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let t = self.theme();
+        let count = self.editor.arrangeable()?;
+        let mut buttons = Arrange::ALL
+            .map(|how| {
+                let (glyph, text) = match how {
+                    Arrange::Left => (ALIGN_LEFT, "左端をそろえます"),
+                    Arrange::Center => (ALIGN_CENTER, "左右の中央をそろえます"),
+                    Arrange::Right => (ALIGN_RIGHT, "右端をそろえます"),
+                    Arrange::Horizontal => (SPREAD_X, "左右の間隔を均等にします"),
+                    Arrange::Top => (ALIGN_TOP, "上端をそろえます"),
+                    Arrange::Middle => (ALIGN_MIDDLE, "上下の中央をそろえます"),
+                    Arrange::Bottom => (ALIGN_BOTTOM, "下端をそろえます"),
+                    Arrange::Vertical => (SPREAD_Y, "上下の間隔を均等にします"),
+                };
+                let on = count > 2 || !how.distributes();
+                let more = if !on {
+                    "\n図形を3つ以上選択すると使えます"
+                } else if count == 1 && !how.distributes() {
+                    "\nフレームに合わせます"
+                } else {
+                    ""
+                };
+                self.button(cx, how.name(), Action::Arrange(how))
+                    .flex_1()
+                    .px_0()
+                    .bg(rgb(t.field))
+                    .child(icon(glyph, if on { t.ink } else { t.dot }, 17.))
+                    .tooltip(tip(format!("{}\n{text}{more}", how.name())))
+            })
+            .into_iter();
+        Some(
+            self.section("Align")
+                .child(line().children(buttons.by_ref().take(4)))
+                .child(line().children(buttons)),
+        )
+    }
     fn arrange_panel(&self, cx: &mut Context<Self>, item: &Item) -> Stateful<Div> {
         let ed = &self.editor;
         let count = ed.selected().len();
@@ -1452,23 +1606,21 @@ impl Studio {
                 "Make part",
                 "コピーが連動する Part にします\nCtrl K",
                 Action::Part(PartAction::Make),
-            ))
-        }
-        if !frame && ed.selected_metaball().is_none() {
+            ));
             all.push(self.tile(
                 cx,
-                "Metaball",
-                "離れた図形を滑らかにつなぎます\nCtrl B",
-                Action::Metaball,
-            ));
-            if count == 2 && ed.selected_morph().is_none() {
-                all.push(self.tile(
-                    cx,
-                    "Blend",
-                    "2つの図形の中間の形を作ります\nCtrl Alt B",
-                    Action::Blend,
-                ))
-            }
+                "Create brush",
+                "Ornament でパスに並べられるブラシにします",
+                crate::library::act(crate::library::LibraryAction::Create),
+            ))
+        }
+        if count == 1 && !frame && item.group.is_none() {
+            all.push(self.tile(
+                cx,
+                "Variation Grid",
+                "数値を変えた形を並べて選びます\nShift G",
+                Action::Variations,
+            ))
         }
         self.section("Arrange").children(pairs(all))
     }
@@ -1479,10 +1631,13 @@ impl Studio {
                 ("Select", "V"),
                 ("Direct selection", "A"),
                 ("Pen", "P"),
+                ("Text", "T"),
                 ("Shape builder", "Shift M"),
                 ("Pivot rotate", "Shift R"),
                 ("Serif", "Shift S"),
                 ("Width", "W"),
+                ("Ornament", "Shift F"),
+                ("Pencil", "N"),
                 ("Frame", "F"),
                 ("Rectangle", "R"),
                 ("Ellipse", "E"),
@@ -1496,8 +1651,9 @@ impl Studio {
                 ("Mask", "Ctrl M"),
                 ("Metaball", "Ctrl B"),
                 ("Corner pin", "Q"),
-                ("Fit all", "1"),
-                ("Fit selection", "2"),
+                ("Vertex / Edge / Face", "1 / 2 / 3"),
+                ("Fit all", "Home"),
+                ("Focus", "F"),
                 ("Actual size", "0"),
             ]
             .map(|(name, key)| {
@@ -1515,8 +1671,9 @@ impl Studio {
         let count = self.editor.selected().len();
         let group = self.editor.selected_group();
         let one = count == 1 || group.is_some();
-        let name = if let Some(name) = &self.rename {
-            format!("{name}│")
+        let naming = self.ornaments.naming.is_some();
+        let name = if let Some(name) = self.rename.as_ref().filter(|_| !naming) {
+            format!("{}│", name.text)
         } else if let Some(g) = group {
             self.editor.doc().groups()[&g].name.clone()
         } else if one {
@@ -1551,100 +1708,28 @@ impl Studio {
                     .tooltip(tip("名前を変更\nF2"))
             })
     }
-    fn panel(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let mut panel = col().id("inspector").overflow_y_scroll().flex_1().min_h_0();
-        if self.tool == Tool::Pen {
-            return panel.child(self.pen_panel(cx));
-        }
+    /// What every shape has: its name, place, colors and order. Everything else
+    /// is in the panels beside the canvas.
+    fn inspector(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let mut panel = col()
+            .id("inspector")
+            .overflow_y_scroll()
+            .track_scroll(&self.inspector)
+            .flex_1()
+            .min_h_0();
         let item = self.editor.primary().map(|id| self.editor.item(id));
-        panel = panel.children(item.map(|item| self.name_row(cx, item)));
-        // With several points chosen, relations are what comes next.
-        let ties = self.tool == Tool::Direct
-            && (self.editor.anchors().len() > 1 || !self.editor.clashing().is_empty());
-        panel = match self.tool {
-            Tool::Build => panel.child(self.build_panel(cx)),
-            Tool::Pivot => panel.child(self.pivot_panel(cx)),
-            Tool::Serif => panel.child(self.serif_panel(cx)),
-            Tool::Width => panel.children(self.profile_panel(cx)),
-            Tool::Direct => match self.editor.curve_id() {
-                Some(id) => panel
-                    .child(self.direct_panel(cx, id))
-                    .when(self.editor.report().is_some(), |b| {
-                        b.child(self.check_panel(cx))
-                    })
-                    .children(self.anchor_panel(cx, id))
-                    .children(self.curve_panel(cx))
-                    .children(self.handle_panel(cx))
-                    .children(ties.then(|| self.relation_panel(cx)).flatten()),
-                None => panel,
-            },
-            _ => panel,
-        };
+        panel = panel
+            .children(item.map(|item| self.name_row(cx, item)))
+            .children(self.panel_switches(cx));
         let Some(item) = item else {
-            return panel.child(self.shortcuts());
+            let quiet = matches!(self.tool, Tool::Pen | Tool::Text | Tool::Ornament);
+            return panel.when(!quiet, |b| b.child(self.shortcuts()));
         };
-        let count = self.editor.selected().len();
-        if count == 1 && !item.kind.frame() && item.group.is_none() {
-            panel = panel.child(
-                self.text_button(cx, "Variation Grid    ⇧ G", Action::Variations)
-                    .text_color(rgb(self.theme().accent)),
-            );
+        // The other tools work inside of a shape or between two of them.
+        if self.tool == Tool::Select || self.tool.shape().is_some() {
+            panel = panel.children(self.align_panel(cx))
         }
-        // From the outside, a copy only changes its place and colors.
-        let sealed = self.editor.sealed();
-        let copy = self.editor.selected_copy();
-        if let Some(copy) = copy {
-            panel = panel.child(self.part_section(cx, copy))
-        }
-        let shared = |g: Id| sealed && self.editor.doc().copy_around(Some(g)).is_some();
-        // A shape with edited points still has numbers, and a count of its own.
-        let numbered = count == 1 && item.point_edits().is_some();
-        if let Some(points) = self.editor.point_count().filter(|_| !sealed && !numbered) {
-            // Cross the whole range in a few hundred pixels.
-            let step = (points as f64 / 300.).clamp(0.12, 4.);
-            let join = count == 2
-                && self.tool != Tool::Direct
-                && self.editor.selected().iter().all(|&id| {
-                    matches!(self.editor.item(id).kind, Kind::Path(_))
-                        && !all_closed(&self.editor.eval(id).path)
-                });
-            panel = panel.child(
-                self.section("Points")
-                    .child(
-                        line()
-                            .child(self.field(cx, "Count", Field::Points, points as f64, step))
-                            .child(self.tile(
-                                cx,
-                                "Simplify",
-                                "見た目を保って点を減らします",
-                                Action::Simplify,
-                            )),
-                    )
-                    .when(join, |b| {
-                        b.child(line().child(self.tile(
-                            cx,
-                            "Join paths",
-                            "近い端同士をつなぎます\nCtrl J",
-                            Action::JoinPaths,
-                        )))
-                    }),
-            )
-        }
-        if let Some((_, m)) = self.editor.selected_metaball().filter(|v| !shared(v.0)) {
-            panel = panel.child(self.metaball_panel(cx, m))
-        }
-        if let Some((g, m)) = self.editor.selected_morph().filter(|v| !shared(v.0)) {
-            panel = panel.child(self.blend_panel(cx, g, m.weight))
-        }
-        if !(sealed && copy.is_some())
-            && (count > 1
-                || [Channel::Fill, Channel::Stroke]
-                    .iter()
-                    .any(|&ch| self.editor.selected_effect(ch).is_some()))
-        {
-            panel = panel.child(self.pathfinder_panel(cx))
-        }
-        if count == 1 {
+        if self.editor.selected().len() == 1 {
             let r = item.rect;
             panel = panel.child(
                 self.section("Transform")
@@ -1658,45 +1743,321 @@ impl Studio {
                             .child(self.field(cx, "W", Field::W, r.width(), 1.))
                             .child(self.field(cx, "H", Field::H, r.height(), 1.)),
                     ),
-            );
-            if !sealed {
-                panel = panel
-                    .children(self.shape_panel(cx, item))
-                    .children(self.edits_panel(cx, item))
+            )
+        }
+        // A chosen copy of a brush has a color of its own in the panel.
+        if self.tool != Tool::Ornament || self.editor.spot().is_none() {
+            panel = panel
+                .child(self.paint_panel(cx, item, Channel::Fill))
+                .child(self.paint_panel(cx, item, Channel::Stroke))
+        }
+        panel.child(self.arrange_panel(cx, item)).child(
+            self.section("Export").child(
+                line()
+                    .child(self.tile(
+                        cx,
+                        "Export selection",
+                        "選択部分を SVG で保存します\nCtrl Shift E",
+                        Action::Export(true),
+                    ))
+                    .child(self.tile(cx, "Copy SVG", "Ctrl Shift C", Action::CopySvg)),
+            ),
+        )
+    }
+
+    // What the panels beside the canvas have for the selection.
+
+    /// None if a panel has nothing for the tool and the selection.
+    pub(crate) fn panel_content(&self, kind: PanelKind) -> Option<Content> {
+        let ed = &self.editor;
+        // These tools need all the attention, and have everything in one panel.
+        let alone = matches!(self.tool, Tool::Pen | Tool::Ornament);
+        let shape = ed.primary().map(|id| ed.item(id)).filter(|_| !alone);
+        let sealed = ed.sealed();
+        let opens = |opens| Some(Content { used: 0, opens });
+        match kind {
+            PanelKind::Tool => (self.tool_settings() || self.adjusts_brush()).then_some(Content {
+                used: 0,
+                opens: true,
+            }),
+            PanelKind::Shape => {
+                let item = shape?;
+                let text = self.shows_letters() && self.tool != Tool::Text;
+                if text || ed.selected_copy().is_some() {
+                    return opens(true);
+                }
+                if sealed {
+                    return None;
+                }
+                let one = ed.selected().len() == 1;
+                let numbers = one
+                    && match item.made_from().0 {
+                        Kind::Radial(_) | Kind::Rectangle { .. } | Kind::Superellipse(_) => true,
+                        Kind::Path(_) => item.corner_radius().is_some_and(|r| r > 0.),
+                        _ => false,
+                    };
+                // The other tools work on points and sides, not on these numbers.
+                let front = self.tool == Tool::Select || self.tool.shape().is_some();
+                let edited = one && item.point_edits().is_some();
+                if numbers && front || edited || item.skeleton().is_some() {
+                    return opens(true);
+                }
+                // These are commands, and nothing to keep an eye on.
+                let frame = one && item.kind.frame();
+                let points = self.tool != Tool::Direct && ed.point_count().is_some();
+                (numbers || frame || points || self.separates()).then_some(Content::default())
+            }
+            PanelKind::Effects => {
+                shape?;
+                let items = || ed.selected().iter().map(|&id| ed.item(id));
+                let own = !sealed && !items().any(|i| i.kind.frame());
+                let joined = usize::from(self.own_metaball().is_some())
+                    + usize::from(self.own_morph().is_some());
+                if !own && joined == 0 {
+                    return None;
+                }
+                let mut used = joined;
+                let mut elsewhere = 0;
+                if own {
+                    used += items().map(|i| i.deformers().len()).max().unwrap_or(0);
+                    used += usize::from(items().any(|i| i.min_width > 0.));
+                    for (tool, count) in self.tool_effects() {
+                        used += usize::from(count > 0);
+                        // Its own numbers are in the panel of the tool.
+                        elsewhere += usize::from(count > 0 && tool == self.tool)
+                    }
+                }
+                Some(Content {
+                    used,
+                    opens: used > elsewhere,
+                })
+            }
+            PanelKind::Pathfinder => {
+                shape?;
+                let channels = [Channel::Fill, Channel::Stroke];
+                let used = |ch: &&Channel| ed.selected_effect(**ch).is_some();
+                let used = channels.iter().filter(used).count();
+                if ed.selected().len() < 2 && used == 0 || sealed && ed.selected_copy().is_some() {
+                    return None;
+                }
+                Some(Content {
+                    used,
+                    opens: used > 0,
+                })
+            }
+            PanelKind::Relations | PanelKind::Symmetry => {
+                shape?;
+                if sealed || !matches!(self.tool, Tool::Select | Tool::Direct) {
+                    return None;
+                }
+                let used = if kind == PanelKind::Symmetry {
+                    ed.curve_id()?;
+                    usize::from(ed.symmetry_axis().is_some())
+                } else {
+                    let ties = ed.selected_relations().map(|t| t.id);
+                    let all: BTreeSet<Id> = ties.chain(ed.clashing().iter().copied()).collect();
+                    all.len()
+                };
+                let placing = kind == PanelKind::Symmetry && self.shaping.is_some();
+                Some(Content {
+                    used,
+                    opens: used > 0 || placing,
+                })
             }
         }
-        if !sealed && matches!(self.tool, Tool::Select | Tool::Direct) {
-            panel = panel
-                .children((!ties).then(|| self.relation_panel(cx)).flatten())
-                .children(self.symmetry_panel(cx))
+    }
+    /// Why a panel has nothing.
+    pub(crate) fn panel_lacks(&self, kind: PanelKind) -> &'static str {
+        let ed = &self.editor;
+        match kind {
+            PanelKind::Tool => "このツールに設定はありません",
+            _ if matches!(self.tool, Tool::Pen | Tool::Ornament) => {
+                "Pen と Ornament では使えません"
+            }
+            _ if ed.primary().is_none() => "図形を選択すると使えます",
+            _ if ed.sealed() => "Part の中に入ると使えます",
+            PanelKind::Shape => "この図形だけの数値はありません",
+            PanelKind::Effects => "フレームには使えません",
+            PanelKind::Pathfinder => "図形を2つ以上選択すると使えます",
+            PanelKind::Symmetry if ed.curve_id().is_none() => "図形を1つだけ選択すると使えます",
+            PanelKind::Relations | PanelKind::Symmetry => "Select と Direct selection で使えます",
         }
-        let mut all = self.editor.selected().iter();
-        if !sealed && !all.any(|&id| self.editor.item(id).kind.frame()) {
-            panel = panel.child(self.effects_panel(cx))
+    }
+    fn tool_settings(&self) -> bool {
+        match self.tool {
+            Tool::Pen | Tool::Ornament | Tool::Build | Tool::Pivot | Tool::Serif | Tool::Text => {
+                true
+            }
+            Tool::Width => self.editor.selected_width_region().is_some(),
+            Tool::Direct => self.editor.curve_id().is_some(),
+            _ => false,
         }
-        panel
-            .child(self.paint_panel(cx, item, Channel::Fill))
-            .child(self.paint_panel(cx, item, Channel::Stroke))
-            .child(self.arrange_panel(cx, item))
-            .child(
-                self.section("Export").child(
+    }
+    /// What other tools have made on the selection, and how much of it.
+    fn tool_effects(&self) -> [(Tool, usize); 3] {
+        let ed = &self.editor;
+        let items = || ed.selected().iter().map(|&id| ed.item(id));
+        let ornaments = items().filter_map(|i| Some(i.decor()?.layers.len())).sum();
+        [
+            (Tool::Serif, items().map(|i| i.serifs().len()).sum()),
+            (Tool::Width, ed.width_count()),
+            (Tool::Ornament, ornaments),
+        ]
+    }
+    /// Whether a group is inside of a copy that is chosen from the outside.
+    fn shared(&self, g: Id) -> bool {
+        self.editor.sealed() && self.editor.doc().copy_around(Some(g)).is_some()
+    }
+    fn own_metaball(&self) -> Option<Metaball> {
+        let found = self.editor.selected_metaball();
+        found.filter(|v| !self.shared(v.0)).map(|v| v.1)
+    }
+    fn own_morph(&self) -> Option<(Id, f64)> {
+        let found = self.editor.selected_morph();
+        found
+            .filter(|v| !self.shared(v.0))
+            .map(|v| (v.0, v.1.weight))
+    }
+    /// Whether uroko may be drawn into the selected outlines. Texts have the same
+    /// button beside their letters.
+    fn separates(&self) -> bool {
+        let ed = &self.editor;
+        let outlined = |&id: &Id| {
+            let i = ed.item(id);
+            matches!(i.kind, Kind::Path(_))
+                && i.text().is_none()
+                && all_closed(ed.eval(id).outline())
+        };
+        !ed.sealed() && ed.selected().iter().all(outlined)
+    }
+    pub(crate) fn panel_title(&self, kind: PanelKind) -> &'static str {
+        match kind {
+            PanelKind::Tool if !self.tool_settings() => "Brush",
+            PanelKind::Tool => self.tool.name(),
+            _ => kind.name(),
+        }
+    }
+    pub(crate) fn panel_body(&self, kind: PanelKind, cx: &mut Context<Self>) -> Vec<Stateful<Div>> {
+        let ed = &self.editor;
+        let item = ed.primary().map(|id| ed.item(id));
+        let sealed = ed.sealed();
+        let mut all = vec![];
+        match kind {
+            PanelKind::Tool => {
+                all.extend(self.anchor_section(cx));
+                match self.tool {
+                    Tool::Pen => all.push(self.pen_panel(cx)),
+                    Tool::Build => all.push(self.build_panel(cx)),
+                    Tool::Pivot => all.push(self.pivot_panel(cx)),
+                    Tool::Serif => all.push(self.serif_panel(cx)),
+                    Tool::Width => all.extend(self.profile_panel(cx)),
+                    Tool::Ornament => all.extend(self.ornament_panel(cx)),
+                    Tool::Text => all.push(self.letters_panel(cx)),
+                    Tool::Direct => {
+                        let Some(id) = ed.curve_id() else {
+                            return all;
+                        };
+                        all.push(self.direct_panel(cx, id));
+                        if ed.report().is_some() {
+                            all.push(self.check_panel(cx))
+                        }
+                        all.extend(self.anchor_panel(cx, id));
+                        all.extend(self.curve_panel(cx));
+                        all.extend(self.handle_panel(cx));
+                        all.extend(self.points_panel(cx))
+                    }
+                    _ => (),
+                }
+            }
+            PanelKind::Shape => {
+                let Some(item) = item else {
+                    return all;
+                };
+                if self.tool != Tool::Text && self.shows_letters() {
+                    all.push(self.letters_panel(cx))
+                }
+                // From the outside, a copy only changes its place and colors.
+                if let Some(copy) = ed.selected_copy() {
+                    all.push(self.part_section(cx, copy))
+                }
+                if sealed {
+                    return all;
+                }
+                all.extend(item.skeleton().map(|sk| self.skeleton_panel(cx, sk)));
+                if ed.selected().len() == 1 {
+                    all.extend(self.shape_panel(cx, item));
+                    all.extend(self.edits_panel(cx, item))
+                }
+                if self.tool != Tool::Direct {
+                    all.extend(self.points_panel(cx))
+                }
+                if self.separates() {
+                    let tile = self.separate_tile(cx);
+                    all.push(self.bare("Uroko").child(line().child(tile)))
+                }
+            }
+            PanelKind::Effects => {
+                let mut items = ed.selected().iter().map(|&id| ed.item(id));
+                if !sealed && !items.any(|i| i.kind.frame()) {
+                    let used = self.panel_content(kind).is_some_and(|c| c.used > 0);
+                    all.push(self.effects_panel(cx, used))
+                }
+                all.extend(self.own_metaball().map(|m| self.metaball_panel(cx, m)));
+                all.extend(self.own_morph().map(|(g, v)| self.blend_panel(cx, g, v)))
+            }
+            PanelKind::Pathfinder => all.push(self.pathfinder_panel(cx)),
+            PanelKind::Relations => all.push(self.relation_panel(cx).unwrap_or_else(|| {
+                let text = "図形を2つ以上選択すると、そろえた位置や大きさを保てます。";
+                self.bare("Relations").child(self.hint(text))
+            })),
+            PanelKind::Symmetry => all.extend(self.symmetry_panel(cx)),
+        }
+        all
+    }
+    fn points_panel(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let ed = &self.editor;
+        let count = ed.selected().len();
+        // A shape with edited points still has numbers, and a count of its own.
+        let numbered = count == 1
+            && ed
+                .primary()
+                .is_some_and(|id| ed.item(id).point_edits().is_some());
+        let points = ed.point_count().filter(|_| !ed.sealed() && !numbered)?;
+        // Cross the whole range in a few hundred pixels.
+        let step = (points as f64 / 300.).clamp(0.12, 4.);
+        let join = count == 2
+            && self.tool != Tool::Direct
+            && ed.selected().iter().all(|&id| {
+                matches!(ed.item(id).kind, Kind::Path(_)) && !all_closed(&ed.eval(id).path)
+            });
+        Some(
+            self.part("Points")
+                .child(
                     line()
+                        .child(self.field(cx, "Count", Field::Points, points as f64, step))
                         .child(self.tile(
                             cx,
-                            "Export selection",
-                            "選択部分を SVG で保存します\nCtrl Shift E",
-                            Action::Export(true),
-                        ))
-                        .child(self.tile(cx, "Copy SVG", "Ctrl Shift C", Action::CopySvg)),
-                ),
-            )
+                            "Simplify",
+                            "見た目を保って点を減らします",
+                            Action::Simplify,
+                        )),
+                )
+                .when(join, |b| {
+                    b.child(line().child(self.tile(
+                        cx,
+                        "Join paths",
+                        "近い端同士をつなぎます\nCtrl J",
+                        Action::JoinPaths,
+                    )))
+                }),
+        )
     }
     /// The numbers that a basic shape is made from.
     fn shape_panel(&self, cx: &mut Context<Self>, item: &Item) -> Option<Stateful<Div>> {
         let (made, corners) = item.made_from();
         Some(match *made {
             Kind::Radial(s) => self.radial_panel(cx, s, corners, item.point_edits().is_some()),
-            Kind::Frame { clip } => self.section("Frame").child(
+            Kind::Frame { clip } => self.part("Frame").child(
                 line()
                     .child(self.choice(
                         cx,
@@ -1716,7 +2077,7 @@ impl Studio {
                 let r = item.made_in();
                 let radii = rectangle_radii(r, radius, corners);
                 let all = radius.min(r.width().min(r.height()) * 0.5);
-                let mut section = self.section("Corners").child(line().child(self.field(
+                let mut section = self.part("Corners").child(line().child(self.field(
                     cx,
                     "All",
                     Field::Radius,
@@ -1734,7 +2095,7 @@ impl Studio {
             }
             Kind::Path(_) => {
                 let radius = item.corner_radius()?;
-                self.section("Corners").child(line().child(self.field(
+                self.part("Corners").child(line().child(self.field(
                     cx,
                     "All",
                     Field::Radius,
@@ -1742,7 +2103,7 @@ impl Studio {
                     1.,
                 )))
             }
-            Kind::Superellipse(n) => self.section("Superellipse").child(line().child(self.field(
+            Kind::Superellipse(n) => self.part("Superellipse").child(line().child(self.field(
                 cx,
                 "Power",
                 Field::Power,
@@ -1765,6 +2126,7 @@ impl Render for Studio {
             f32::from(v.height) as f64 - BOTTOM,
         );
         if self.initial && self.view.width() > 0. {
+            self.sync_panels(None);
             self.fit(false);
             self.initial = false
         }
@@ -1785,6 +2147,8 @@ impl Render for Studio {
             self.shaping = None
         }
         self.sync_crossings();
+        self.sync_bench();
+        self.load_fonts();
         if self.tool == Tool::Direct {
             self.editor.refresh_symmetry()
         }
@@ -1813,6 +2177,10 @@ impl Render for Studio {
                 });
             }
         }
+        // Scripts and tests must not depend on where the real pointer is.
+        let real = !(self.scripted() || cfg!(test));
+        let mouse = real.then(|| pt(w.mouse_position()));
+        self.sync_panels(mouse);
         let entity = cx.entity().clone();
         let preview = self.tool == Tool::Select
             && self.held(w).alt
@@ -1824,7 +2192,14 @@ impl Render for Studio {
             CursorStyle::OpenHand
         } else if self.shaping.is_some() {
             CursorStyle::Crosshair
-        } else if self.badge_at(self.cursor).is_some()
+        } else if self.badge_at(self.cursor).is_some_and(|(id, _)| {
+            self.editor
+                .relation(id)
+                .is_some_and(|t| t.kind.measure().is_some())
+        }) {
+            CursorStyle::ResizeLeftRight
+        } else if self.over_anchor()
+            || self.badge_at(self.cursor).is_some()
             || self.over_axis()
             || (self.tool == Tool::Direct || preview)
                 && (self.curve_hover.is_some()
@@ -1872,6 +2247,10 @@ impl Render for Studio {
             } else {
                 CursorStyle::Crosshair
             }
+        } else if self.tool == Tool::Ornament {
+            self.ornament_cursor()
+        } else if self.tool == Tool::Text {
+            CursorStyle::IBeam
         } else if self.tool != Tool::Select {
             CursorStyle::Crosshair
         } else if self.turn_cursor(w).is_some() {
@@ -1906,7 +2285,12 @@ impl Render for Studio {
                     }
                 });
                 entity.update(cx, |s, cx| {
+                    s.listen(b, w, cx);
                     s.draw(w, cx, b);
+                    s.draw_bench(w, cx);
+                    if cx.has_active_drag() {
+                        Self::drop_frame(w, s.free().inflate(-6., -6.), s.theme().accent)
+                    }
                     s.draw_turn_cursor(w);
                     s.draw_script_pointer(w, cx)
                 })
@@ -1916,11 +2300,11 @@ impl Render for Studio {
         let center = div()
             .flex_1()
             .h_full()
-            .bg(rgb(t.surface))
+            .bg(rgb(self.ground().surface))
             .cursor(cursor)
             .on_mouse_down(MouseButton::Left, cx.listener(Self::down))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::down))
-            .on_mouse_down(MouseButton::Right, cx.listener(Self::cancel_transform))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::right_down))
             .on_scroll_wheel(cx.listener(Self::wheel))
             .child(surface);
         let sidebar = col()
@@ -1930,7 +2314,7 @@ impl Render for Studio {
             .border_l_1()
             .border_color(rgb(t.edge))
             .children(self.review_card(cx))
-            .child(self.panel(cx));
+            .child(self.inspector(cx));
         let range = self
             .editor
             .influence(None)
@@ -1941,8 +2325,18 @@ impl Render for Studio {
                     i.range
                 )
             });
+        let lifted = self.lift_hint();
+        let menu_hint = self.menu_hint();
         let hint = if self.variations.is_some() {
             "軸名で項目を切替   ·   − / + で間隔を調整   ·   クリックで選択   ·   Enter で追加"
+        } else if let Some(text) = self.panel_hint() {
+            text
+        } else if let Some(text) = &menu_hint {
+            text
+        } else if cx.has_active_drag() {
+            "SVG をドロップすると My brushes に登録"
+        } else if let Some(text) = &lifted {
+            text
         } else if !self.note.is_empty() {
             self.note.as_str()
         } else if let Some(text) = &range {
@@ -1952,17 +2346,35 @@ impl Render for Studio {
         } else if self.number.is_some() {
             "数値を入力   ·   Enter で確定   ·   Esc で取り消し"
         } else if self.rename.is_some() {
-            "名前を入力   ·   Enter で確定"
+            "名前を入力   ·   Enter で確定   ·   Esc で取り消し"
         } else if self.scrub.is_some() {
             "Shift で5倍速   ·   ダブルクリックで数値入力   ·   Esc で取り消し"
         } else if self.shaping.is_some() {
             self.plan_hint()
+        } else if self.editor.pulling_ramp().is_some() {
+            "左右で位置、上下で強さを変更   ·   Esc で取り消し"
+        } else if self.editor.dragging_anchor() {
+            "パスに乗せる位置を移動   ·   Ctrl で吸着を解除   ·   Esc で取り消し"
+        } else if self.over_anchor() {
+            "ドラッグで、ブラシがパスに乗る位置を変更"
+        } else if self.tool == Tool::Ornament && self.editor.marquee().is_none() {
+            self.ornament_hint()
+        } else if self.tool == Tool::Pencil {
+            "ドラッグで自由に描くと、点の少ない曲線に変換します   ·   始点に戻ると閉じる   ·   Esc で終了"
         } else if self.editor.dragging_axis() {
             "残した側は動かず、反対側が動きます   ·   Esc で取り消し"
         } else if self.over_axis() {
             "ドラッグで対称軸を動かして幅を変更"
-        } else if self.badge_at(self.cursor).is_some() {
-            "クリックで、この図形だけ関係から外す   ·   2つの関係は Off になり、もう一度押すと戻る"
+        } else if let Some((id, _)) = self.badge_at(self.cursor) {
+            if self
+                .editor
+                .relation(id)
+                .is_some_and(|t| t.kind.measure().is_some())
+            {
+                "左右にドラッグで数値を変更   ·   クリックで直接入力   ·   Shift で5倍速"
+            } else {
+                "クリックで、この図形だけ関係から外す   ·   オン・オフは左の Relations で切り替え"
+            }
         } else if self.editor.join_target().is_some() {
             "端点を選択中   ·   Ctrl J で結合"
         } else if self.editor.pulling_tunni().is_some() {
@@ -2058,6 +2470,8 @@ impl Render for Studio {
             "Alt で中心から作成   ·   Shift で縦横同寸   ·   Esc で取り消し"
         } else if self.editor.dragging() {
             "離すと確定   ·   Esc で取り消し"
+        } else if self.tool == Tool::Text {
+            self.letters_hint()
         } else if self.tool == Tool::Serif {
             if self.editor.serif_edges().is_empty() {
                 "辺をクリックして端の形を付ける   ·   辺や面をドラッグで移動   ·   余白から囲んで選択   ·   Esc で終了"
@@ -2084,6 +2498,8 @@ impl Render for Studio {
             }
         } else if self.tool == Tool::Pen {
             "クリックで角、ドラッグで曲線   ·   最初の点で閉じる   ·   Backspace で最後の点を消す   ·   Enter で確定   ·   Esc で取り消し"
+        } else if self.editor.selection_mode != SelectionMode::Auto {
+            "1 で頂点   ·   2 で辺   ·   3 で面   ·   A で自動判別"
         } else if self.tool == Tool::Direct && !self.editor.selected_handles().is_empty() {
             if self.editor.selected_handles().len() > 1 {
                 "S で伸縮   ·   G で移動   ·   R で回転   ·   I で平行   ·   T で直角"
@@ -2129,6 +2545,13 @@ impl Render for Studio {
             } else {
                 "金色の点をドラッグして変形   ·   数値はダブルクリックで入力"
             }
+        } else if self.tool == Tool::Select
+            && self
+                .editor
+                .curve_id()
+                .is_some_and(|id| self.editor.item(id).text().is_some())
+        {
+            "ダブルクリックか Enter で文字を編集   ·   A で点を編集   ·   Alt＋ドラッグで複製"
         } else if self.tool == Tool::Select && self.editor.primary().is_some() {
             // The direction follows the pointer, so tell it before the key.
             if self.flips_vertically() {
@@ -2154,7 +2577,12 @@ impl Render for Studio {
                     .child(if self.variations.is_some() {
                         "Variation Grid"
                     } else {
-                        self.tool.name()
+                        match self.editor.selection_mode {
+                            SelectionMode::Vertex => "Vertex",
+                            SelectionMode::Edge => "Edge",
+                            SelectionMode::Face => "Face",
+                            SelectionMode::Auto => self.tool.name(),
+                        }
                     }),
             )
             .child(self.separator())
@@ -2176,7 +2604,14 @@ impl Render for Studio {
                 self.cursor.x, self.cursor.y
             ));
         let dock = self.variations.is_none().then(|| self.dock(cx));
+        let scrolling = self.scroll_lift();
         let left = self.layer_panel(cx);
+        if scrolling || self.layers.gliding() {
+            let weak = cx.weak_entity();
+            w.on_next_frame(move |_, cx| {
+                let _ = weak.update(cx, |_, cx| cx.notify());
+            });
+        }
         let middle = div()
             .flex()
             .relative()
@@ -2184,7 +2619,9 @@ impl Render for Studio {
             .min_w_0()
             .h_full()
             .child(center)
-            .children(dock);
+            .children(dock)
+            .children(self.bench_banner(cx))
+            .children(self.panel_layer(cx));
         col()
             .size_full()
             .font_family("Segoe UI")
@@ -2193,11 +2630,20 @@ impl Render for Studio {
             .text_color(rgb(t.ink))
             .track_focus(&self.focus)
             .on_modifiers_changed(cx.listener(Self::modifiers))
+            .on_drop(cx.listener(|s, files: &gpui::ExternalPaths, _, cx| {
+                if !s.scripted() && s.variations.is_none() {
+                    s.abort();
+                    s.take_brush_files(files.paths());
+                    cx.notify()
+                }
+            }))
             .on_key_down(cx.listener(Self::key))
-            .on_key_up(cx.listener(|s, e: &KeyUpEvent, _, cx| {
+            .on_key_up(cx.listener(|s, e: &KeyUpEvent, w, cx| {
                 if e.keystroke.key == "space" {
                     s.space = false;
                     cx.notify()
+                } else if e.keystroke.key == "tab" && !s.scripted() {
+                    s.release_radial(w, cx)
                 }
             }))
             .child(self.header(cx))
@@ -2211,6 +2657,9 @@ impl Render for Studio {
                     .child(sidebar),
             )
             .child(footer)
+            .children(self.held_line())
+            .children(self.held_panel(cx))
+            .children(self.menu_overlay(cx))
             .children(self.variations.as_ref().map(|grid| grid.render(self, cx)))
     }
 }

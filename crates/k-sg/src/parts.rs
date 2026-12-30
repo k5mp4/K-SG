@@ -2,8 +2,8 @@
 //! while the content of a copy is edited.
 use super::*;
 use crate::{icons::*, paint, workspace::tip};
-use gpui::{Div, FontWeight, Stateful, canvas, div, rgb, rgba};
-use k_sg_core::{BezPath, LinkedCopy, Part, Swatch};
+use gpui::{Div, Stateful, canvas, div, rgb, rgba};
+use k_sg_core::{BezPath, Brushes, LinkedCopy, Part, Swatch};
 use std::{collections::HashMap, rc::Rc, sync::Arc};
 
 /// Buttons and keys for parts.
@@ -37,11 +37,11 @@ impl Carried {
 #[derive(Default)]
 pub struct Pictures(HashMap<Id, (Arc<Part>, Rc<Vec<Swatch>>)>);
 impl Pictures {
-    fn get(&mut self, id: Id, part: &Arc<Part>) -> Rc<Vec<Swatch>> {
+    fn get(&mut self, id: Id, part: &Arc<Part>, brushes: &Brushes) -> Rc<Vec<Swatch>> {
         match self.0.get(&id) {
             Some((known, picture)) if Arc::ptr_eq(known, part) => picture.clone(),
             _ => {
-                let picture = Rc::new(part.picture());
+                let picture = Rc::new(part.picture(brushes));
                 self.0.insert(id, (part.clone(), picture.clone()));
                 picture
             }
@@ -55,7 +55,7 @@ fn row() -> Div {
     div().flex().items_center()
 }
 /// The picture of a part, as large as fits.
-fn thumb(picture: Rc<Vec<Swatch>>) -> impl IntoElement {
+pub(crate) fn thumb(picture: Rc<Vec<Swatch>>) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |b, _, w, _| {
@@ -109,7 +109,7 @@ impl Studio {
                 Err(msg) => msg.into(),
             },
             PartAction::Insert(id) => {
-                let at = self.camera.world(Point::ZERO);
+                let at = self.world(self.free().center());
                 self.editor.insert_part(id, at);
                 self.tool = Tool::Select;
                 String::new()
@@ -122,8 +122,8 @@ impl Studio {
             return false;
         };
         c.moved |= p.distance(c.from) >= 4.;
-        if c.moved && self.view.contains(p) {
-            let part = c.part;
+        let (moved, part) = (c.moved, c.part);
+        if moved && self.on_canvas(p) {
             self.carried = None;
             self.tool = Tool::Select;
             self.leave_tools();
@@ -146,7 +146,7 @@ impl Studio {
     fn part_row(&mut self, id: Id, part: &Arc<Part>, chosen: bool, cx: &mut Context<Self>) -> Div {
         let t = self.theme();
         let uses = self.editor.doc().copies(id).count();
-        let picture = self.pictures.get(id, part);
+        let picture = self.pictures.get(id, part, self.editor.doc().brushes());
         let title = row()
             .id(("part", id))
             .h_full()
@@ -214,8 +214,8 @@ impl Studio {
                 )
             })
     }
-    /// In view below the layers as soon as there is a part.
-    pub(crate) fn parts_panel(&mut self, cx: &mut Context<Self>) -> Option<Div> {
+    /// Dedicated Parts panel shown under the Parts tab in the left sidebar.
+    pub(crate) fn parts_panel_view(&mut self, cx: &mut Context<Self>) -> Div {
         let t = self.theme();
         let parts: Vec<_> = self
             .editor
@@ -228,37 +228,28 @@ impl Studio {
             .0
             .retain(|id, _| parts.iter().any(|p| p.0 == *id));
         if parts.is_empty() {
-            return None;
+            return div()
+                .flex_1()
+                .min_h_0()
+                .p(px(14.))
+                .text_size(px(12.))
+                .text_color(rgb(t.muted))
+                .child("Part はまだありません。図形を選んで Ctrl+K（または Arrange の Make part）で作れます。");
         }
         let chosen = self.editor.selected_copy().map(|c| c.part);
         let mut list = div()
             .id("parts")
             .flex()
             .flex_col()
-            .px(px(7.))
-            .pb(px(7.))
-            .max_h(px(224.))
+            .flex_1()
+            .min_h_0()
+            .p(px(7.))
+            .gap(px(2.))
             .overflow_y_scroll();
         for (id, part) in &parts {
             list = list.child(self.part_row(*id, part, chosen == Some(*id), cx))
         }
-        Some(
-            div()
-                .flex()
-                .flex_col()
-                .flex_none()
-                .border_t_1()
-                .border_color(rgb(t.edge))
-                .child(
-                    row()
-                        .px(px(15.))
-                        .gap(px(8.))
-                        .h(px(38.))
-                        .child(icon(PART, t.muted, 15.))
-                        .child(div().font_weight(FontWeight::SEMIBOLD).child("Parts")),
-                )
-                .child(list),
-        )
+        div().flex().flex_col().flex_1().min_h_0().child(list)
     }
     pub(crate) fn part_section(&self, cx: &mut Context<Self>, copy: LinkedCopy) -> Stateful<Div> {
         let others = copy.uses - 1;
@@ -269,7 +260,7 @@ impl Studio {
         };
         let button =
             |cx: &mut Context<Self>, name, tip: &str, a| self.tile(cx, name, tip, Action::Part(a));
-        self.section("Part")
+        self.part("Part")
             .children(state.map(|text| self.hint(text).text_color(rgb(self.part_color()))))
             .child(
                 row()

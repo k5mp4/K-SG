@@ -688,6 +688,8 @@ impl Editor {
                 item.kept = original.kept.clone();
                 item.symmetry = original.symmetry;
                 item.recipe = recipe;
+                item.text = original.text.clone();
+                item.skeleton = original.skeleton.clone();
                 item.carry(original.rect, turn);
                 self.index.update(&self.state.doc, id);
             }

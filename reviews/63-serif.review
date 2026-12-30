@@ -1,0 +1,154 @@
+title 線の両端を整えて渦巻きを添える
+open letter.svg
+try `Shift+S`でSerifに切り替えます。青い横線の左端をクリックすると、端に飾りが付きます。
+try 辺を選んだまま、右のボタンでSerif、Brush、Tome、Hane、Haraiを順に選び、形を比べます。
+try 丸い点AとBをドラッグして先端を動かします。小さな四角で曲線の始まりを、小さな丸で膨らみを調整します。
+try `Alt`を押しながらドラッグすると、両端が対称に動きます。`Shift`を押すと、動く方向を水平か垂直に絞れます。
+try `S`で先端を伸ばします。点を選ぶと片側だけ、選ばないと両端が伸びます。
+try 右端にも飾りを付けます。`Shift`＋クリックで点を追加し、`G`で移動、`R`で回転します。`T`で辺を傾けます。
+try 余白からドラッグし、辺ごと囲むと辺全体を、先端だけを囲むとその点を選べます。`Shift`を押しながら囲むと選択に加わります。
+try `Shift`＋クリックで複数の辺を選び、Lengthなどの値をまとめて変えます。Flip endsで左右を入れ替えます。
+try 左端を選び、`R`を押してポインターを回します。上下の辺は水平のまま、左端だけが傾きます。もう一度`R`を押すと辺全体が回ります。
+try 辺を選んで`O`を押すと端の向きが反転します。`Shift+O`なら傾きを保ったまま、両端の形だけが入れ替わります。
+try 右端を`R`で回して左端の傾きに近づけると、両端が平行にそろいます。`Ctrl`を押している間やSmart guidesがOffのときは吸着しません。
+try クリックか`Enter`で角度を確定します。右クリックか`Esc`で取り消します。
+try 上辺を上下にドラッグしても左端の角度は変わりません。面をドラッグすると図形全体が動きます。
+try `A`でDirect selectionに切り替えても、辺や面を動かせます。`Alt`＋ドラッグで辺を曲げます。面の上から範囲選択するには`Shift`＋ドラッグを使います。
+try `A`で線の端の2点を選びます。`R`を押して回すと、端だけが傾きます。
+try 縦線の上端にCurlを付けます。Wrapで巻き具合を変えます。75%で4分の3周です。大きさはRadiusか中心の四角で調整します。
+try Archでは等間隔に巻きます。Logでは中心に近づくほど間隔が狭くなります。先端を回すと3周まで巻けます。
+try 緑の点を中心に近づけると、渦の間隔が広がります。Logでも試せます。`Esc`で取り消します。
+try Widthで太さを変えます。Taperを上げるほど先端が細くなります。Flip endsで左右を入れ替えます。
+try Arc widthで円弧の太さを、Smoothで巻き始めの滑らかさを調整します。
+try `V`や`A`で元の図形を動かしたり変形したりしても、端の飾りは付いたままです。
+try Expandで通常のパスに変換します。`A`で点を1つずつ編集できます。
+demo
+step 1
+key shift-s
+click 540 296
+expect serifs 1
+step 2
+serif brush
+serif tome
+serif hane
+shot hook
+serif harai
+serif serif
+step 3
+move 540 250
+down 540 250
+drag 526 240
+up
+shot tip
+key ctrl-z
+step 4
+move 540 250
+hold alt
+down 540 250
+drag 540 232
+up
+hold none
+shot pair
+key ctrl-z
+step 5
+click 540 250
+key s
+move 540 200
+shot stretch
+key escape
+key escape
+step 6
+click 780 296
+expect serifs 2
+key escape
+step 7
+down 505 215
+drag 830 370
+up
+shot marquee
+step 8
+flare a length 0.7
+flare b length 0.7
+serif flip
+key escape
+step 9
+click 540 296
+move 540 196
+key r
+move 595 215
+key r
+shot rotate
+key r
+click 595 215
+key escape
+step 10
+click 540 290
+key o
+shot reverse
+key ctrl-z
+step 11
+click 780 290
+move 780 196
+key r
+move 832 212
+step 12
+click 832 212
+shot parallel
+step 13
+down 650 270
+drag 680 235
+up
+down 650 280
+drag 400 530
+up
+shot bar
+step 14
+key a
+move 400 485
+step 15
+click 400 530
+click 530 485
+hold shift
+click 530 572
+hold none
+move 530 420
+key r
+move 590 440
+key escape
+step 16
+key shift-s
+click 400 300
+serif curl
+expect serifs 3
+shot curl
+down 615 184
+drag 615 174
+up
+flare b wrap 0.75
+shot radius
+step 17
+curl arch
+flare b wrap 1.6
+shot arch
+step 18
+curl log
+shot log
+step 19
+flare b width 0.18
+flare b taper 0.85
+serif flip
+serif flip
+step 20
+flare b arcwidth 0.18
+flare b smooth 1
+key escape
+shot spiral
+step 21
+key v
+click 400 390
+minimum 8
+shot weight
+step 22
+effect expand
+key a
+shot expanded

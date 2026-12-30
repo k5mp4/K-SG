@@ -213,3 +213,118 @@ fn the_view_glides_around_its_anchor() {
     assert_eq!(start.toward(moved, 0.5).center, p(270., -10.));
     assert!(start.toward(goal, 1.).reached(goal));
 }
+
+#[test]
+fn shapes_and_whole_groups_line_up() {
+    let mut e = Editor::default();
+    let a = draw(&mut e, BOX, Rect::new(0., 0., 100., 100.));
+    let b = draw(&mut e, Kind::Ellipse, Rect::new(300., 40., 340., 60.));
+    let c = draw(&mut e, BOX, Rect::new(130., 200., 150., 280.));
+    let d = draw(&mut e, BOX, Rect::new(170., 210., 190., 230.));
+    let rect = |e: &Editor, id| e.eval(id).rect;
+    // One shape without a frame has nothing to align to.
+    assert_eq!(e.arrangeable(), None);
+    assert!(e.arrange(Arrange::Left).is_err());
+    e.select(Some(c), false);
+    e.select(Some(d), true);
+    assert_eq!(e.arrangeable(), Some(2));
+    assert!(e.arrange(Arrange::Horizontal).is_err());
+    e.group().unwrap();
+    assert_eq!(e.arrangeable(), None);
+    e.select(Some(a), true);
+    e.select(Some(b), true);
+    assert_eq!(e.arrangeable(), Some(3));
+    let before = e.doc().clone();
+    // The group keeps its inner distances: it is 60 wide and 80 high.
+    for (how, expected) in [
+        (Arrange::Left, [p(0., 0.), p(0., 40.), p(0., 200.)]),
+        (Arrange::Center, [p(120., 0.), p(150., 40.), p(140., 200.)]),
+        (Arrange::Right, [p(240., 0.), p(300., 40.), p(280., 200.)]),
+        (
+            Arrange::Horizontal,
+            [p(0., 0.), p(300., 40.), p(170., 200.)],
+        ),
+        (Arrange::Top, [p(0., 0.), p(300., 0.), p(130., 0.)]),
+        (Arrange::Middle, [p(0., 90.), p(300., 130.), p(130., 100.)]),
+        (Arrange::Bottom, [p(0., 180.), p(300., 260.), p(130., 200.)]),
+        (Arrange::Vertical, [p(0., 0.), p(300., 140.), p(130., 200.)]),
+    ] {
+        e.arrange(how).unwrap();
+        let found = [a, b, c].map(|id| rect(&e, id).origin());
+        assert_eq!(found, expected, "{how:?}");
+        assert_eq!(rect(&e, d).origin(), expected[2] + Vec2::new(40., 10.));
+        // Nothing is left to do, and that adds no history.
+        let revision = e.revision();
+        assert!(e.arrange(how).is_err(), "{how:?}");
+        assert_eq!(e.revision(), revision);
+        e.undo();
+        assert_eq!(e.doc(), &before, "{how:?}");
+    }
+    // Inside of an entered group its members line up.
+    e.select_item(c, false);
+    e.select_item(d, true);
+    assert_eq!(e.arrangeable(), Some(2));
+    e.arrange(Arrange::Top).unwrap();
+    assert_eq!(rect(&e, d).y0, 200.);
+}
+
+#[test]
+fn a_single_shape_lines_up_in_its_frame() {
+    let mut e = Editor::default();
+    draw(
+        &mut e,
+        Kind::Frame { clip: true },
+        Rect::new(100., 50., 500., 250.),
+    );
+    let a = draw(&mut e, BOX, Rect::new(120., 60., 160., 80.));
+    assert!(e.item(a).parent.is_some());
+    assert_eq!(e.arrangeable(), Some(1));
+    e.arrange(Arrange::Center).unwrap();
+    e.arrange(Arrange::Middle).unwrap();
+    assert_eq!(e.eval(a).rect.center(), p(300., 150.));
+    e.arrange(Arrange::Right).unwrap();
+    e.arrange(Arrange::Bottom).unwrap();
+    assert_eq!(e.eval(a).rect, Rect::new(460., 230., 500., 250.));
+    // A frame itself has nothing around it.
+    let frame = e.item(a).parent;
+    e.select(frame, false);
+    assert_eq!(e.arrangeable(), None);
+}
+
+#[test]
+fn copies_of_a_part_and_relations_follow() {
+    let mut e = Editor::default();
+    let a = draw(&mut e, BOX, Rect::new(0., 0., 100., 100.));
+    e.make_part().unwrap();
+    e.press_copy(p(50., 50.), 1.);
+    copy_to(&mut e, p(350., 90.));
+    e.finish();
+    let b = e.primary().unwrap();
+    let shape = e.item(b).rect.size();
+    e.select(None, false);
+    e.select(Some(a), false);
+    e.select(Some(b), true);
+    assert_eq!(e.arrangeable(), Some(2));
+    e.arrange(Arrange::Bottom).unwrap();
+    assert_eq!(e.eval(a).rect, Rect::new(0., 40., 100., 140.));
+    assert_eq!(e.eval(b).rect, Rect::new(300., 40., 400., 140.));
+    assert_eq!(e.item(b).rect.size(), shape);
+    // The place is part of the copy, so a later edit of the part keeps it.
+    e.select(None, false);
+    assert!(e.enter_group(p(50., 90.), 1.));
+    e.command(Command::Set(Field::Radius, 20.));
+    assert_eq!(e.eval(b).rect, Rect::new(300., 40., 400., 140.));
+
+    // What a relation holds in place refuses to move.
+    let mut e = Editor::default();
+    let a = draw(&mut e, BOX, Rect::new(0., 0., 100., 100.));
+    let b = draw(&mut e, BOX, Rect::new(200., 50., 300., 150.));
+    for id in [a, b] {
+        e.select(Some(id), false);
+        e.relate(RelationKind::Fixed).unwrap();
+    }
+    e.select(Some(a), true);
+    let before = e.doc().clone();
+    assert!(e.arrange(Arrange::Top).is_err());
+    assert_eq!(e.doc(), &before);
+}

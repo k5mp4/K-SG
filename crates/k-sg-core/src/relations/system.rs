@@ -11,6 +11,8 @@ struct Body {
     rect: Rect,
     /// Of its line, beyond the outline.
     pad: f64,
+    /// The center of mass within the box, from 0 to 1.
+    heart: Vec2,
 }
 enum Form {
     /// Left, top, right, bottom.
@@ -55,6 +57,8 @@ struct System<'a> {
     size: f64,
     /// Boxes before the edit, moved along with their frames.
     homes: HashMap<Id, (Rect, Vec2)>,
+    /// A relation whose measure is to become this.
+    aim: Option<(Id, f64)>,
 }
 /// How an item has to change.
 #[derive(Debug, PartialEq)]
@@ -174,15 +178,26 @@ impl Gauge<'_> {
             _ => self.size(x).x,
         }
     }
+    fn mass(&self, x: &[f64]) -> Point {
+        let (k, part) = (self.body.at, self.body.heart);
+        if self.boxed() {
+            let size = self.size(x);
+            return Point::new(x[k] + part.x * size.x, x[k + 1] + part.y * size.y);
+        }
+        let r = self.body.rect;
+        r.origin() + Vec2::new(part.x * r.width() + x[k], part.y * r.height() + x[k + 1])
+    }
+    /// Whether this is a line as a whole.
+    fn line(&self) -> bool {
+        edge(self.target) && matches!(self.body.form, Form::Points { line: true, .. })
+    }
     /// From the center to the painted edge.
     fn support(&self, x: &[f64], goal: &[f64], n: Vec2) -> f64 {
         let size = self.size(x);
         match &self.target.spot {
             Spot::Round => size.x * 0.5 + self.body.pad,
             Spot::Shape { .. } => (n.x.abs() * size.x + n.y.abs() * size.y) * 0.5 + self.body.pad,
-            Spot::Edge(..) if matches!(self.body.form, Form::Points { line: true, .. }) => {
-                x[self.body.at + 2] * 0.5
-            }
+            Spot::Edge(..) if self.line() => x[self.body.at + 2] * 0.5,
             Spot::Edge(..) => 0.,
             Spot::Stem(_) => self.thickness(x, goal) * 0.5,
         }
@@ -236,6 +251,7 @@ impl<'a> System<'a> {
             .filter(|t| t.spot == Spot::Round)
             .map(|t| t.item)
             .collect();
+        let heavy: HashSet<Id> = targets().filter(|t| t.heavy).map(|t| t.item).collect();
         let mut bodies = BTreeMap::new();
         let mut homes = HashMap::new();
         let (mut goal, mut start) = (Vec::new(), Vec::new());
@@ -280,6 +296,11 @@ impl<'a> System<'a> {
                     Align::Center => line * 0.5,
                     Align::Outside => line,
                 },
+                heart: if heavy.contains(&id) {
+                    heart(new)
+                } else {
+                    Vec2::new(0.5, 0.5)
+                },
                 form: match anchors.get(&id) {
                     Some(ids) => Form::Points {
                         anchors: ids.clone(),
@@ -299,6 +320,7 @@ impl<'a> System<'a> {
             goal,
             start,
             homes,
+            aim: None,
             size: all.map_or(1., |r| r.width().hypot(r.height())),
         };
         system.straighten();
@@ -333,12 +355,12 @@ impl<'a> System<'a> {
             target: t,
         }
     }
-    /// The direction in which distances of a relation are measured.
+    /// The direction in which distances of a relation are measured. A row of
+    /// several shapes stays level or upright when one of them turns.
     fn axis(&self, r: &Tie, x: &[f64]) -> Vec2 {
-        let straight = r
-            .targets
-            .iter()
-            .find_map(|t| self.gauge(t).normal(x, &self.base));
+        let level = r.kind == RelationKind::EqualSpacing && !r.single();
+        let mut sides = r.targets.iter().filter(|_| !level);
+        let straight = sides.find_map(|t| self.gauge(t).normal(x, &self.base));
         if let Some(n) = straight {
             return n * r.sign();
         }
@@ -354,12 +376,44 @@ impl<'a> System<'a> {
         let v = if r.across { (1., 0.) } else { (0., 1.) };
         Vec2::from(v) * r.sign()
     }
-    /// Between the painted edges of two neighbors.
+    /// Whether shapes have more space beside each other than above. Lines lie on
+    /// top of each other although their centers are far to the side.
+    fn roomy(&self, r: &Tie) -> bool {
+        let boxes = || r.items().map(|id| self.bodies[&id].rect);
+        let all = boxes().reduce(|a, b| a.union(b)).unwrap_or_default();
+        let used: Vec2 = boxes().map(|b| b.size().to_vec2()).sum();
+        all.width() - used.x >= all.height() - used.y
+    }
+    /// Where a member is measured from, and how far it reaches from there. In a
+    /// row, lines and uneven shapes count by their center of mass alone.
+    fn body(&self, r: &Tie, k: usize, x: &[f64], n: Vec2) -> (Point, f64) {
+        let g = self.gauge(&r.targets[k]);
+        if r.kind == RelationKind::EqualSpacing && !r.single() {
+            if g.line() {
+                return (g.center(x), 0.);
+            }
+            if g.target.heavy {
+                return (g.mass(x), 0.);
+            }
+        }
+        (g.center(x), g.support(x, &self.base, n))
+    }
+    /// Between two neighbors.
     fn gap(&self, r: &Tie, k: usize, x: &[f64]) -> f64 {
         let n = self.axis(r, x);
-        let [a, b] = [k, k + 1].map(|k| self.gauge(&r.targets[k]));
-        let ends = a.support(x, &self.base, n) + b.support(x, &self.base, n);
-        n.dot(b.center(x) - a.center(x)) - ends
+        let [(a, from), (b, to)] = [k, k + 1].map(|k| self.body(r, k, x, n));
+        n.dot(b - a) - from - to
+    }
+    /// The number that all members of a relation have in common.
+    fn measure(&self, r: &Tie, x: &[f64]) -> f64 {
+        use RelationKind::*;
+        let first = self.gauge(&r.targets[0]);
+        match r.kind {
+            EqualSpacing | Distance | MinDistance | Tangent => self.gap(r, 0, x),
+            EqualLength => first.length(x),
+            EqualRadius => first.length(x) * 0.5,
+            _ => first.thickness(x, &self.base),
+        }
     }
     fn equations<'s>(&'s self, r: &'s Tie) -> Vec<Equation<'s>> {
         use RelationKind::*;
@@ -384,7 +438,7 @@ impl<'a> System<'a> {
             (1..n).map(pair).collect()
         };
         let beside = move |f: Function<'s>| vec![on(&[0, 1], f)];
-        match r.kind {
+        let mut all = match r.kind {
             EqualWidth => pairs(|g, x, goal| g.thickness(x, goal)),
             EqualLength | EqualRadius => pairs(|g, x, _| g.length(x)),
             EqualSpacing => {
@@ -455,7 +509,13 @@ impl<'a> System<'a> {
                 (0..n).map(row).collect()
             }
             Fixed => r.targets.iter().flat_map(|t| self.fixed(r, t)).collect(),
+        };
+        if let Some((_, v)) = self.aim.filter(|a| a.0 == r.id) {
+            let first = if r.kind == EqualSpacing { 2 } else { 1 };
+            let first: Vec<_> = (0..first).collect();
+            all.push(on(&first, Box::new(move |x| self.measure(r, x) - v)))
         }
+        all
     }
     /// Everything about a member stays where it was, within its frame.
     fn fixed(&self, r: &Tie, t: &Target) -> Vec<Equation<'_>> {
@@ -869,6 +929,16 @@ pub(crate) fn follow(
     held: &[Target],
     seeds: &BTreeSet<Id>,
 ) -> Option<Plan> {
+    follow_to(before, now, held, seeds, None)
+}
+/// The same, and one relation gets another measure.
+pub(crate) fn follow_to(
+    before: &Document,
+    now: &Document,
+    held: &[Target],
+    seeds: &BTreeSet<Id>,
+    aim: Option<(Id, f64)>,
+) -> Option<Plan> {
     if !now.relations.iter().any(|r| r.strength.works()) {
         return None;
     }
@@ -897,11 +967,18 @@ pub(crate) fn follow(
     if relations.is_empty() {
         return None;
     }
-    let system = System::new(before, now, relations, &items)?;
+    let mut system = System::new(before, now, relations, &items)?;
+    system.aim = aim;
     if system.satisfied() {
         return None;
     }
     Some(system.run(held))
+}
+
+/// What the members of a relation have in common as the document is now.
+pub(crate) fn measure(doc: &Document, r: &Tie) -> Option<f64> {
+    let s = System::new(doc, doc, vec![r], &r.items().collect())?;
+    Some(s.measure(r, &s.goal))
 }
 
 /// How a relation is drawn.
@@ -918,6 +995,29 @@ pub struct Mark {
     pub value: Option<f64>,
     /// It does not hold at the moment.
     pub broken: bool,
+}
+impl Mark {
+    /// Short enough for the canvas, where the lines beside it show the rest.
+    pub fn text(&self) -> String {
+        use RelationKind::*;
+        let value = self.value.map_or(String::new(), |v| {
+            let text = format!("{v:.1}");
+            text.strip_suffix(".0").map_or(text.clone(), Into::into)
+        });
+        let text = match self.kind {
+            EqualWidth | EqualSpacing | EqualLength => format!("= {value}"),
+            EqualRadius => format!("= R {value}"),
+            Distance => value,
+            MinDistance | MinWidth => format!("≥ {value}"),
+            MaxWidth => format!("≤ {value}"),
+            kind => kind.symbol().into(),
+        };
+        match self.strength {
+            Strength::Soft => format!("{text} ~"),
+            Strength::Off => format!("{text} Off"),
+            _ => text,
+        }
+    }
 }
 /// Marks for the given relations as the document is now.
 pub(crate) fn marks(doc: &Document, chosen: &[Id]) -> Vec<Mark> {
@@ -951,13 +1051,17 @@ fn mark(doc: &Document, r: &Tie) -> Option<Mark> {
     };
     let between = |k: usize| {
         let n = s.axis(r, x);
-        let (a, b) = (&gauges[k], &gauges[k + 1]);
-        let from = a.center(x) + n * a.support(x, x, n);
-        let to = b.center(x) - n * b.support(x, x, n);
+        let [(a, near), (b, far)] = [k, k + 1].map(|k| s.body(r, k, x, n));
+        let (from, to) = (a + n * near, b - n * far);
         // A straight line in the direction of the measure, at the shape that
         // is touched in one place only.
-        let round = |g: &Gauge| g.target.spot == Spot::Round;
-        let side = if round(a) && !round(b) { from } else { to };
+        let one = |k: usize| match gauges[k].target.spot {
+            Spot::Round => 1,
+            // The center of a line lies on it.
+            _ if r.kind == EqualSpacing && !r.single() && gauges[k].line() => 2,
+            _ => 0,
+        };
+        let side = if one(k) > one(k + 1) { from } else { to };
         let slide = |p: Point| p + (side - p) - n * n.dot(side - p);
         [slide(from), slide(to)]
     };
@@ -965,19 +1069,16 @@ fn mark(doc: &Document, r: &Tie) -> Option<Mark> {
         |s: &[[Point; 2]]| -> Vec<Point> { s.iter().map(|s| s[0].midpoint(s[1])).collect() };
     let centers = || gauges.iter().map(|g| g.center(x)).collect::<Vec<_>>();
     let mut value = r.kind.numeric().then_some(r.value);
+    if r.kind.measured() {
+        value = Some(s.measure(r, x))
+    }
     let (signs, spans) = match r.kind {
         EqualWidth | MaxWidth | MinWidth => {
             let spans: Vec<_> = gauges.iter().map(thickness).collect();
-            if r.kind == EqualWidth {
-                value = Some(first.thickness(x, x))
-            }
             (middle(&spans), spans)
         }
         EqualSpacing | Distance | MinDistance | Tangent => {
             let spans: Vec<_> = (0..gauges.len() - 1).map(between).collect();
-            if r.kind == EqualSpacing {
-                value = Some(s.gap(r, 0, x))
-            }
             // What does not have to hold shows how it is.
             if r.kind.numeric() && r.strength != Strength::Hard {
                 value = Some(s.gap(r, 0, x))
@@ -987,16 +1088,12 @@ fn mark(doc: &Document, r: &Tie) -> Option<Mark> {
         }
         EqualRadius => {
             let half = first.length(x) * 0.5;
-            value = Some(half);
             let radius = |c: &Point| [*c, *c + Vec2::new(half, 0.)];
             let centers = centers();
             let spans: Vec<_> = centers.iter().map(radius).collect();
             (middle(&spans), spans)
         }
-        EqualLength => {
-            value = Some(first.length(x));
-            (centers(), gauges.iter().map(length).collect())
-        }
+        EqualLength => (centers(), gauges.iter().map(length).collect()),
         Horizontal | Vertical if r.targets.iter().any(|t| !edge(t)) => {
             let c = centers();
             let spans = c.windows(2).map(|w| [w[0], w[1]]).collect();
@@ -1015,6 +1112,57 @@ fn mark(doc: &Document, r: &Tie) -> Option<Mark> {
         broken,
     })
 }
+/// Rows were once measured square to their first line, and turned with it. Now
+/// their direction only depends on the shapes, and the order says which way.
+pub(crate) fn straighten_rows(doc: &mut Document) {
+    let mut rows = Vec::new();
+    for (k, r) in doc.relations.iter().enumerate() {
+        if r.kind != RelationKind::EqualSpacing || r.single() {
+            continue;
+        }
+        let mut new = r.clone();
+        let items = r.items().collect();
+        let Some(s) = System::new(doc, doc, vec![r], &items) else {
+            continue;
+        };
+        let x = &s.goal[..];
+        let ends = [r.targets.first(), r.targets.last()];
+        let [a, b] = ends.map(|t| s.gauge(t.unwrap()).center(x));
+        new.flipped = if r.across { b.x < a.x } else { b.y < a.y };
+        let gaps = |r: &Tie| -> Vec<f64> { (1..r.members()).map(|k| s.gap(r, k - 1, x)).collect() };
+        let even = |g: &[f64]| g.iter().all(|v| (v - g[0]).abs() < 1e-3 * s.size);
+        if r.targets.iter().any(|t| s.gauge(t).line()) && !even(&gaps(&new)) {
+            new.across = s.roomy(r);
+            if arrange(doc, &mut new).is_none() {
+                continue;
+            }
+        }
+        rows.push((k, new))
+    }
+    for (k, r) in rows {
+        doc.relations[k] = r
+    }
+}
+/// Put the members of a row in order, and find the side of the second one.
+pub(crate) fn arrange(doc: &Document, r: &mut Tie) -> Option<()> {
+    let items: BTreeSet<_> = r.items().collect();
+    let copy = r.clone();
+    let s = System::new(doc, doc, vec![&copy], &items)?;
+    let x = &s.goal[..];
+    let n = s.axis(&copy, x);
+    let place = |t: &Target| n.dot(s.gauge(t).center(x).to_vec2());
+    if r.kind == RelationKind::EqualSpacing {
+        r.targets.sort_by(|a, b| place(a).total_cmp(&place(b)));
+        // The direction comes from the first straight member.
+        r.flipped = false;
+        let sorted = r.clone();
+        let s = System::new(doc, doc, vec![&sorted], &items)?;
+        r.flipped = s.axis(&sorted, &s.goal).dot(n) < 0.
+    } else {
+        r.flipped = place(&copy.targets[1]) < place(&copy.targets[0])
+    }
+    Some(())
+}
 /// Read the members at their present places: for the first number of a relation
 /// and the side on which they lie.
 pub(crate) fn prepare(doc: &Document, r: &mut Tie) -> Option<()> {
@@ -1025,11 +1173,6 @@ pub(crate) fn prepare(doc: &Document, r: &mut Tie) -> Option<()> {
         let s = System::new(doc, doc, vec![&copy], &items)?;
         let x = &s.goal[..];
         let gauges: Vec<_> = copy.targets.iter().map(|t| s.gauge(t)).collect();
-        let spread = |f: fn(Point) -> f64| {
-            let all = gauges.iter().map(|g| f(g.center(x)));
-            let low = all.clone().fold(f64::INFINITY, f64::min);
-            all.fold(f64::NEG_INFINITY, f64::max) - low
-        };
         // Two shapes count by the free space between them.
         let free = |n: (f64, f64)| {
             let (n, a, b) = (Vec2::from(n), &gauges[0], &gauges[1]);
@@ -1038,22 +1181,9 @@ pub(crate) fn prepare(doc: &Document, r: &mut Tie) -> Option<()> {
         r.across = if gauges.len() == 2 {
             free((1., 0.)) > free((0., 1.))
         } else {
-            spread(|p| p.x) >= spread(|p| p.y)
+            s.roomy(r)
         };
-        let copy = r.clone();
-        let s = System::new(doc, doc, vec![&copy], &items)?;
-        let x = &s.goal[..];
-        let n = s.axis(&copy, x);
-        let place = |t: &Target| n.dot(s.gauge(t).center(x).to_vec2());
-        if r.kind == EqualSpacing {
-            r.targets.sort_by(|a, b| place(a).total_cmp(&place(b)));
-            // The direction comes from the first straight member.
-            let sorted = r.clone();
-            let s = System::new(doc, doc, vec![&sorted], &items)?;
-            r.flipped = s.axis(&sorted, &s.goal).dot(n) < 0.
-        } else {
-            r.flipped = place(&copy.targets[1]) < place(&copy.targets[0])
-        }
+        arrange(doc, r)?
     }
     let copy = r.clone();
     let s = System::new(doc, doc, vec![&copy], &items)?;

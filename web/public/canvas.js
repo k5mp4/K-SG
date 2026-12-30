@@ -1,6 +1,8 @@
 import { t } from "./lang.js";
 const accent = "#4147eb",
   orange = "#f89519";
+// 関係どうしを見分ける色。青は選択、赤は両立しない関係に使う。
+const HUES = ["#9a4dff", "#b85c00", "#0b857a", "#c0339f", "#64780f", "#0a79b5"];
 // 接続の滑らかさ。明るいテーマと暗いテーマの色。
 const GRADES = {
   Smooth: ["#008369", "#47d7b2"],
@@ -174,7 +176,21 @@ export function renderCanvas(canvas, state, view) {
     stroke(d, "#9a4dff44", 7);
     stroke(d, "#9a4dff", 1.75);
   }
-  if (tool === "pen") {
+  if (tool === "text") {
+    stroke(look.text, accent, 1.35);
+    const t = s.text.typing;
+    if (!t) for (const p of state.paths) if (p.selected && p.text) stroke(p.d, accent, 1.35);
+    ctx.fillStyle = accent + "3c";
+    for (const corners of t?.selected ?? []) {
+      ctx.beginPath();
+      for (const p of corners) ctx.lineTo(...p);
+      ctx.fill();
+    }
+    const bar = ([a, b], size) => stroke(`M${a}L${b}`, accent, size);
+    // 変換中の文字には下線を引く。
+    for (const mark of t?.marked ?? []) bar(mark, 2);
+    if (t) bar(t.caret, 1.75);
+  } else if (tool === "pen") {
     stroke(state.draft, accent, 2);
     for (const [x, y, u, v, a, b] of state.nodes) {
       if (x === u && y === v) continue;
@@ -185,6 +201,10 @@ export function renderCanvas(canvas, state, view) {
   } else if (tool === "edit") {
     const p = byId.get(s.primary);
     if (p) stroke(p.source || p.d, accent);
+    if (state.edges) {
+      stroke(state.edges, "white", 5);
+      stroke(state.edges, "#f07818", 3);
+    }
     if (look.influence) {
       const { range, centers, anchors, outline } = look.influence;
       const sky = "#00a5e0";
@@ -297,8 +317,8 @@ export function renderCanvas(canvas, state, view) {
     for (const [a, b] of s.axis) diamond(a, b, 7, "#9a4dff", "white");
   }
   if (tool === "select" || tool === "edit") {
-    for (const [, kind, broken, signs, spans] of s.marks) {
-      const ink = broken ? "#d51b50" : "#9a4dff";
+    for (const [, kind, broken, signs, spans, hue] of s.marks) {
+      const ink = broken ? "#d51b50" : HUES[hue];
       for (const [a, b] of spans) line(...a, ...b, ink);
       for (const [x, y] of signs) flag(x, y, kind, ink, -8 - kind.length * 3.3, -11);
     }

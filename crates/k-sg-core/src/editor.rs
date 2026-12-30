@@ -1,8 +1,16 @@
 use super::*;
 use document::Index;
+use kurbo::ParamCurve;
+mod arrange;
+pub use arrange::Arrange;
+pub use relations::Joining;
 mod curves;
 mod variations;
 pub use variations::VariationGrid;
+mod bench;
+pub use bench::BenchTarget;
+mod decor;
+pub use decor::{DecorEdit, DecorGrip, DecorHandle, SpotEdit, SpotParam};
 mod deform;
 pub use deform::EffectEdit;
 mod falloff;
@@ -13,6 +21,7 @@ mod morph;
 pub use falloff::{Influence, ProportionalMode};
 use groups::Wrap;
 mod modal;
+mod ornament;
 mod outline;
 mod parts;
 pub use parts::LinkedCopy;
@@ -26,13 +35,17 @@ mod serif;
 pub use serif::{SerifEdge, SerifHandle};
 mod axis;
 mod shape;
+mod stack;
+pub use stack::Landing;
 mod symmetry;
+mod text;
 use crate::symmetry::Lead;
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
 };
 pub use symmetry::Mirroring;
+pub use text::{TextEdit, TextKey, Typing, TypingView};
 
 #[derive(Clone, Default)]
 struct State {
@@ -91,6 +104,10 @@ pub enum Field {
     Rotation,
     /// A number of one effect, counted from the first.
     Effect(usize, Param),
+    /// A number of one ornament of the selected path.
+    Decor(usize, DecorParam),
+    /// A number of one copy of a brush, by its ornament and its own number.
+    Spot(usize, u32, SpotParam),
     /// The least width of strokes in the filled area.
     MinWidth,
     /// A number of the chosen endings, for one of their ends.
@@ -104,6 +121,20 @@ pub enum Field {
     /// Of the symmetry that a shape keeps.
     AxisAngle,
     SymmetryCount,
+    /// Height of one em of a text.
+    FontSize,
+    /// Space behind every letter, in thousandths of the size.
+    Tracking,
+    /// Distance of the baselines, in units of the size.
+    Leading,
+    /// A place on an axis of a variable font, counted from the first.
+    FontAxis(usize),
+    /// Widths and endings of letters that follow their centerlines.
+    SkeletonVertical,
+    SkeletonHorizontal,
+    SkeletonHarai,
+    SkeletonHane,
+    SkeletonUroko,
 }
 #[derive(Clone, Debug)]
 pub enum Command {
@@ -130,7 +161,15 @@ impl Field {
     fn keeps_points(self) -> bool {
         matches!(
             self,
-            Self::HandleAngle | Self::HandleLength | Self::Tension(_) | Self::Relation(_)
+            Self::HandleAngle
+                | Self::HandleLength
+                | Self::Tension(_)
+                | Self::Relation(_)
+                | Self::SkeletonVertical
+                | Self::SkeletonHorizontal
+                | Self::SkeletonHarai
+                | Self::SkeletonHane
+                | Self::SkeletonUroko
         )
     }
 }
@@ -200,6 +239,10 @@ impl Item {
             self.remake(|i| i.change(f, v));
             return;
         }
+        if f.letters() {
+            self.change_letters(f, v);
+            return;
+        }
         match (f, &mut self.kind) {
             (X, _) => self.rect = self.rect + Vec2::new(v - self.rect.x0, 0.),
             (Y, _) => self.rect = self.rect + Vec2::new(0., v - self.rect.y0),
@@ -217,7 +260,18 @@ impl Item {
                     d.effect.set(param, v)
                 }
             }
+            (Decor(k, param), _) => {
+                if let Some(l) = self.decor.as_mut().and_then(|d| d.layers.get_mut(k)) {
+                    l.set(param, v)
+                }
+            }
+            (Spot(k, slot, param), _) => self.set_spot(k, slot, param, v),
             (MinWidth, kind) if !kind.frame() => self.min_width = v.clamp(0., Self::WIDEST),
+            (
+                SkeletonVertical | SkeletonHorizontal | SkeletonHarai | SkeletonHane
+                | SkeletonUroko,
+                _,
+            ) => self.set_skeleton(f, v),
             (Width, _) => self.width = v.clamp(0., 1024.),
             (Radius, Kind::Rectangle { radius }) => {
                 *radius = v.clamp(0., self.rect.width().min(self.rect.height()) / 2.);
@@ -315,6 +369,11 @@ enum Gesture {
     WidthDrag(profile::Pull),
     /// Moving the axis of a symmetric shape.
     Axis(Axis),
+    Decor(Box<decor::Pull>),
+    /// A stop of a curve in the inspector.
+    Ramp(decor::RampPull),
+    /// The anchor point of a brush that is being edited.
+    Anchor(Point),
 }
 /// Selecting objects with a rectangle. Until it moves, the press is a click.
 struct Marquee {
@@ -337,14 +396,27 @@ struct Drag {
     serif_face: bool,
     previous_points: Vec<usize>,
     previous_grips: Vec<CurveTarget>,
-    toggle_on_click: Option<usize>,
+    toggle_on_click: Vec<usize>,
     /// Anchors that lose their handles if this press stays a click.
     retract: Option<Vec<usize>>,
     fillet: Option<(usize, f64)>,
     falloff: Option<falloff::Falloff>,
 }
+fn edge_anchors(path: &BezPath, k: usize) -> [usize; 2] {
+    let (first, last, joined) = curve::contour(path.elements(), k);
+    [
+        k - 1,
+        if k > last || (joined && k == last) {
+            first
+        } else {
+            k
+        },
+    ]
+}
+
 #[derive(Default)]
 pub struct Editor {
+    pub selection_mode: SelectionMode,
     state: State,
     index: Index,
     undo: Vec<State>,
@@ -400,6 +472,14 @@ pub struct Editor {
     /// The rotation of the current edit.
     turned: Option<shape::Turned>,
     ties: relations::Ties,
+    typing: Option<Box<Typing>>,
+    /// The ornament of a path that is being edited, and one copy in it.
+    chosen: Option<decor::Chosen>,
+    /// An edit of artwork that is open beside this document.
+    bench: Option<Box<bench::Bench>>,
+    /// How the next text is set.
+    letters: Text,
+    letter_size: Option<f64>,
 }
 impl Editor {
     pub fn new(doc: Document) -> Self {
@@ -445,13 +525,22 @@ impl Editor {
         if pen.nodes().len() < 2 || (closed && !pen.can_close()) {
             return None;
         }
+        self.insert_path(&pen.path(closed, None), pen.nodes()[0].point, closed)
+    }
+    /// Turn a freehand stroke into a path. Nearly the same precision on the
+    /// screen at every zoom.
+    pub fn add_freehand(&mut self, stroke: &[Point], z: f64) -> Option<Id> {
+        let (path, closed) = freehand(stroke, 1.6 / z)?;
+        self.insert_path(&path, stroke[0], closed)
+    }
+    fn insert_path(&mut self, path: &BezPath, start: Point, closed: bool) -> Option<Id> {
         self.cancel();
-        let (kind, r) = normalize_path(&pen.path(closed, None))?;
+        let (kind, r) = normalize_path(path)?;
         self.clear_anchors();
         let host = self.host();
         let parent = match host {
             Some(g) => self.frame_of(g),
-            None => self.frame_at(pen.nodes()[0].point),
+            None => self.frame_at(start),
         };
         let mut item = Item::new(kind, r - self.index.offset(self.doc(), parent), INK);
         item.parent = parent;
@@ -538,8 +627,32 @@ impl Editor {
             .contains(&t.anchor);
         Some((t.mode, t.handle(), locked))
     }
+    fn edge_selected(&self, path: &BezPath, k: usize) -> bool {
+        edge_anchors(path, k)
+            .iter()
+            .all(|i| self.points.binary_search(i).is_ok())
+    }
+    /// Highlight the spans whose two endpoints are selected.
+    pub fn selected_edges(&self) -> Option<BezPath> {
+        if self.selection_mode != SelectionMode::Edge || self.points.len() < 2 {
+            return None;
+        }
+        let path = &self.eval(self.curve_id()?).path;
+        let mut spans = BezPath::new();
+        for &start in &self.points {
+            let k = start + 1;
+            if let Some(seg) = path.get_seg(k)
+                && self.edge_selected(path, k)
+            {
+                spans.move_to(seg.start());
+                spans.push(seg.as_path_el());
+            }
+        }
+        Some(spans)
+    }
     pub fn curve_at(&self, p: Point, z: f64) -> Option<CurveTarget> {
-        curve_hit(&self.eval(self.curve_id()?).path, p, z)
+        self.selection_mode
+            .hit(&self.eval(self.curve_id()?).path, p, z)
     }
     pub fn selected_junctions(&self) -> Vec<Junction> {
         let Some(id) = self.curve_id() else {
@@ -671,6 +784,10 @@ impl Editor {
             let old = i.kind.path(i.rect + offset);
             i.serifs = crate::deform::serif::transfer(&i.serifs, &old, data, 1e-6)
         }
+        if i.skeleton.is_some() {
+            let old = i.kind.path(i.rect);
+            i.rebase_skeleton(&old, &local)
+        }
         i.kind = kind;
         i.g2_locks = locks;
         i.anchor_kinds = kinds;
@@ -678,6 +795,7 @@ impl Editor {
         let before = std::mem::replace(&mut i.rect, r - offset);
         i.carry(before, Affine::IDENTITY);
         i.recipe = recipe;
+        i.text = None;
         if let Some(old_path) = old_world_path
             && old_path.segments().count() != data.segments().count()
         {
@@ -703,6 +821,20 @@ impl Editor {
     }
     pub fn anchors(&self) -> &[usize] {
         &self.points
+    }
+    pub fn select_all_shapes(&mut self) {
+        let ids: Vec<_> = self
+            .doc()
+            .items()
+            .filter(|i| !i.kind.frame() && !self.hidden(i.id))
+            .map(|i| i.id)
+            .collect();
+        self.select(None, false);
+        for id in ids {
+            if !self.selected().contains(&id) {
+                self.select(Some(id), true);
+            }
+        }
     }
     pub fn clear_anchors(&mut self) {
         self.points.clear();
@@ -1022,7 +1154,11 @@ impl Editor {
             self.state.selection = id.into_iter().collect();
             self.enter_copy();
             hit = self.curve_at(p, z);
-            if hit.is_none() && id.is_some() && !extend {
+            if hit.is_none()
+                && id.is_some()
+                && !extend
+                && self.selection_mode == SelectionMode::Auto
+            {
                 self.begin_face(p, z, before);
                 if let Some(d) = &mut self.drag {
                     d.previous_points = previous;
@@ -1035,7 +1171,10 @@ impl Editor {
         let id = self.curve_id()?;
         self.enter_copy();
         let path = self.eval(id).path.clone();
-        if split && let CurveTarget::Segment(i, t) = target {
+        if self.selection_mode == SelectionMode::Auto
+            && split
+            && let CurveTarget::Segment(i, t) = target
+        {
             self.refresh_symmetry();
             let (result, i) = self.split_twins(&path, i, t)?;
             if !self.replace_curve(id, &result) {
@@ -1075,11 +1214,11 @@ impl Editor {
             }
             return Some(target);
         }
-        let mut toggle = None;
+        let mut toggle = vec![];
         if let CurveTarget::Anchor(i) = target {
             if self.points.contains(&i) {
                 if extend {
-                    toggle = Some(i)
+                    toggle.push(i)
                 }
             } else {
                 if !extend {
@@ -1091,14 +1230,29 @@ impl Editor {
         } else if let CurveTarget::Segment(k, _) = target
             && !independent
         {
-            let (first, last, joined) = curve::contour(path.elements(), k);
-            let end = if k > last || (joined && k == last) {
-                first
+            let edges = self.selection_mode == SelectionMode::Edge;
+            let edge = edge_anchors(&path, k);
+            if edges && self.edge_selected(&path, k) {
+                if extend {
+                    // Keep the ends that other selected edges still need.
+                    let kept: Vec<_> = (1..path.elements().len())
+                        .filter(|&i| i != k && path.get_seg(i).is_some())
+                        .filter(|&i| self.edge_selected(&path, i))
+                        .flat_map(|i| edge_anchors(&path, i))
+                        .collect();
+                    toggle.extend(edge.iter().filter(|i| !kept.contains(i)));
+                    if toggle.is_empty() {
+                        toggle.extend(edge)
+                    }
+                }
             } else {
-                k
-            };
-            self.points = vec![k - 1, end];
-            self.points.sort_unstable();
+                if !(edges && extend) {
+                    self.points.clear()
+                }
+                self.points.extend(edge);
+                self.points.sort_unstable();
+                self.points.dedup();
+            }
         } else {
             self.points.clear()
         }
@@ -1148,12 +1302,13 @@ impl Editor {
         Arc::make_mut(&mut self.state.doc.items[self.index.slots[&id]])
     }
     fn rebuild(&mut self) {
-        let blobs = std::mem::take(&mut self.index.blobs);
-        self.index = Index::reusing(self.doc(), blobs)
+        let old = std::mem::take(&mut self.index);
+        self.index = Index::reusing(self.doc(), old)
     }
     fn commit(&mut self, before: State) {
         let turned = self.turned.take();
         self.state.doc.prune_groups();
+        self.state.doc.prune_brushes();
         let mut same = before.doc == self.state.doc;
         let mut followed = false;
         if !same && !(before.doc.relations.is_empty() && self.state.doc.relations.is_empty()) {
@@ -1256,17 +1411,19 @@ impl Editor {
                 .reduce(|a, b| a.union(b))
         }
     }
+    /// A mask stands for everything that it clips. Hidden parts do not count
+    /// beside visible ones.
+    fn bounds_of(&self, all: &[Id]) -> Option<Rect> {
+        let any = all.iter().any(|&id| !self.hidden(id));
+        all.iter()
+            .filter(|&&id| !any || !self.hidden(id))
+            .filter(|&&id| self.masked_by(id).is_none_or(|m| !all.contains(&m)))
+            .map(|&id| self.eval(id).rect)
+            .reduce(|a, b| a.union(b))
+    }
     pub fn bounds(&self, selection: bool) -> Option<Rect> {
         if selection {
-            // A selected mask stands for everything that it clips. Hidden parts
-            // of a selection do not count beside visible ones.
-            let all = self.selected();
-            let any = all.iter().any(|&id| !self.hidden(id));
-            all.iter()
-                .filter(|&&id| !any || !self.hidden(id))
-                .filter(|&&id| self.masked_by(id).is_none_or(|m| !all.contains(&m)))
-                .map(|&id| self.eval(id).rect)
-                .reduce(|a, b| a.union(b))
+            self.bounds_of(self.selected())
         } else {
             self.index
                 .cache
@@ -1410,8 +1567,11 @@ impl Editor {
             .filter(|_| anchors)
             .and_then(|id| self.falloff(&self.eval(id).path, &self.points));
         // Only a marquee may start without a selection.
-        let empty = matches!(mode, Gesture::Marquee(_) | Gesture::SerifMarquee(_))
-            .then(|| Rect::from_points(start, start));
+        let empty = matches!(
+            mode,
+            Gesture::Marquee(_) | Gesture::SerifMarquee(_) | Gesture::Anchor(_)
+        )
+        .then(|| Rect::from_points(start, start));
         if let Some(bounds) = self.bounds(true).or(empty) {
             self.drag = Some(Drag {
                 start,
@@ -1421,7 +1581,7 @@ impl Editor {
                 serif_face: false,
                 previous_points: self.points.clone(),
                 previous_grips: self.grips.clone(),
-                toggle_on_click: None,
+                toggle_on_click: vec![],
                 retract: None,
                 magnets: Default::default(),
                 before,
@@ -1432,10 +1592,18 @@ impl Editor {
         }
     }
     pub fn begin_scrub(&mut self, f: Field, v: f64) {
+        self.finish_typing();
         if f == Field::Points {
             self.begin_points()
         }
         self.begin(Point::ZERO, Gesture::Scrub(f, v), self.state.clone())
+    }
+    /// The number that is being scrubbed.
+    pub fn scrubbing(&self) -> Option<Field> {
+        match self.drag.as_ref().map(|d| &d.mode) {
+            Some(Gesture::Scrub(f, _)) => Some(*f),
+            _ => None,
+        }
     }
     pub fn in_combination(&self, id: Id) -> bool {
         self.effects().iter().any(|fx| fx.sources.contains(&id))
@@ -1515,7 +1683,9 @@ impl Editor {
         self.cancel();
         self.clear_anchors();
         let before = self.state.clone();
-        if let Some(h) = self.handle_at(p, z) {
+        if self.selection_mode != SelectionMode::Face
+            && let Some(h) = self.handle_at(p, z)
+        {
             if let Handle::Round(k) = h {
                 self.edit_radial_corner(Some(k));
             }
@@ -1582,6 +1752,11 @@ impl Editor {
                     }
                 }
                 let e = self.eval(id);
+                if e.ornaments(item)
+                    .any(|b| b.bounds.overlaps(area) && meets(&b.path, area, b.line.is_none()))
+                {
+                    return true;
+                }
                 if e.merged.is_some() && item.fill.is_some() && meets(e.outline(), area, true) {
                     return true;
                 }
@@ -1668,7 +1843,7 @@ impl Editor {
         let r = d.bounds;
         let mut delta = p - d.start;
         if delta.hypot() > 1e-8 {
-            d.toggle_on_click = None
+            d.toggle_on_click.clear()
         }
         if let Gesture::Tangent(t, _) = &d.mode
             && !t.still(delta)
@@ -1686,19 +1861,31 @@ impl Editor {
             self.points = baseline.clone();
             self.grips = grips.clone();
             if let Some(id) = self.curve_id() {
-                let handles = curve_handles(&self.eval(id).path);
-                for h in handles.iter().filter(|_| grips.is_empty()) {
-                    if let CurveTarget::Anchor(k) = h.target
-                        && marquee.contains(h.at)
-                    {
-                        self.points.push(k)
+                let path = &self.index.cache[&id].path;
+                if self.selection_mode == SelectionMode::Edge {
+                    for k in 1..path.elements().len() {
+                        if let Some(seg) = path.get_seg(k)
+                            && marquee.contains(seg.start())
+                            && marquee.contains(seg.end())
+                        {
+                            self.points.extend(edge_anchors(path, k));
+                        }
+                    }
+                } else {
+                    let handles = curve_handles(path);
+                    for h in handles.iter().filter(|_| grips.is_empty()) {
+                        if let CurveTarget::Anchor(k) = h.target
+                            && marquee.contains(h.at)
+                        {
+                            self.points.push(k)
+                        }
                     }
                 }
                 self.points.sort_unstable();
                 self.points.dedup();
                 // Anchors carry their handles, so handles count only without them.
-                if self.points.is_empty() {
-                    for h in handles.iter().filter(|h| h.origin.is_some()) {
+                if self.selection_mode == SelectionMode::Auto && self.points.is_empty() {
+                    for h in curve_handles(path).iter().filter(|h| h.origin.is_some()) {
                         if marquee.contains(h.at) && !self.grips.contains(&h.target) {
                             self.grips.push(h.target)
                         }
@@ -1764,6 +1951,28 @@ impl Editor {
         }
         if let Gesture::Scrub(Field::Points, v) = d.mode {
             self.drag_points(&d.before, v, p.x - d.start.x);
+            self.drag = Some(d);
+            return;
+        }
+        if let Gesture::Anchor(from) = d.mode {
+            let grid_delta = if self.snap && !bypass && grid > 0. {
+                let v = from + delta;
+                Point::new((v.x / grid).round() * grid, (v.y / grid).round() * grid) - from
+            } else {
+                delta
+            };
+            let by = d.magnets.adjust(&[from], delta, grid_delta, shift, bypass);
+            self.state.doc.anchor = Some(from + by);
+            self.drag = Some(d);
+            return;
+        }
+        if let Gesture::Ramp(pull) = &d.mode {
+            self.drag_ramp(pull, delta);
+            self.drag = Some(d);
+            return;
+        }
+        if matches!(d.mode, Gesture::Decor(_)) {
+            self.drag_decor(&mut d, p, shift, grid, bypass);
             self.drag = Some(d);
             return;
         }
@@ -1924,6 +2133,9 @@ impl Editor {
                 | Gesture::Serif(_)
                 | Gesture::WidthSelect(_)
                 | Gesture::Axis(_)
+                | Gesture::Decor(_)
+                | Gesture::Ramp(_)
+                | Gesture::Anchor(_)
                 | Gesture::WidthDrag(_) => unreachable!(),
                 Gesture::Tangent(ref t, ref path) => {
                     self.rewind(id, &d.before.doc);
@@ -1985,7 +2197,7 @@ impl Editor {
                                     path,
                                     &i.serifs,
                                     &self.points,
-                                    [self.points[0], self.points[1]],
+                                    edge_anchors(path, k),
                                     shift,
                                 )
                             }
@@ -2141,7 +2353,7 @@ impl Editor {
             if lead.is_some()
                 || matches!(
                     d.mode,
-                    Gesture::Round(..) | Gesture::Scrub(Field::Fillet(_), _)
+                    Gesture::Move | Gesture::Round(..) | Gesture::Scrub(Field::Fillet(_), _)
                 )
             {
                 self.link(id, &d.before.doc, lead)
@@ -2158,9 +2370,11 @@ impl Editor {
         self.drag = Some(d);
     }
     pub fn cancel(&mut self) {
+        self.finish_typing();
         self.detail = None;
         self.turned = None;
         self.forget_ties();
+        self.links.clear_shift();
         if let Some(d) = self.drag.take() {
             self.state = d.origin.unwrap_or(d.before);
             self.forget_settled();
@@ -2174,7 +2388,11 @@ impl Editor {
     }
     pub fn finish(&mut self) {
         self.finish_drag();
+        self.links.clear_shift();
         if std::mem::take(&mut self.index.draft) {
+            for id in self.index.drafts() {
+                self.index.update(&self.state.doc, id)
+            }
             self.index.refresh_effects(&self.state.doc)
         }
     }
@@ -2252,9 +2470,7 @@ impl Editor {
                 self.points = vec![k]
             }
         }
-        if let Some(k) = d.toggle_on_click {
-            self.points.retain(|&v| v != k)
-        }
+        self.points.retain(|k| !d.toggle_on_click.contains(k));
         if let Some(anchors) = d.retract.take()
             && self.state.doc == d.before.doc
             && let Gesture::Tangent(_, path) = &d.mode
@@ -2426,6 +2642,13 @@ impl Editor {
         }
     }
     pub fn command(&mut self, cmd: Command) {
+        if let Command::Set(f, v) = cmd
+            && f.letters()
+            && (self.typing.is_some() || self.selected().is_empty())
+        {
+            self.set_letter_number(f, v);
+            return;
+        }
         self.cancel();
         if let Command::Set(f @ (Field::HandleAngle | Field::HandleLength), v) = cmd {
             self.set_handles(f, v);
