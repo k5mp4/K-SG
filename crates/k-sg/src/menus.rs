@@ -265,7 +265,9 @@ impl Studio {
             return;
         }
         self.focus.focus(w);
-        self.open_context_menu(p, e.modifiers.shift);
+        self.settle_rename();
+        let named = self.choose_named(p, w);
+        self.open_context_menu(p, e.modifiers.shift || named);
         cx.notify();
     }
     pub(crate) fn open_context_menu(&mut self, window_pos: Point, shift: bool) {

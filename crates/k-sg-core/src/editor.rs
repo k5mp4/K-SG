@@ -1591,6 +1591,17 @@ impl Editor {
             })
         }
     }
+    /// The handle around the selection that is being pulled.
+    pub fn pulling(&self) -> Option<Handle> {
+        match self.drag.as_ref()?.mode {
+            Gesture::Handle(h, _) => Some(h),
+            _ => None,
+        }
+    }
+    /// Whether the current drag moves whole shapes.
+    pub fn moving(&self) -> bool {
+        matches!(&self.drag, Some(d) if matches!(d.mode, Gesture::Move))
+    }
     pub fn begin_scrub(&mut self, f: Field, v: f64) {
         self.finish_typing();
         if f == Field::Points {
@@ -1728,6 +1739,18 @@ impl Editor {
         if !shift && hit.is_some() {
             self.begin_face(p, z, before);
         }
+    }
+    /// Take a frame by its name, which lies outside of its area. Like a press on
+    /// a selected frame, so follow with drag_copy to move a copy instead.
+    pub fn press_frame(&mut self, id: Id, p: Point, z: f64) {
+        self.cancel();
+        self.clear_anchors();
+        if self.hidden(id) || !self.item(id).kind.frame() {
+            return;
+        }
+        let before = self.state.clone();
+        self.select(Some(id), false);
+        self.begin_face(p, z, before)
     }
     fn begin_face(&mut self, p: Point, z: f64, before: State) {
         self.begin(p, Gesture::Move, before);

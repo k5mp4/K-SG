@@ -1,0 +1,90 @@
+title カーソルの形とフレームの名前
+open deform.svg
+desktop
+try 青い四角をクリックで選び、角にポインターを重ねます。矢印の向きが、大きさを変えられる方向です。角の少し外では、回転の形に変わります。
+try 図形の上では移動、`Alt`では複製、`Shift`では追加か解除の印が付きます。
+try `A`で Direct selection に切り替えます。白い矢印になり、点、辺、ハンドルに重ねるとそれぞれの印が付きます。
+try `P`、`N`、`T`、`R`、`W`、`Shift+S`、`Shift+M`を順に押します。ツールごとに形が変わります。
+try `V`に戻り、左上のフレームの名前をドラッグします。フレームが中の図形ごと動きます。`Alt`を押すと複製になります。どちらも`Esc`で取り消せます。
+try フレームの名前をダブルクリックして、新しい名前を入力します。`Enter`か別の場所のクリックで確定し、`Esc`で元の名前に戻ります。
+demo
+step 1
+say 角では、大きさを変えられる方向の矢印になります
+click 210 180
+move 80 90
+shot 1-scale
+move 340 90
+shot 2-scale-other
+down 340 90
+drag 380 60
+shot 3-scaling
+up
+key ctrl-z
+move 352 78
+shot 4-turn
+step 2
+say 図形の上では移動、Alt では複製の印が付きます
+move 210 180
+shot 5-move
+hold alt
+move 215 184
+shot 6-copy
+hold none
+step 3
+say Direct selection は白い矢印です。点や辺で印が変わります
+key a
+click 600 200
+move 760 330
+shot 7-direct
+move 520 90
+shot 8-point
+move 565 90
+shot 9-edge
+step 4
+say ツールごとに形が変わります
+key p
+move 400 330
+shot 10-pen
+key escape
+key r
+move 404 330
+shot 11-rectangle
+key escape
+key t
+move 400 332
+shot 12-text
+key escape
+step 5
+say フレームの名前をつかむと、中の図形ごと動きます
+key v
+move 30 -18
+shot 13-name
+down 30 -18
+drag 90 22
+shot 14-name-drag
+key escape
+up
+expect unchanged
+hold alt
+down 30 -18
+drag 130 82
+shot 15-name-copy
+up
+hold none
+expect shapes 10
+key ctrl-z
+expect unchanged
+step 6
+say ダブルクリックで、その場で名前を変えられます
+double 30 -18
+shot 16-rename
+type キービジュアル A案
+shot 17-typed
+key enter
+shot 18-renamed
+key ctrl-z
+expect unchanged
+theme
+move 340 90
+shot 19-dark
+theme

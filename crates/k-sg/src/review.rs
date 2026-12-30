@@ -1817,14 +1817,14 @@ impl Studio {
                 y += 38.
             }
         }
-        if self.turn_cursor(w).is_some() {
-            return;
-        }
         let pointer = self.review.as_ref().filter(|r| r.playing);
         let Some((p, pressed)) = pointer.and_then(|r| r.pointer) else {
             return;
         };
-        paint_arrow(w, pt(self.window_position(p)), pressed)
+        // A demo marks the press by its color. Pictures show the real thing.
+        let marked = pressed && self.review.as_ref().is_some_and(|r| !r.capture);
+        self.pointer(w)
+            .paint(w, pt(self.window_position(p)), marked)
     }
     pub(crate) fn review_card(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let r = self.review.as_ref()?;

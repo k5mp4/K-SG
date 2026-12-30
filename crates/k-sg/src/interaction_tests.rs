@@ -1782,6 +1782,199 @@ fn panel_events(view: &gpui::Entity<Studio>, w: &mut Window, cx: &mut App) {
     })
 }
 
+/// Names of frames are taken like the frames themselves, and typed in place.
+fn name_events(view: &gpui::Entity<Studio>, w: &mut Window, cx: &mut App) {
+    use crate::cursors::{Badge, Pointer};
+    use gpui::EntityInputHandler;
+    let frame = view.update(cx, |s, _| {
+        s.abort();
+        s.editor = Editor::new(Document::sample());
+        s.tool = Tool::Select;
+        s.sync_panels(None);
+        s.fit(false);
+        let mut all = s.editor.doc().items();
+        all.find(|i| i.kind.frame()).unwrap().id
+    });
+    let before = view.read(cx).editor.doc().clone();
+    let home = view.read(cx).editor.eval(frame).rect;
+    let spot = |cx: &App| {
+        let s = view.read(cx);
+        s.on_window(s.editor.eval(frame).rect.origin()) + Vec2::new(30., -15.)
+    };
+    let to = |p: Point| point(px(p.x as f32), px(p.y as f32));
+    let down = |p: Point, count: usize, m: Modifiers, w: &mut Window, cx: &mut App| {
+        let e = MouseDownEvent {
+            button: MouseButton::Left,
+            position: to(p),
+            click_count: count,
+            modifiers: m,
+            ..Default::default()
+        };
+        view.update(cx, |s, cx| s.down(&e, w, cx))
+    };
+    let motion = |p: Point, m: Modifiers, w: &mut Window, cx: &mut App| {
+        let e = MouseMoveEvent {
+            position: to(p),
+            pressed_button: None,
+            modifiers: m,
+        };
+        view.update(cx, |s, cx| s.motion(&e, w, cx))
+    };
+    let up = |p: Point, w: &mut Window, cx: &mut App| {
+        let e = MouseUpEvent {
+            button: MouseButton::Left,
+            position: to(p),
+            click_count: 1,
+            modifiers: Default::default(),
+        };
+        view.update(cx, |s, cx| s.up(&e, w, cx))
+    };
+    let key = |k: &str, w: &mut Window, cx: &mut App| {
+        w.dispatch_keystroke(gpui::Keystroke::parse(k).unwrap(), cx);
+    };
+    let (none, alt) = (Modifiers::default(), Modifiers::alt());
+    let p = spot(cx);
+    let far = p + Vec2::new(60., 40.);
+
+    motion(p, none, w, cx);
+    assert_eq!(view.read(cx).names.hot, Some(frame));
+    assert_eq!(view.read(cx).pointer(w), Pointer::Arrow(Badge::Move));
+    // A click selects, and Escape takes a drag back.
+    down(p, 1, none, w, cx);
+    up(p, w, cx);
+    assert_eq!(view.read(cx).editor.selected(), [frame]);
+    // It still tells what lies there, before the mouse moves again.
+    assert_eq!(view.read(cx).pointer(w), Pointer::Arrow(Badge::Move));
+    down(p, 1, none, w, cx);
+    motion(far, none, w, cx);
+    assert_ne!(*view.read(cx).editor.doc(), before);
+    key("escape", w, cx);
+    up(far, w, cx);
+    assert_eq!(*view.read(cx).editor.doc(), before);
+    down(p, 1, none, w, cx);
+    motion(far, none, w, cx);
+    up(far, w, cx);
+    assert_ne!(view.read(cx).editor.eval(frame).rect, home);
+    key("ctrl-z", w, cx);
+    assert_eq!(*view.read(cx).editor.doc(), before);
+    down(p, 1, alt, w, cx);
+    motion(far, alt, w, cx);
+    assert_eq!(view.read(cx).pointer(w), Pointer::Copy);
+    up(far, w, cx);
+    let frames = |cx: &App| {
+        let all = view.read(cx).editor.doc().items();
+        all.filter(|i| i.kind.frame()).count()
+    };
+    assert_eq!(frames(cx), 2);
+    key("ctrl-z", w, cx);
+    assert_eq!(*view.read(cx).editor.doc(), before);
+
+    // Two clicks offer the old name. Typing replaces it, arrows edit it.
+    let name = |cx: &App| view.read(cx).editor.item(frame).name.clone();
+    let old = name(cx);
+    let open = |w: &mut Window, cx: &mut App| {
+        for count in [1, 2] {
+            down(p, count, none, w, cx);
+            up(p, w, cx)
+        }
+        assert_eq!(view.read(cx).typed_frame(), Some(frame));
+    };
+    open(w, cx);
+    assert_eq!(view.read(cx).rename.as_ref().unwrap().text, old);
+    view.update(cx, |s, cx| {
+        s.replace_and_mark_text_in_range(None, "あん", None, w, cx);
+        assert_eq!(s.marked_text_range(w, cx), Some(0..2));
+        s.replace_text_in_range(None, "案A", w, cx);
+        // The candidates appear beside the name.
+        let area = Bounds::default();
+        let at = s.bounds_for_range(0..0, area, w, cx).unwrap();
+        assert!(s.view.contains(pt(at.origin)))
+    });
+    key("left", w, cx);
+    view.update(cx, |s, cx| s.replace_text_in_range(None, "の", w, cx));
+    key("enter", w, cx);
+    assert_eq!(name(cx), "案のA");
+    key("ctrl-z", w, cx);
+    assert_eq!(name(cx), old);
+    // Escape keeps the old name, a click elsewhere the new one.
+    open(w, cx);
+    view.update(cx, |s, cx| s.replace_text_in_range(None, "x", w, cx));
+    key("escape", w, cx);
+    assert_eq!(*view.read(cx).editor.doc(), before);
+    open(w, cx);
+    view.update(cx, |s, cx| s.replace_text_in_range(None, "y", w, cx));
+    let blank = {
+        let s = view.read(cx);
+        s.on_window(home.origin()) + Vec2::new(6., 40.)
+    };
+    down(blank, 1, none, w, cx);
+    up(blank, w, cx);
+    assert_eq!(name(cx), "y");
+    assert!(view.read(cx).rename.is_none());
+    key("ctrl-z", w, cx);
+
+    // Each tool has its own pointer, and the corners tell their direction.
+    view.update(cx, |s, _| s.editor.select(Some(frame), false));
+    let corners = {
+        let s = view.read(cx);
+        k_sg_core::corners(home).map(|c| s.on_window(c))
+    };
+    for (k, at) in corners.into_iter().enumerate() {
+        let angle = if k % 2 == 0 { 45 } else { 135 };
+        motion(at, none, w, cx);
+        assert_eq!(view.read(cx).pointer(w), Pointer::Slide(angle));
+        down(at, 1, none, w, cx);
+        motion(at + Vec2::new(9., 5.), none, w, cx);
+        assert_eq!(view.read(cx).pointer(w), Pointer::Slide(angle));
+        key("escape", w, cx);
+        up(at, w, cx)
+    }
+    let mut seen = vec![];
+    motion(blank, none, w, cx);
+    view.update(cx, |s, _| s.editor.select(None, false));
+    for tool in [
+        Tool::Select,
+        Tool::Direct,
+        Tool::Build,
+        Tool::Pivot,
+        Tool::Serif,
+        Tool::Width,
+        Tool::Ornament,
+        Tool::Pan,
+        Tool::Pen,
+        Tool::Pencil,
+        Tool::Text,
+        Tool::Frame,
+        Tool::Rect,
+        Tool::Ellipse,
+        Tool::Radial,
+        Tool::Super,
+    ] {
+        view.update(cx, |s, cx| {
+            s.act(Action::Tool(tool), w, cx);
+            seen.push(s.pointer(w))
+        })
+    }
+    assert_eq!(seen[1], Pointer::Hollow(Badge::None));
+    for (k, p) in seen.iter().enumerate() {
+        assert!(!seen[..k].contains(p), "{p:?} belongs to two tools")
+    }
+    view.update(cx, |s, cx| s.act(Action::Tool(Tool::Select), w, cx));
+
+    // The window shows it instead of the arrow of GPUI, until it is dropped.
+    #[cfg(windows)]
+    {
+        use crate::cursors::native;
+        let scale = w.scale_factor();
+        let p = Pointer::Hollow(Badge::None);
+        crate::cursors::install();
+        native::show(Some((p, scale)));
+        assert!(native::answers(p, scale));
+        native::show(None);
+        assert!(!native::answers(p, scale))
+    }
+}
+
 #[test]
 #[ignore = "opens a GPUI test window on a graphical desktop"]
 fn captured_motion_outside_window() {
@@ -1829,6 +2022,7 @@ fn captured_motion_outside_window() {
                     tie_events(&test, w, cx);
                     lift_events(&test, w, cx);
                     panel_events(&test, w, cx);
+                    name_events(&test, w, cx);
                     passed.store(true, Ordering::Relaxed);
                     cx.quit()
                 })

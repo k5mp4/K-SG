@@ -1,4 +1,5 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+mod cursors;
 mod files;
 mod icons;
 #[cfg(windows)]
@@ -14,6 +15,7 @@ mod library;
 mod lift;
 mod measure;
 mod menus;
+mod names;
 mod ornament_panel;
 mod ornaments;
 mod paint;
@@ -311,6 +313,9 @@ struct Studio {
     /// Press on a numeric relation badge, until it turns into a scrub drag or click-to-type.
     badge_scrub: Option<(Id, f64, f64)>,
     cursor: Point,
+    /// The system pointer shows what a press on the canvas would do.
+    steering: bool,
+    names: names::Names,
     hover: Option<Id>,
     hot: Option<Handle>,
     note: String,
@@ -373,11 +378,13 @@ impl Studio {
         #[cfg(windows)]
         if w.is_window_active() {
             ime::install();
+            cursors::install();
         }
         cx.observe_window_activation(w, |s, w, cx| {
             #[cfg(windows)]
             if w.is_window_active() {
                 ime::install();
+                cursors::install();
             }
             if !w.is_window_active() && !s.scripted() {
                 s.space = false;
@@ -409,6 +416,8 @@ impl Studio {
             scrub: None,
             badge_scrub: None,
             cursor: Point::ZERO,
+            steering: false,
+            names: Default::default(),
             hover: None,
             hot: None,
             note: String::new(),
@@ -447,6 +456,7 @@ impl Studio {
     fn abort(&mut self) {
         self.menus.close();
         self.letters.selecting = false;
+        self.names = Default::default();
         self.editor.cancel();
         self.ornaments.pull = None;
         self.ornaments.stroke.clear();
@@ -674,6 +684,7 @@ impl Studio {
         true
     }
     fn act(&mut self, a: Action, w: &mut Window, cx: &mut Context<Self>) {
+        self.settle_rename();
         // Files contain the document, never only the artwork of a brush.
         if matches!(
             a,
@@ -1276,11 +1287,7 @@ impl Studio {
             }
             Action::Fit(selection) => self.fit_smoothly(selection),
 
-            Action::Rename => {
-                if self.editor.primary().is_some() {
-                    self.rename = Some(Default::default())
-                }
-            }
+            Action::Rename => self.begin_rename(),
         }
         // Some actions renumber the anchors.
         if matches!(self.target, Some(CurveTarget::Anchor(k)) if !self.editor.anchors().contains(&k))
@@ -1508,6 +1515,21 @@ impl Studio {
                 }
                 "backspace" => {
                     name.pop();
+                }
+                _ if !ctrl && name.key(key, e.keystroke.modifiers.shift) => (),
+                "a" if ctrl => name.choose_all(),
+                "c" | "x" if ctrl && !name.chosen().is_empty() => {
+                    let text = name.text[name.chosen()].to_owned();
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                    if key == "x" {
+                        name.pop()
+                    }
+                }
+                "v" if ctrl => {
+                    if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
+                        name.put(&text, false);
+                        name.shorten(120)
+                    }
                 }
                 // Characters go on to the input method.
                 _ if !ctrl => return,
@@ -1935,6 +1957,15 @@ impl Studio {
         self.note.clear();
         self.hex = None;
         self.number = None;
+        if self.press_name_field(e, w) {
+            cx.notify();
+            return;
+        }
+        if self.rename.as_ref().is_some_and(|n| !n.marked().is_empty()) {
+            // The letters stay, and must not come again.
+            cx.spawn(async |_, _| ime::cancel()).detach()
+        }
+        self.settle_rename();
         self.rename = None;
         let free = self.free();
         self.editor.guide_view = Some(Rect::from_points(
@@ -1987,6 +2018,8 @@ impl Studio {
         {
             self.hover = None;
             self.curve_hover = None
+        } else if self.press_name(e, w) {
+            // The frame follows, or its name is typed.
         } else if self.tool == Tool::Build {
             let started = !e.modifiers.shift
                 && match self
@@ -2122,7 +2155,7 @@ impl Studio {
 
         cx.notify()
     }
-    fn motion(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn motion(&mut self, e: &MouseMoveEvent, w: &mut Window, cx: &mut Context<Self>) {
         if self.variations.is_some() {
             return;
         }
@@ -2151,6 +2184,12 @@ impl Studio {
             cx.notify();
             return;
         }
+        if self.names.selecting {
+            self.cursor = self.world(p);
+            self.pull_name(p, true, w);
+            cx.notify();
+            return;
+        }
         if !self.on_canvas(p)
             && self.pan.is_none()
             && !self.editor.dragging()
@@ -2160,12 +2199,14 @@ impl Studio {
             // The highlighted part and the direction of O follow the pointer, so
             // let it leave. A transform may also start while it is outside.
             self.cursor = self.world(p);
-            if self.hover.take().is_some() || self.hot.take().is_some() || crossings {
+            let named = self.names.hot.take().is_some();
+            if self.hover.take().is_some() || self.hot.take().is_some() || crossings || named {
                 cx.notify()
             }
             return;
         }
         self.cursor = self.world(p);
+        self.hover_name(p, e.modifiers, w);
         if let Some((start, cam)) = self.pan {
             self.camera.center = cam.center - (p - start) / cam.zoom
         } else if self.pen.pressing() {
@@ -2208,6 +2249,9 @@ impl Studio {
                 .editor
                 .curve_at(self.cursor, self.camera.zoom)
                 .filter(|target| !matches!(target, CurveTarget::Segment(..)));
+        } else if let Some(id) = self.names.hot {
+            self.hot = None;
+            self.hover = Some(id)
         } else if self.tool == Tool::Direct {
             self.curve_hover = if self.editor.selection_mode != SelectionMode::Auto {
                 self.editor.curve_at(self.cursor, self.camera.zoom)
@@ -2263,7 +2307,21 @@ impl Studio {
         }
         cx.notify()
     }
-    fn up(&mut self, e: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn up(&mut self, e: &MouseUpEvent, w: &mut Window, cx: &mut Context<Self>) {
+        self.let_go(e, cx);
+        if self.editor.dragging() || self.pan.is_some() {
+            return;
+        }
+        // The press forgot what lies under the pointer. Without this, the
+        // pointer would not tell it until the mouse moves again.
+        let rest = MouseMoveEvent {
+            position: e.position,
+            pressed_button: None,
+            modifiers: e.modifiers,
+        };
+        self.motion(&rest, w, cx)
+    }
+    fn let_go(&mut self, e: &MouseUpEvent, cx: &mut Context<Self>) {
         if self.variations.is_some() {
             return;
         }
@@ -2305,6 +2363,7 @@ impl Studio {
             return;
         }
         self.letters.selecting = false;
+        self.names.selecting = false;
         self.pen.release();
         if let Some((handle, _)) = self.pairing.take() {
             // Canceling the press brings the previous selection back.
@@ -2380,7 +2439,7 @@ impl Studio {
             cx.notify()
         } else if matches!(
             self.tool,
-            Tool::Build | Tool::Pivot | Tool::Serif | Tool::Width
+            Tool::Direct | Tool::Build | Tool::Pivot | Tool::Serif | Tool::Width
         ) {
             cx.notify()
         }

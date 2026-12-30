@@ -800,7 +800,7 @@ impl Studio {
         for (n, p) in self.ornaments.library.known.profiles.iter().enumerate() {
             let naming = self.ornaments.naming == Some(Naming::Profile(n));
             let name = match &self.rename {
-                Some(e) if naming => format!("{}│", e.text),
+                Some(e) if naming => e.shown(),
                 _ => p.name.clone(),
             };
             let small = |cx: &mut Context<Self>, key: &str, a, glyph| {
@@ -1105,7 +1105,7 @@ impl Studio {
             return None;
         }
         let text = |what: Naming, plain: String| match &self.rename {
-            Some(e) if self.ornaments.naming == Some(what) => format!("{}│", e.text),
+            Some(e) if self.ornaments.naming == Some(what) => e.shown(),
             _ => plain,
         };
         let tile = |cx: &mut Context<Self>, name, tip: &str, a| {

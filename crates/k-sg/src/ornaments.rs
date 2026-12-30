@@ -389,22 +389,22 @@ impl Studio {
             None => self.note = "消す装飾を選択してください。図形ごと消すには V を押します".into(),
         }
     }
-    pub(crate) fn ornament_cursor(&self) -> gpui::CursorStyle {
-        use gpui::CursorStyle as C;
+    pub(crate) fn ornament_badge(&self) -> cursors::Badge {
+        use cursors::Badge as B;
         let (q, z) = (self.cursor, self.camera.zoom);
         if self.editor.dragging() {
-            return C::ClosedHand;
+            return B::Move;
         }
         if self.editor.decor_grip_at(q, z).is_some() {
-            return C::PointingHand;
+            return B::Handle;
         }
         if self.editor.spot_at(q, z).is_some() {
-            return C::OpenHand;
+            return B::Move;
         }
         if self.adds_here().is_some() {
-            return C::Crosshair;
+            return B::Plus;
         }
-        C::Arrow
+        B::Leaf
     }
     /// Where a press on the path would add a copy or a stop.
     fn adds_here(&self) -> Option<Point> {
