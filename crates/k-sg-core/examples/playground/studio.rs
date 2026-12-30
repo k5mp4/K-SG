@@ -616,8 +616,13 @@ fn overlay(e: &Editor, tool: &str, at: Point, z: f64, shift: bool, alt: bool) ->
         if e.parallel_to().is_some() {
             text += "   Parallel"
         }
+        let slide = e.slide_along();
+        if let Some((_, part)) = &slide {
+            text = format!("Slide  {:.0}%", part * 100.)
+        }
+        let guide = slide.as_ref().map(|s| &s.0).or(e.parallel_to());
         out["transform"] = json!({"text":text,"pivot":point(t.pivot),"axis":t.axis,
-            "arm":t.kind!=Transform::Grab,"parallel":e.parallel_to().map(|p|p.to_svg())});
+            "arm":t.kind!=Transform::Grab,"parallel":guide.map(|p|p.to_svg())});
     }
     let inside = matches!(tool, "edit" | "serif" | "width" | "build");
     if let Some(c) = e.selected_copy().filter(|c| c.entered || inside) {
@@ -838,7 +843,7 @@ pub fn run(e: &mut Editor, args: &Value) -> Result<Value, String> {
         "pressPart" => {
             e.press_part(id, at, z);
         }
-        "slide" => e.toggle_sliding(),
+        "slide" => e.toggle_sliding()?,
         "diagnostics" => {
             let Some(id) = e.curve_id() else {
                 return Ok(Value::Null);

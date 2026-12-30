@@ -910,6 +910,35 @@ fn tension_events(view: &gpui::Entity<Studio>, w: &mut Window, cx: &mut App) {
         view.update(cx, |s, cx| s.up(&e, w, cx))
     };
     let doc = |cx: &App| view.read(cx).editor.doc().clone();
+    // G twice slides a point along the curve, and a click or Escape ends it.
+    let rim = Point::new(300., 150.);
+    motion(rim, w, cx);
+    down(rim, 1, w, cx);
+    up(rim, w, cx);
+    let sliding = |cx: &App| view.read(cx).editor.transforming().and_then(|t| t.sliding);
+    let round = |cx: &App| {
+        let p = view.read(cx).editor.selected_junctions()[0].at;
+        (p.distance(r.center()) - 150.).abs() < 0.1
+    };
+    for confirm in [false, true] {
+        key("g", w, cx);
+        assert_eq!(sliding(cx), Some(false));
+        motion(Point::new(280., 230.), w, cx);
+        assert!(!round(cx));
+        key("g", w, cx);
+        assert_eq!(sliding(cx), Some(true));
+        assert!(round(cx) && doc(cx) != before);
+        if confirm {
+            down(Point::new(280., 230.), 1, w, cx);
+            up(Point::new(280., 230.), w, cx);
+            assert!(sliding(cx).is_none() && doc(cx) != before);
+            key("ctrl-z", w, cx)
+        } else {
+            key("escape", w, cx)
+        }
+        assert_eq!(doc(cx), before);
+        motion(rim, w, cx)
+    }
     // The line of one quarter appears over the curve and stays on the way to it.
     let t = view.read(cx).editor.tunni(1).unwrap();
     let line = t.tips[0].lerp(t.tips[1], 0.5);

@@ -1694,8 +1694,11 @@ impl Studio {
                     if let Some(kind) = transform_key(key) {
                         if kind != now.kind {
                             self.begin_transform(kind)
-                        } else if kind == Transform::Rotate {
-                            self.editor.toggle_sliding()
+                        } else {
+                            self.note.clear();
+                            if let Err(msg) = self.editor.toggle_sliding() {
+                                self.note = msg.into()
+                            }
                         }
                     }
                 }

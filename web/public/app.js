@@ -1149,7 +1149,7 @@ window.onkeydown = (e) => {
     if (key === "t" && tool === "serif") return tilt();
     if (key === "x" || key === "y") call("axis", +(key === "y"));
     else if (kind && kind !== modal) return transform(kind);
-    else if (kind === "Rotate") call("slide");
+    else if (kind === "Rotate" || kind === "Grab") call("slide");
     return sync();
   }
   if (gesture || scrub) return;

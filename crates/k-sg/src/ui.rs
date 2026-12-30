@@ -2350,6 +2350,12 @@ impl Render for Studio {
             "右へドラッグすると離れた図形までつながります   ·   Esc で取り消し"
         } else if let Some(t) = self.editor.transforming() {
             match t.kind {
+                Transform::Grab if t.sliding == Some(true) => {
+                    "両隣のうち近いほうの辺に沿って移動   ·   G で自由に移動   ·   クリックか Enter で確定   ·   Esc で取り消し"
+                }
+                Transform::Grab if t.sliding == Some(false) => {
+                    "G で辺に沿って移動   ·   X か Y で軸を固定   ·   クリックか Enter で確定   ·   Esc で取り消し"
+                }
                 Transform::Grab => {
                     "X か Y で軸を固定   ·   クリックか Enter で確定   ·   Esc か右クリックで取り消し"
                 }

@@ -1,0 +1,57 @@
+title 点を辺に沿って動かす
+open deform.svg
+try 赤い図形をクリックで選び、`A`で Direct selection に切り替えます。角の点をクリックします。
+try `G`を2回押してポインターを動かします。両隣の辺のうち、近いほうの辺に沿って点が動きます。
+try もう一度`G`を押すと自由な移動に戻ります。クリックか`Enter`で確定し、`Esc`で取り消します。
+try 足の先の2点を選んで`G`を2回押すと、両側の辺に沿って長さが変わります。
+try 黄色い楕円の点でも試します。滑らかな点では、輪郭の形をほぼ保ったまま点だけが動きます。
+demo
+step 1
+click 560 200
+key a
+click 610 90
+expect points 1
+step 2
+move 610 90
+key g
+move 575 105
+shot 1-free
+key g
+say G をもう一度押すと、近いほうの辺に沿って動きます
+shot 2-side
+move 625 130
+shot 3-other-side
+step 3
+key g
+shot 4-free-again
+key g
+key enter
+key ctrl-z
+expect unchanged
+step 4
+click 520 270
+hold shift
+click 610 270
+hold none
+expect points 2
+move 565 270
+key g
+key g
+move 575 235
+shot 5-leg
+key escape
+expect unchanged
+step 5
+key v
+click 260 450
+key a
+click 320 450
+expect points 1
+move 320 450
+key g
+key g
+move 300 505
+shot 6-smooth
+key enter
+key ctrl-z
+expect unchanged

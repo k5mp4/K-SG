@@ -735,8 +735,7 @@ impl Editor {
         match self.transforming().and_then(|t| t.sliding) {
             Some(true) => return Ok(()),
             Some(false) => {
-                self.toggle_sliding();
-                return Ok(());
+                return self.toggle_sliding();
             }
             None => self.cancel(),
         }

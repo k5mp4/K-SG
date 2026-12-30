@@ -1,5 +1,6 @@
 //! Selected Bézier handles, and moving, stretching or rotating them without a
 //! held button.
+use super::slide::Slide;
 use super::*;
 use crate::slant::Slant;
 use std::collections::BTreeSet;
@@ -30,7 +31,9 @@ pub(super) struct Modal {
     snap: bool,
     /// The end of a stroke, whose corners can slide along its sides.
     slant: Option<Slant>,
-    sliding: bool,
+    /// The outline beside moving anchors, which they can slide along.
+    rails: Option<Slide>,
+    pub sliding: bool,
     /// The direction of the side that turns, and other ends of the same shape
     /// to become parallel to.
     chord: Vec2,
@@ -50,7 +53,7 @@ pub struct Transforming {
     /// Radians, clockwise on the screen.
     pub angle: f64,
     /// Whether the corners slide along the sides of a stroke while its end
-    /// turns. None if that is not possible.
+    /// turns, or moving anchors along the outline. None if that is not possible.
     pub sliding: Option<bool>,
 }
 /// Handles of one path, as long as its structure stays the same.
@@ -90,6 +93,7 @@ impl Modal {
             from: None,
             snap: false,
             slant: None,
+            rails: None,
             sliding: false,
             chord: Vec2::ZERO,
             others: vec![],
@@ -171,7 +175,7 @@ impl Modal {
             delta,
             factor,
             angle,
-            sliding: slant.map(|_| self.sliding),
+            sliding: (slant.is_some() || self.rails.is_some()).then_some(self.sliding),
         }
     }
 }
@@ -350,6 +354,9 @@ impl Editor {
             modal.attract(s.chord(), others)
         }
         modal.slide(slant, stroke);
+        if modal.moves_anchors() {
+            modal.rails = Slide::new(&modal.path, &self.points)
+        }
         modal.follow(p, false, false);
         self.other_end = None;
         self.begin(p, Gesture::Modal(modal), self.state.clone());
@@ -380,6 +387,7 @@ impl Editor {
         if let Gesture::Modal(m) = &mut d.mode
             && m.kind == Transform::Grab
         {
+            m.sliding = false;
             m.axis = (m.axis != Some(axis)).then_some(axis);
             self.drag_modal(&mut d)
         }
@@ -387,19 +395,37 @@ impl Editor {
         self.follow_copies(vec![])
     }
     /// While the end of a stroke turns, change between sliding its corners
-    /// along the sides and turning them around their middle.
-    pub fn toggle_sliding(&mut self) {
+    /// along the sides and turning them around their middle. While anchors move,
+    /// change between sliding them along the outline and moving them freely.
+    pub fn toggle_sliding(&mut self) -> Result<(), &'static str> {
         let Some(mut d) = self.drag.take() else {
-            return;
+            return Ok(());
         };
-        if let Gesture::Modal(m) = &mut d.mode
-            && m.slant.is_some()
-        {
-            m.sliding = !m.sliding;
-            self.drag_modal(&mut d)
+        let mut result = Ok(());
+        if let Gesture::Modal(m) = &mut d.mode {
+            if m.slant.is_some() || m.rails.is_some() {
+                m.sliding = !m.sliding;
+                m.axis = None;
+                self.drag_modal(&mut d)
+            } else if m.moves_anchors() {
+                result = Err("隣の点もすべて選択されているため、辺に沿って動かせません")
+            } else if m.kind == Transform::Grab {
+                result = Err("辺に沿って動かせるのは、A で選択した点だけです")
+            }
         }
         self.drag = Some(d);
-        self.follow_copies(vec![])
+        self.follow_copies(vec![]);
+        result
+    }
+    /// The parts of the outline that anchors slide along right now, and how much
+    /// of its part the first anchor has gone.
+    pub fn slide_along(&self) -> Option<(BezPath, f64)> {
+        let d = self.drag.as_ref()?;
+        let Gesture::Modal(m) = &d.mode else {
+            return None;
+        };
+        let rails = m.rails.as_ref().filter(|_| m.sliding)?;
+        Some(rails.along(m.pointer - d.start))
     }
     pub(super) fn drag_modal(&mut self, d: &mut Drag) {
         let Gesture::Modal(m) = &d.mode else { return };
@@ -413,6 +439,10 @@ impl Editor {
         let handled = |t: &CurveTarget| curve::handle_anchor(&m.path, *t);
         let mut locks = original.g2_locks.clone();
         let stored = match m.kind {
+            Transform::Grab if state.delta != Vec2::ZERO && m.sliding => {
+                let new = m.rails.as_ref().map(|r| r.apply(state.delta));
+                new.is_some_and(|new| new != m.path && self.replace_with_locks(id, &new, locks))
+            }
             Transform::Grab if state.delta != Vec2::ZERO => {
                 self.grab(id, &m.path, state.delta, locks, d.falloff.as_ref())
             }

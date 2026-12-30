@@ -289,6 +289,22 @@ export default {
   "クリックか `Enter` で確定し、`Esc` か右クリックで取り消します。":
     "Click or press `Enter` to confirm. Press `Esc` or right-click to cancel.",
 
+  "点を辺に沿って動かす": "Slide points along their edges",
+  "赤い図形をクリックで選び、`A`で Direct selection に切り替えます。角の点をクリックします。":
+    "Click the red shape and press `A` for Direct selection. Click a corner point.",
+  "`G`を2回押してポインターを動かします。両隣の辺のうち、近いほうの辺に沿って点が動きます。":
+    "Press `G` twice and move the pointer. The point slides along the closer of the two edges beside it.",
+  "もう一度`G`を押すと自由な移動に戻ります。クリックか`Enter`で確定し、`Esc`で取り消します。":
+    "Press `G` again to move freely. Click or press `Enter` to confirm, or `Esc` to cancel.",
+  "足の先の2点を選んで`G`を2回押すと、両側の辺に沿って長さが変わります。":
+    "Select both points at the end of a leg and press `G` twice. The leg changes its length along its sides.",
+  "黄色い楕円の点でも試します。滑らかな点では、輪郭の形をほぼ保ったまま点だけが動きます。":
+    "Try a point of the yellow ellipse. A smooth point moves while the outline nearly keeps its shape.",
+  "G をもう一度押すと、近いほうの辺に沿って動きます": "Press G again to slide along the closer edge",
+  "隣の点もすべて選択されているため、辺に沿って動かせません":
+    "The neighboring points are all selected too, so there is no edge to slide along",
+  "辺に沿って動かせるのは、A で選択した点だけです": "Only points selected with A can slide along edges",
+
   "ハンドルと点の回転": "Turn handles and points",
   "丸いハンドルをクリックし、`R` を押して、点の周りでポインターを回します。":
     "Click a round handle, press `R`, and move the pointer around its point.",

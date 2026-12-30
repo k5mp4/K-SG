@@ -423,3 +423,159 @@ fn handle_values_release_a_g2_lock_only_when_they_have_to() {
     assert_eq!(e.handle_value().unwrap().0, -160.);
     assert!(e.item(id).g2_locks.is_empty());
 }
+
+fn anchor(e: &Editor, id: Id, k: usize) -> Point {
+    e.eval(id).path.elements()[k].end_point().unwrap()
+}
+/// How far samples of one outline lie from the other.
+fn gap(a: &BezPath, b: &BezPath) -> f64 {
+    use kurbo::{ParamCurve, ParamCurveNearest};
+    let far = |s: kurbo::PathSeg| {
+        (0..=20).map(move |i| s.eval(i as f64 / 20.)).map(|q| {
+            let all = b.segments().map(|s| s.nearest(q, 1e-6).distance_sq);
+            all.fold(f64::INFINITY, f64::min).sqrt()
+        })
+    };
+    a.segments().flat_map(far).fold(0., f64::max)
+}
+
+#[test]
+fn an_anchor_slides_along_the_side_near_the_pointer() {
+    // With and without a line back to the start.
+    for data in ["M100 100H300V200H100Z", "M100 100H300V200H100V100Z"] {
+        let (mut e, id) = curve(data);
+        let before = e.doc().clone();
+        pick(&mut e, p(100., 100.));
+        assert_eq!(e.anchors(), [0]);
+        e.begin_transform(Transform::Grab, p(0., 0.), 1.).unwrap();
+        assert_eq!(e.transforming().unwrap().sliding, Some(false));
+        e.drag_to(p(50., 10.), false, 0.);
+        near(anchor(&e, id, 0) - p(150., 110.), Vec2::ZERO);
+        // The second G works without another movement.
+        e.toggle_sliding().unwrap();
+        near(anchor(&e, id, 0) - p(150., 100.), Vec2::ZERO);
+        assert!((e.slide_along().unwrap().1 - 0.25).abs() < 1e-6);
+        // Always from the start, so the other side is just as close.
+        e.drag_to(p(10., 40.), false, 0.);
+        near(anchor(&e, id, 0) - p(100., 140.), Vec2::ZERO);
+        e.drag_to(p(-50., -30.), false, 0.);
+        near(anchor(&e, id, 0) - p(100., 100.), Vec2::ZERO);
+        // It never reaches the neighbor.
+        e.drag_to(p(900., 0.), false, 0.);
+        near(anchor(&e, id, 0) - p(296., 100.), Vec2::ZERO);
+        // An axis ends the slide, and G begins it again without the axis.
+        e.drag_to(p(50., 10.), false, 0.);
+        e.toggle_axis(1);
+        near(anchor(&e, id, 0) - p(100., 110.), Vec2::ZERO);
+        e.toggle_sliding().unwrap();
+        assert_eq!(e.transforming().unwrap().axis, None);
+        near(anchor(&e, id, 0) - p(150., 100.), Vec2::ZERO);
+        for k in 1..4 {
+            let old = Editor::new(before.clone());
+            near(anchor(&e, id, k) - anchor(&old, id, k), Vec2::ZERO);
+        }
+        e.cancel();
+        assert_eq!(e.doc(), &before);
+        e.begin_transform(Transform::Grab, p(0., 0.), 1.).unwrap();
+        e.toggle_sliding().unwrap();
+        e.drag_to(p(50., 10.), false, 0.);
+        e.finish();
+        assert_ne!(e.doc(), &before);
+        e.undo();
+        assert_eq!(e.doc(), &before);
+    }
+}
+
+#[test]
+fn sliding_on_a_curve_keeps_the_outline() {
+    let (mut e, id) = curve(ARCH);
+    let old = e.eval(id).path.clone();
+    pick(&mut e, p(300., 120.));
+    e.begin_transform(Transform::Grab, p(0., 0.), 1.).unwrap();
+    e.toggle_sliding().unwrap();
+    for x in [-90., -20., 0.5, 30., 120.] {
+        e.drag_to(p(x, 15.), false, 0.);
+        let new = &e.eval(id).path;
+        assert!((anchor(&e, id, 1).x - 300. - x).abs() < 20., "{x}");
+        assert_eq!(new.elements().len(), old.elements().len());
+        // The outline stays, and the anchor is still smooth.
+        // One curve can only cover so much of its neighbor.
+        let most = if x > 100. { 5. } else { 1.5 };
+        assert!(gap(new, &old) < most, "{x}: {}", gap(new, &old));
+        assert!(junctions(new)[0].angle.unwrap() < 0.1);
+    }
+    e.cancel();
+    // Beside a corner, the side that is used keeps its form exactly.
+    let (mut e, id) = curve("M100 100C200 100 300 200 300 300L100 300Z");
+    let old = e.eval(id).path.clone();
+    pick(&mut e, p(300., 300.));
+    e.begin_transform(Transform::Grab, p(0., 0.), 1.).unwrap();
+    e.toggle_sliding().unwrap();
+    e.drag_to(p(-10., -80.), false, 0.);
+    let new = e.eval(id).path.clone();
+    let first = BezPath::from_path_segments(new.segments().take(1));
+    assert!(gap(&first, &old) < 1e-3);
+    assert!(anchor(&e, id, 1).y < 240.);
+}
+
+#[test]
+fn several_anchors_slide_together() {
+    // The end of a bar gets shorter, with a point in its middle.
+    let (mut e, id) = curve("M100 100H400V150V200H100Z");
+    e.press_points(p(400., 100.), 1., false, false, false);
+    e.finish();
+    for y in [150., 200.] {
+        e.press_points(p(400., y), 1., false, false, true);
+        e.finish()
+    }
+    assert_eq!(e.anchors(), [1, 2, 3]);
+    let before = e.doc().clone();
+    e.begin_transform(Transform::Grab, p(0., 0.), 1.).unwrap();
+    e.toggle_sliding().unwrap();
+    e.drag_to(p(-60., 25.), false, 0.);
+    for (k, y) in [(1, 100.), (2, 150.), (3, 200.)] {
+        near(anchor(&e, id, k) - p(340., y), Vec2::ZERO)
+    }
+    e.finish();
+    e.undo();
+    assert_eq!(e.doc(), &before);
+    // Without a neighbor that stays there is nothing to slide along.
+    e.select_all_anchors();
+    e.begin_transform(Transform::Grab, p(0., 0.), 1.).unwrap();
+    assert_eq!(e.transforming().unwrap().sliding, None);
+    assert!(e.toggle_sliding().is_err());
+    e.drag_to(p(5., 5.), false, 0.);
+    near(anchor(&e, id, 0) - p(105., 105.), Vec2::ZERO);
+    e.cancel();
+    // Handles are not on the outline.
+    let (mut e, _) = curve(ARCH);
+    e.select_handles(vec![Control(1, true)]);
+    e.begin_transform(Transform::Grab, p(0., 0.), 1.).unwrap();
+    assert!(e.toggle_sliding().is_err());
+}
+
+#[test]
+fn a_slide_leaves_other_anchors_alone_and_follows_symmetry() {
+    let (mut e, id) = curve("M100 100H300V200H100Z");
+    e.proportional = true;
+    pick(&mut e, p(100., 100.));
+    e.begin_transform(Transform::Grab, p(0., 0.), 1.).unwrap();
+    assert!(e.proportional_drag());
+    e.toggle_sliding().unwrap();
+    assert!(!e.proportional_drag() && e.influence(None).is_none());
+    e.drag_to(p(40., 0.), false, 0.);
+    near(anchor(&e, id, 0) - p(140., 100.), Vec2::ZERO);
+    near(anchor(&e, id, 1) - p(300., 100.), Vec2::ZERO);
+    e.cancel();
+    e.proportional = false;
+    // A trapezoid mirrors the slide on its other side.
+    let (mut e, id) = curve("M150 100H250L300 200H100Z");
+    e.mirror = true;
+    pick(&mut e, p(150., 100.));
+    e.begin_transform(Transform::Grab, p(0., 0.), 1.).unwrap();
+    e.toggle_sliding().unwrap();
+    e.drag_to(p(-20., 40.), false, 0.);
+    let (a, b) = (anchor(&e, id, 0), anchor(&e, id, 1));
+    near(a - p(130., 140.), Vec2::ZERO);
+    near(b - p(270., 140.), Vec2::ZERO);
+}

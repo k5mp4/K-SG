@@ -35,6 +35,7 @@ mod serif;
 pub use serif::{SerifEdge, SerifHandle};
 mod axis;
 mod shape;
+mod slide;
 mod stack;
 pub use stack::Landing;
 mod symmetry;

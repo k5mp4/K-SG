@@ -618,6 +618,7 @@ impl Studio {
             return match (t.kind, t.axis) {
                 (Transform::Rotate, _) => Pointer::turn(q - t.pivot),
                 (Transform::Stretch, _) => Pointer::slide(q - t.pivot),
+                (Transform::Grab, _) if t.sliding == Some(true) => Pointer::Hollow(Badge::Edge),
                 (Transform::Grab, Some(0)) => Pointer::Slide(0),
                 (Transform::Grab, Some(_)) => Pointer::Slide(90),
                 (Transform::Grab, None) => self.arrow(Badge::Move),

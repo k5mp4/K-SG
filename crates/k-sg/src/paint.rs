@@ -1599,10 +1599,15 @@ impl Studio {
             path(w, other, map, Some(3.), 0xef408c);
             text += "   Parallel"
         }
+        if let Some((rails, part)) = self.editor.slide_along() {
+            path(w, &rails, map, Some(3.), 0xef408c);
+            text = format!("Slide  {:.0}%", part * 100.)
+        }
         if !line.elements().is_empty() {
             path(w, &line, |p| p, Some(1.2), ink)
         }
-        let p = end + Vec2::new(16., 14.);
+        // Beside the sign of the pointer, not over it.
+        let p = end + Vec2::new(32., 10.);
         let width = 22. + text.chars().count() as f64 * 6.6;
         w.paint_quad(
             fill(bounds(Rect::from_origin_size(p, (width, 24.))), rgb(ink)).corner_radii(px(5.)),
