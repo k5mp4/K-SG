@@ -1,5 +1,6 @@
 import { renderCanvas } from "./canvas.js";
-import { renderPanels, updateFields, fold } from "./panels.js";
+import { calm, renderPanels, updateFields, fold, refollow, resetLayers } from "./panels.js";
+import { createLift } from "./lift.js";
 import { createReview } from "./review.js";
 import { openFeedback } from "./feedback.js";
 import { createFonts, family, showNames, styleLike, FIRST } from "./fonts.js";
@@ -30,7 +31,8 @@ let width,
   state,
   gesture,
   scrub;
-let tool = "select",
+let mode = 0,
+  tool = "select",
   space = false,
   preview = false,
   grid = true;
@@ -196,7 +198,7 @@ function sync(light = false) {
   // 選んだ文字の書体は、数値や文字を変える前に読んでおく。
   for (const f of text.wanted)
     if (!gone.has(f.join("\n")) && !fonts.busy) loadFont(...f).then(() => sync());
-  details = tool === "edit" ? call("diagnostics", +comb + 2 * Number(joints), 0, 0, scale) : null;
+  details = !mode && tool === "edit" ? call("diagnostics", +comb + 2 * Number(joints), 0, 0, scale) : null;
   const drafting = tool === "pen" && (state.nodes.length || state.restore);
   look = observe();
   const busy = !!typed();
@@ -206,7 +208,7 @@ function sync(light = false) {
   $("finish").disabled = state.nodes.length < 2;
   $("close").disabled = !state.canClose;
   if (gesture || scrub || modal) updateFields(state.studio.fields);
-  else if (!light) renderPanels(state, tool, options);
+  else if (!light && !lift.active) renderPanels(state, tool, options);
   draw();
   typing.show();
   if ((busy || typing.waiting) && document.activeElement === document.body && !review.playing) typing.focus();
@@ -260,8 +262,9 @@ function draw() {
     palette: !$("presets").hidden,
   }))
     $(id).setAttribute("aria-pressed", on);
-  $("current").textContent = preview ? "Preview" : names[tool] || tool;
+  $("current").textContent = preview ? "Preview" : ["", "Vertex", "Edge", "Face"][mode] || names[tool] || tool;
   hint.textContent = t(
+    lift.hint() ||
     notice ||
     (hand()
       ? "ドラッグで表示を移動　·　ホイールで拡大縮小"
@@ -271,6 +274,7 @@ function draw() {
           ? "ポインターを動かして調整　·　Enter で確定　·　Escape で取り消す"
           : gesture || scrub
             ? "放して確定　·　Escape で取り消す"
+            : mode ? "1 で頂点　·　2 で辺　·　3 で面　·　A で自動判別"
             : tool === "select" && !state.bounds
               ? "余白からドラッグで範囲選択　·　Shift で追加"
               : typing.waiting
@@ -374,7 +378,7 @@ function endTyping() {
     readScene();
   }
 }
-function choose(next) {
+function choose(next, selection = 0) {
   if (next !== "text") {
     endTyping();
     picking = false;
@@ -387,6 +391,8 @@ function choose(next) {
   if (next === "build" || next === "pivot") call("builder", next, ...pointer);
   if (next === "pen") call("clear");
   tunni = null;
+  mode = selection;
+  wasm.selection_mode(mode);
   if (next !== "edit") wasm.clear_anchors();
   preview = false;
   tool = next;
@@ -429,7 +435,7 @@ canvas.onpointerdown = (e) => {
     symmetry = plan = null;
     return sync();
   }
-  if (!pan && (tool === "select" || tool === "edit")) {
+  if (!mode && !pan && (tool === "select" || tool === "edit")) {
     for (const [id, , , signs] of state.studio.marks) {
       const index = signs.findIndex(([u, v]) => Math.hypot(u - x, v - y) * z < 11);
       if (index >= 0) {
@@ -449,7 +455,7 @@ canvas.onpointerdown = (e) => {
     const snap = (v) => (state.studio.snap ? Math.round(v / step) * step : v);
     wasm.pen_push(snap(x), snap(y));
   } else if (!pan) {
-    if (twice && tool === "select") {
+    if (!mode && twice && tool === "select") {
       if (call("enter", 0, x, y, z)) return sync();
       const letters = e.altKey || e.shiftKey ? null : enterText("typeOver", 0, x, y, z);
       if (letters === null && state.studio.primary) choose("edit");
@@ -462,7 +468,7 @@ canvas.onpointerdown = (e) => {
       return sync();
     }
     if (tool === "edit" && e.shiftKey && !e.altKey && call("pair", 0, x, y, z)) return sync();
-    const pull = tool === "edit" && !e.altKey && !e.shiftKey && call("tunni", tunni?.[0] || 0, x, y, z);
+    const pull = !mode && tool === "edit" && !e.altKey && !e.shiftKey && call("tunni", tunni?.[0] || 0, x, y, z);
     const active = pull?.[2]
       ? call("pull", pull[0], x, y, z, !!twice)
       : tool === "pivot"
@@ -513,7 +519,7 @@ function hover() {
     return sync(true);
   }
   const before = JSON.stringify([tunni, look]);
-  if (tool === "edit") tunni = held[1] ? null : call("tunni", tunni?.[0] || 0, ...pointer, scale);
+  if (!mode && tool === "edit") tunni = held[1] ? null : call("tunni", tunni?.[0] || 0, ...pointer, scale);
   look = observe();
   if (JSON.stringify([tunni, look]) !== before) draw();
 }
@@ -552,6 +558,8 @@ canvas.onpointerup = (e) => {
   if (gesture?.id !== e.pointerId) return;
   if (!gesture.pan && Math.hypot(e.clientX - gesture.x, e.clientY - gesture.y) < 5)
     lastClick = { time: e.timeStamp, x: e.clientX, y: e.clientY, tool };
+  // 選択中の図形をクリックし直したときも、Layers にその行を見せる。
+  if (lastClick && tool === "select") refollow();
   canvas.onpointermove(e);
   end(true);
 };
@@ -594,6 +602,26 @@ document.addEventListener("pointermove", (e) => {
   placePart(part, e);
 });
 document.addEventListener("pointerup", () => (carry = null));
+/** 左パネルで行を運ぶ。 */
+const lift = createLift({
+  call,
+  draw,
+  blocks: (e) => review.blocks(e) || gesture || scrub || modal,
+  links: () => state.studio.links,
+  /** 運ぶ行が選択に入っていなければ、その行を選ぶ。 */
+  pick(row) {
+    notice = lastClick = cursor = null;
+    if (tool !== "edit" || row.startsWith("g")) choose("select");
+    if (row.startsWith("g")) call("groupLayer", +row.slice(1), 0);
+    else call("layer", +row, 0);
+    sync();
+  },
+  done(text) {
+    if (text) notice = text;
+    sync();
+  },
+  takeOut: (tie, item) => action("takeOut", `${tie} ${item}`),
+});
 function historyStep(redo) {
   // 入力中は、まず入力を1つずつ戻す。
   if (typed()) {
@@ -627,6 +655,9 @@ function discard(apply) {
   dialog.showModal();
 }
 function clear(next) {
+  resetLayers();
+  mode = 0;
+  wasm.selection_mode(0);
   gesture = scrub = modal = null;
   tool = next;
   preview = comb = picking = false;
@@ -770,6 +801,7 @@ function action(op, arg = "", shift = false) {
         const id = op === "showLayers" ? "layers" : "inspector";
         $(id).classList.toggle("open");
         $(id === "layers" ? "inspector" : "layers").classList.remove("open");
+        refollow();
         break;
       }
       case "export":
@@ -786,6 +818,16 @@ function action(op, arg = "", shift = false) {
       case "foldGroup":
         fold("g" + arg);
         break;
+      case "foldTie":
+        fold("r" + arg);
+        break;
+      case "takeOut": {
+        const [tie, item] = arg.split(" ").map(Number);
+        const name = state.studio.links.find((r) => r[0] === tie)?.[2];
+        const shape = state.paths.find((p) => p.id === item)?.name;
+        if (call(op, tie, item) !== undefined) notice = t(`${shape} を ${name} から外しました`);
+        break;
+      }
       case "groupLayer":
         choose("select");
         call(op, +arg, +shift);
@@ -799,6 +841,10 @@ function action(op, arg = "", shift = false) {
         break;
       case "joints":
         joints = !joints;
+        break;
+      case "relationShapes":
+        choose("select");
+        call(op, +arg);
         break;
       case "layer":
         if (tool !== "edit") choose("select");
@@ -1058,6 +1104,11 @@ window.onkeydown = (e) => {
     return;
   }
   if ($("confirm").open) return;
+  if (lift.active) {
+    e.preventDefault();
+    if (key === "escape") lift.cancel();
+    return;
+  }
   if (e.target instanceof HTMLInputElement && e.target.type !== "color") {
     if (e.isComposing || e.keyCode === 229) return;
     if (key === "escape") e.target.value = e.target.defaultValue;
@@ -1163,7 +1214,16 @@ window.onkeydown = (e) => {
     $("rename").focus();
     return $("rename").select();
   }
-  if (key === "2") return fit(true, true);
+  if (/^[123]$/.test(key) && !gesture && !scrub) {
+    lastClick = notice = null;
+    choose(key === "3" ? "select" : "edit", Number(key));
+    return sync();
+  }
+  if (key === "f" && !shift) return fit(true, true);
+  if (key === "home") {
+    e.preventDefault();
+    return fit(false, true);
+  }
   if (key === "o" && tool === "serif" && state.studio.edges.length)
     return action(shift ? "swap" : "flipSerif");
   if (shift && key === "r") return action("pivot");
@@ -1178,7 +1238,7 @@ window.onkeydown = (e) => {
   if (["edit", "serif"].includes(tool) && !preview && "gsr".includes(key))
     return action("transform", { g: "Grab", s: "Stretch", r: "Rotate" }[key]);
   if (tool === "edit" && !preview) {
-    if (key === "a") {
+    if (key === "a" && !mode) {
       wasm.select_all(false);
       return sync();
     }
@@ -1218,7 +1278,6 @@ window.onkeydown = (e) => {
     x: "snap",
     o: shift ? "flipV" : "flipH",
     0: "zoom",
-    1: "fit",
     "+": "plus",
     "=": "plus",
     "-": "minus",
@@ -1235,6 +1294,7 @@ window.onkeyup = (e) => {
 window.onblur = (e) => {
   if (review.blocks(e)) return;
   space = false;
+  lift.cancel();
   end(false);
   endScrub(false);
   endModal(false);
@@ -1294,6 +1354,7 @@ const review = createReview({
     return done;
   },
   cancel() {
+    lift.cancel();
     end(false);
     endModal(false);
     symmetry = plan = lastClick = null;
@@ -1322,6 +1383,8 @@ const review = createReview({
   },
   font: (kind, style) => setFont(FIRST[kind], style),
   action,
+  lift,
+  calm,
   symmetry: (kind) => action("symmetry", kind),
 });
 call("start", sample);

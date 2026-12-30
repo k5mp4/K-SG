@@ -26,6 +26,22 @@ thread_local! {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn selection_mode(mode: u32) {
+    EDITOR.with_borrow_mut(|e| {
+        let next = match mode {
+            1 => SelectionMode::Vertex,
+            2 => SelectionMode::Edge,
+            3 => SelectionMode::Face,
+            _ => SelectionMode::Auto,
+        };
+        if next != e.selection_mode {
+            e.clear_anchors();
+            e.selection_mode = next;
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn begin(
     x: f64,
     y: f64,
@@ -37,7 +53,9 @@ pub extern "C" fn begin(
 ) -> bool {
     EDITOR.with_borrow_mut(|e| {
         let p = Point::new(x, y);
-        if objects {
+        if e.selection_mode == SelectionMode::Face {
+            e.press(p, scale, shift)
+        } else if objects {
             if alt {
                 e.press_copy(p, scale)
             } else if (shift || !e.press_axis(p, scale))
@@ -46,7 +64,11 @@ pub extern "C" fn begin(
             {
                 e.press(p, scale, shift)
             }
-        } else if alt || shift || !e.press_axis(p, scale) && !e.press_round(p, scale) {
+        } else if e.selection_mode != SelectionMode::Auto
+            || alt
+            || shift
+            || !e.press_axis(p, scale) && !e.press_round(p, scale)
+        {
             e.press_points(p, scale, split && !alt, alt, shift);
         }
         e.dragging()
@@ -89,18 +111,7 @@ pub extern "C" fn remove_selected(objects: bool) {
 pub extern "C" fn select_all(objects: bool) {
     EDITOR.with_borrow_mut(|e| {
         if objects {
-            let ids: Vec<_> = e
-                .doc()
-                .items()
-                .filter(|i| !i.kind.frame() && !e.hidden(i.id))
-                .map(|i| i.id)
-                .collect();
-            e.select(None, false);
-            for id in ids {
-                if !e.selected().contains(&id) {
-                    e.select(Some(id), true);
-                }
-            }
+            e.select_all_shapes();
         } else {
             e.select_all_anchors();
         }
@@ -152,6 +163,7 @@ fn scene(e: &Editor, p: &Pen, z: f64, cursor: Point) -> Value {
         .curve_id()
         .into_iter()
         .flat_map(|id| curve_handles(&e.eval(id).path))
+        .filter(|h| e.selection_mode == SelectionMode::Auto || h.origin.is_none())
         .map(|h| {
             let selected = match h.target {
                 CurveTarget::Anchor(k) => e.anchors().contains(&k),
@@ -179,9 +191,10 @@ fn scene(e: &Editor, p: &Pen, z: f64, cursor: Point) -> Value {
     let grips: Vec<_> = e
         .handles(z)
         .into_iter()
+        .filter(|_| e.selection_mode != SelectionMode::Face)
         .map(|(handle, pt)| json!([pt.x, pt.y, format!("{handle:?}")]))
         .collect();
-    json!({"studio":studio::panel(e,z,cursor),"paths":paths,"handles":handles,"undo":e.can_undo(),"redo":e.can_redo(),
+    json!({"edges":e.selected_edges().map(|p|p.to_svg()),"studio":studio::panel(e,z,cursor),"paths":paths,"handles":handles,"undo":e.can_undo(),"redo":e.can_redo(),
         "artwork":e.bounds(false).map(rect),"bounds":e.bounds(true).map(rect),"grips":grips,"box":e.marquee().map(rect),
         "draft":p.path(close,preview).to_svg(),"nodes":nodes,"close":close,
         "canClose":p.can_close(),"restore":p.can_redo()})

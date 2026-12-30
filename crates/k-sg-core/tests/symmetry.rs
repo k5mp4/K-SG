@@ -465,3 +465,74 @@ fn plain_shapes_without_symmetry_are_left_alone() {
     e.refresh_symmetry();
     assert!(e.mirroring().is_none());
 }
+
+#[test]
+fn whole_shape_move_shifts_symmetry_axis_during_drag() {
+    let mut e = Editor::default();
+    e.mirror = true;
+    e.insert(
+        vec![Item::new(
+            Kind::Ellipse,
+            Rect::new(100., 100., 220., 220.),
+            0xee4422,
+        )],
+        Vec2::ZERO,
+    );
+    let id = e.primary().unwrap();
+    e.refresh_symmetry();
+    let before_axis = e.mirroring().unwrap().own.unwrap();
+
+    // Dragging the face (Gesture::Move) moves the symmetry axis along with the shape.
+    let center = p(160., 160.);
+    let shift = Vec2::new(105., -47.);
+    e.press(center, 1., false);
+    e.drag_to(center + shift, false, 0.);
+    let moved_axis = e.mirroring().unwrap().own.unwrap();
+    assert_ne!(moved_axis, before_axis);
+    let path = e.eval(id).path.clone();
+    assert!(symmetric(&path, &path, moved_axis));
+    e.cancel();
+    assert_eq!(e.mirroring().unwrap().own.unwrap(), before_axis);
+
+    // Moving all anchors with modal Grab (G) also moves the symmetry axis along with the shape.
+    e.select_all_anchors();
+    e.begin_transform(Transform::Grab, center, 1.).unwrap();
+    e.drag_to(center + shift, false, 0.);
+    let moved_axis = e.mirroring().unwrap().own.unwrap();
+    assert_ne!(moved_axis, before_axis);
+    let path = e.eval(id).path.clone();
+    assert!(symmetric(&path, &path, moved_axis));
+    e.cancel();
+    assert_eq!(e.mirroring().unwrap().own.unwrap(), before_axis);
+}
+
+#[test]
+fn proportional_drag_with_symmetry_keeps_axis_and_mirror() {
+    let mut e = Editor::default();
+    e.mirror = true;
+    e.proportional = true;
+    e.insert(
+        vec![Item::new(
+            Kind::Ellipse,
+            Rect::new(100., 100., 260., 260.),
+            0xee4422,
+        )],
+        Vec2::ZERO,
+    );
+    let id = e.primary().unwrap();
+    e.refresh_symmetry();
+    let axis = e.mirroring().unwrap().own.unwrap();
+    // Pick the top anchor (on the vertical symmetry axis) and drag right + up with Proportional.
+    let top = p(180., 100.);
+    e.press_points(top, 1., false, false, false);
+    e.drag_to(top + Vec2::new(35., -25.), false, 0.);
+    let path = e.eval(id).path.clone();
+    let active_axis = e.mirroring().unwrap().own.unwrap();
+    assert!(
+        symmetric(&path, &path, active_axis),
+        "axis={active_axis:?} old={axis:?} path={}",
+        path.to_svg()
+    );
+    e.finish();
+    e.undo();
+}

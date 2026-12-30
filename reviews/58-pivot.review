@@ -1,0 +1,55 @@
+title 輪の交点を使って回す
+open eight.svg
+try 8の字をクリックし、`Shift+R`でPivotに切り替えます。
+try 交点を中心に下の輪を回します。`Shift`を押すと15°ずつ回ります。途中なら`Esc`、確定後は`Ctrl+Z`で戻します。
+try 右パネルのSmoothを押すと、交点が滑らかにつながります。Cornerを押すと元の角に戻ります。
+try Angleで元の形からの回転角度を決めます。ドラッグで調整するか、ダブルクリックで数値を入力します。
+try `V`でSelectに戻り、`R`で上の輪に重なる矩形を描きます。
+try `V`で矩形を選び、`Shift`＋クリックで輪を追加します。`Shift+R`で最後に選んだ輪を回します。
+try 小さな輪が付いた点が回転の中心です。もう一方のピンクの点を押すと中心が変わります。矩形をクリックすると、今度は矩形が回ります。
+demo
+step 1
+click 450 100
+key shift-r
+step 2
+down 450 640
+hold shift
+drag 330 610
+hold none
+key escape
+up
+expect unchanged
+down 450 640
+drag 330 610
+up
+shot turned
+step 3
+turn smooth
+shot smooth
+step 4
+turn 45
+turn corner
+shot corner
+step 5
+key v
+key r
+down 300 40
+drag 610 190
+up
+key v
+step 6
+click 300 70
+hold shift
+click 450 380
+hold none
+expect selected 2
+key shift-r
+shot shared
+step 7
+click 530 190
+click 325 90
+down 325 90
+drag 330 50
+up
+expect shapes 2
+shot both

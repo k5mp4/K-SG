@@ -21,7 +21,9 @@ try {
         $name = $Matches[1]
         $art[$name] = [IO.File]::ReadAllText((Join-Path $root "reviews/$name"))
     }
-    $data = @{ scenes = $scenes; art = $art } | ConvertTo-Json -Depth 4 -Compress
+    $catalog = [IO.File]::ReadAllText((Join-Path $root 'reviews/tutorials.tsv'))
+    $shortcuts = [IO.File]::ReadAllText((Join-Path $root 'reviews/shortcuts.tsv'))
+    $data = @{ shortcuts = $shortcuts; scenes = $scenes; art = $art; catalog = $catalog } | ConvertTo-Json -Depth 4 -Compress
     [IO.File]::WriteAllText((Join-Path $public 'scenes.json'), $data)
 } finally {
     Pop-Location

@@ -1510,6 +1510,44 @@ impl Studio {
             Action::Edit(Command::ResetCorners),
         )
     }
+    /// Icons for one axis on each line. Nothing without something to align to.
+    fn align_panel(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let t = self.theme();
+        let count = self.editor.arrangeable()?;
+        let mut buttons = Arrange::ALL
+            .map(|how| {
+                let (glyph, text) = match how {
+                    Arrange::Left => (ALIGN_LEFT, "左端をそろえます"),
+                    Arrange::Center => (ALIGN_CENTER, "左右の中央をそろえます"),
+                    Arrange::Right => (ALIGN_RIGHT, "右端をそろえます"),
+                    Arrange::Horizontal => (SPREAD_X, "左右の間隔を均等にします"),
+                    Arrange::Top => (ALIGN_TOP, "上端をそろえます"),
+                    Arrange::Middle => (ALIGN_MIDDLE, "上下の中央をそろえます"),
+                    Arrange::Bottom => (ALIGN_BOTTOM, "下端をそろえます"),
+                    Arrange::Vertical => (SPREAD_Y, "上下の間隔を均等にします"),
+                };
+                let on = count > 2 || !how.distributes();
+                let more = if !on {
+                    "\n図形を3つ以上選択すると使えます"
+                } else if count == 1 && !how.distributes() {
+                    "\nフレームに合わせます"
+                } else {
+                    ""
+                };
+                self.button(cx, how.name(), Action::Arrange(how))
+                    .flex_1()
+                    .px_0()
+                    .bg(rgb(t.field))
+                    .child(icon(glyph, if on { t.ink } else { t.dot }, 17.))
+                    .tooltip(tip(format!("{}\n{text}{more}", how.name())))
+            })
+            .into_iter();
+        Some(
+            self.section("Align")
+                .child(line().children(buttons.by_ref().take(4)))
+                .child(line().children(buttons)),
+        )
+    }
     fn arrange_panel(&self, cx: &mut Context<Self>, item: &Item) -> Stateful<Div> {
         let ed = &self.editor;
         let count = ed.selected().len();
@@ -1608,8 +1646,9 @@ impl Studio {
                 ("Mask", "Ctrl M"),
                 ("Metaball", "Ctrl B"),
                 ("Corner pin", "Q"),
-                ("Fit all", "1"),
-                ("Fit selection", "2"),
+                ("Vertex / Edge / Face", "1 / 2 / 3"),
+                ("Fit all", "Home"),
+                ("Focus", "F"),
                 ("Actual size", "0"),
             ]
             .map(|(name, key)| {
@@ -1727,6 +1766,18 @@ impl Studio {
         if let Some(copy) = copy {
             panel = panel.child(self.part_section(cx, copy))
         }
+        // The other tools work inside of a shape or between two of them.
+        if self.tool == Tool::Select || self.tool.shape().is_some() {
+            panel = panel.children(self.align_panel(cx))
+        }
+        // What connects several shapes, or this one to others, goes before the
+        // numbers of the shape itself.
+        let ahead = !sealed
+            && self.tool == Tool::Select
+            && (count > 1 || self.editor.selected_relations().next().is_some());
+        if ahead {
+            panel = panel.children(self.relation_panel(cx))
+        }
         let shared = |g: Id| sealed && self.editor.doc().copy_around(Some(g)).is_some();
         // A shape with edited points still has numbers, and a count of its own.
         let numbered = count == 1 && item.point_edits().is_some();
@@ -1801,7 +1852,7 @@ impl Studio {
         }
         if !sealed && matches!(self.tool, Tool::Select | Tool::Direct) {
             panel = panel
-                .children((!ties).then(|| self.relation_panel(cx)).flatten())
+                .children((!ties && !ahead).then(|| self.relation_panel(cx)).flatten())
                 .children(self.symmetry_panel(cx))
         }
         let mut all = self.editor.selected().iter();
@@ -1960,6 +2011,12 @@ impl Render for Studio {
             CursorStyle::OpenHand
         } else if self.shaping.is_some() {
             CursorStyle::Crosshair
+        } else if self.badge_at(self.cursor).is_some_and(|(id, _)| {
+            self.editor
+                .relation(id)
+                .is_some_and(|t| t.kind.measure().is_some())
+        }) {
+            CursorStyle::ResizeLeftRight
         } else if self.over_anchor()
             || self.badge_at(self.cursor).is_some()
             || self.over_axis()
@@ -2066,7 +2123,7 @@ impl Render for Studio {
             .cursor(cursor)
             .on_mouse_down(MouseButton::Left, cx.listener(Self::down))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::down))
-            .on_mouse_down(MouseButton::Right, cx.listener(Self::cancel_transform))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::right_down))
             .on_scroll_wheel(cx.listener(Self::wheel))
             .child(surface);
         let sidebar = col()
@@ -2087,10 +2144,16 @@ impl Render for Studio {
                     i.range
                 )
             });
+        let lifted = self.lift_hint();
+        let menu_hint = self.menu_hint();
         let hint = if self.variations.is_some() {
             "軸名で項目を切替   ·   − / + で間隔を調整   ·   クリックで選択   ·   Enter で追加"
+        } else if let Some(text) = &menu_hint {
+            text
         } else if cx.has_active_drag() {
             "SVG をドロップすると My brushes に登録"
+        } else if let Some(text) = &lifted {
+            text
         } else if !self.note.is_empty() {
             self.note.as_str()
         } else if let Some(text) = &range {
@@ -2119,8 +2182,16 @@ impl Render for Studio {
             "残した側は動かず、反対側が動きます   ·   Esc で取り消し"
         } else if self.over_axis() {
             "ドラッグで対称軸を動かして幅を変更"
-        } else if self.badge_at(self.cursor).is_some() {
-            "クリックで、この図形だけ関係から外す   ·   2つの関係は Off になり、もう一度押すと戻る"
+        } else if let Some((id, _)) = self.badge_at(self.cursor) {
+            if self
+                .editor
+                .relation(id)
+                .is_some_and(|t| t.kind.measure().is_some())
+            {
+                "左右にドラッグで数値を変更   ·   クリックで直接入力   ·   Shift で5倍速"
+            } else {
+                "クリックで、この図形だけ関係から外す   ·   オン・オフは左の Relations で切り替え"
+            }
         } else if self.editor.join_target().is_some() {
             "端点を選択中   ·   Ctrl J で結合"
         } else if self.editor.pulling_tunni().is_some() {
@@ -2244,6 +2315,8 @@ impl Render for Studio {
             }
         } else if self.tool == Tool::Pen {
             "クリックで角、ドラッグで曲線   ·   最初の点で閉じる   ·   Backspace で最後の点を消す   ·   Enter で確定   ·   Esc で取り消し"
+        } else if self.editor.selection_mode != SelectionMode::Auto {
+            "1 で頂点   ·   2 で辺   ·   3 で面   ·   A で自動判別"
         } else if self.tool == Tool::Direct && !self.editor.selected_handles().is_empty() {
             if self.editor.selected_handles().len() > 1 {
                 "S で伸縮   ·   G で移動   ·   R で回転   ·   I で平行   ·   T で直角"
@@ -2321,7 +2394,12 @@ impl Render for Studio {
                     .child(if self.variations.is_some() {
                         "Variation Grid"
                     } else {
-                        self.tool.name()
+                        match self.editor.selection_mode {
+                            SelectionMode::Vertex => "Vertex",
+                            SelectionMode::Edge => "Edge",
+                            SelectionMode::Face => "Face",
+                            SelectionMode::Auto => self.tool.name(),
+                        }
                     }),
             )
             .child(self.separator())
@@ -2343,7 +2421,14 @@ impl Render for Studio {
                 self.cursor.x, self.cursor.y
             ));
         let dock = self.variations.is_none().then(|| self.dock(cx));
+        let scrolling = self.scroll_lift();
         let left = self.layer_panel(cx);
+        if scrolling || self.layers.gliding() {
+            let weak = cx.weak_entity();
+            w.on_next_frame(move |_, cx| {
+                let _ = weak.update(cx, |_, cx| cx.notify());
+            });
+        }
         let middle = div()
             .flex()
             .relative()
@@ -2369,10 +2454,12 @@ impl Render for Studio {
                 }
             }))
             .on_key_down(cx.listener(Self::key))
-            .on_key_up(cx.listener(|s, e: &KeyUpEvent, _, cx| {
+            .on_key_up(cx.listener(|s, e: &KeyUpEvent, w, cx| {
                 if e.keystroke.key == "space" {
                     s.space = false;
                     cx.notify()
+                } else if e.keystroke.key == "tab" && !s.scripted() {
+                    s.release_radial(w, cx)
                 }
             }))
             .child(self.header(cx))
@@ -2386,6 +2473,8 @@ impl Render for Studio {
                     .child(sidebar),
             )
             .child(footer)
+            .children(self.held_line())
+            .children(self.menu_overlay(cx))
             .children(self.variations.as_ref().map(|grid| grid.render(self, cx)))
     }
 }

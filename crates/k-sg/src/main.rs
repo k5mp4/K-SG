@@ -11,7 +11,9 @@ mod ime {
 mod interaction_tests;
 mod letters;
 mod library;
+mod lift;
 mod measure;
+mod menus;
 mod ornament_panel;
 mod ornaments;
 mod paint;
@@ -130,6 +132,7 @@ impl Tool {
 #[derive(Clone)]
 enum Action {
     Tool(Tool),
+    Mode(SelectionMode),
     Edit(Command),
     Collapse(Id),
     Corners(Option<u32>),
@@ -162,6 +165,7 @@ enum Action {
     NextSymmetry,
     /// Mirror the selection, upside down if true.
     Flip(bool),
+    Arrange(Arrange),
     Group,
     Ungroup,
     Mask,
@@ -228,6 +232,10 @@ enum Action {
     Relate(RelationKind),
     Strength(Id, Strength),
     Unrelate(Id),
+    /// Let the selection join a relation, or leave it.
+    Join(Id),
+    /// Let one shape leave a relation.
+    TakeOut(Id, Id),
     /// Select what a relation connects.
     RelationShapes(Id),
     Letters(letters::LetterStep),
@@ -299,6 +307,8 @@ struct Studio {
     view: Rect,
     pan: Option<(Point, Camera)>,
     scrub: Option<Scrub>,
+    /// Press on a numeric relation badge, until it turns into a scrub drag or click-to-type.
+    badge_scrub: Option<(Id, f64, f64)>,
     cursor: Point,
     hover: Option<Id>,
     hot: Option<Handle>,
@@ -315,6 +325,7 @@ struct Studio {
     layers: workspace::Layers,
     pictures: parts::Pictures,
     carried: Option<parts::Carried>,
+    lift: Option<lift::Lift>,
     palette: bool,
     pen: Pen,
     target: Option<CurveTarget>,
@@ -333,6 +344,7 @@ struct Studio {
     center: Option<Point>,
     letters: letters::Letters,
     ornaments: ornaments::Ornaments,
+    menus: menus::Menus,
     inspector: gpui::ScrollHandle,
     cache: paint::Cache,
     close_ok: bool,
@@ -392,6 +404,7 @@ impl Studio {
             view: Rect::ZERO,
             pan: None,
             scrub: None,
+            badge_scrub: None,
             cursor: Point::ZERO,
             hover: None,
             hot: None,
@@ -407,6 +420,7 @@ impl Studio {
             layers: Default::default(),
             pictures: Default::default(),
             carried: None,
+            lift: None,
             palette: true,
             pen: Pen::default(),
             target: None,
@@ -419,6 +433,7 @@ impl Studio {
             center: None,
             letters: Default::default(),
             ornaments: Default::default(),
+            menus: Default::default(),
             inspector: Default::default(),
             cache: Default::default(),
             close_ok: false,
@@ -426,18 +441,21 @@ impl Studio {
         }
     }
     fn abort(&mut self) {
+        self.menus.close();
         self.letters.selecting = false;
         self.editor.cancel();
         self.ornaments.pull = None;
         self.ornaments.stroke.clear();
         self.ornaments.naming = None;
         self.carried = None;
+        self.lift = None;
         self.pairing = None;
         self.shaping = None;
         if let Some((_, camera)) = self.pan.take() {
             self.camera = camera
         }
         self.scrub = None;
+        self.badge_scrub = None;
         self.hex = None;
         self.number = None;
         self.rename = None;
@@ -681,6 +699,7 @@ impl Studio {
             if matches!(
                 a,
                 Action::Tool(_)
+                    | Action::Mode(_)
                     | Action::Save(_)
                     | Action::Export(_)
                     | Action::ExportAll
@@ -690,6 +709,7 @@ impl Studio {
                     | Action::Edit(_)
                     | Action::Outline
                     | Action::Flip(_)
+                    | Action::Arrange(_)
                     | Action::Group
                     | Action::Ungroup
                     | Action::Mask
@@ -721,6 +741,8 @@ impl Studio {
                     | Action::Relate(_)
                     | Action::Strength(..)
                     | Action::Unrelate(_)
+                    | Action::Join(_)
+                    | Action::TakeOut(..)
                     | Action::RelationShapes(_)
                     | Action::Letters(_)
                     | Action::Ornament(_)
@@ -779,6 +801,11 @@ impl Studio {
                     Ok(()) if vertical => "上下に反転しました".into(),
                     Ok(()) => "左右に反転しました".into(),
                     Err(msg) => msg.into(),
+                }
+            }
+            Action::Arrange(how) => {
+                if let Err(msg) = self.editor.arrange(how) {
+                    self.note = msg.into()
                 }
             }
             Action::Group => {
@@ -1153,6 +1180,17 @@ impl Studio {
                 }
             }
             Action::Unrelate(id) => self.editor.remove_relation(id),
+            Action::TakeOut(tie, item) => {
+                self.note = self.take_out(tie, item).unwrap_or_else(str::to_owned)
+            }
+            Action::Join(id) => {
+                let name = self.tie_name(id);
+                self.note = match self.editor.join_or_leave(id) {
+                    Ok(Joining::Add(n)) => format!("{name} に {n}つ加えました"),
+                    Ok(Joining::TakeOut(n)) => format!("{name} から {n}つ外しました"),
+                    Err(msg) => msg.into(),
+                }
+            }
             Action::RelationShapes(id) => {
                 self.editor.select_related(id);
                 self.tool = Tool::Select
@@ -1168,7 +1206,22 @@ impl Studio {
                 self.tool = Tool::Select;
                 self.editor.edit_radial_corner(index);
             }
+            Action::Mode(mode) => {
+                if self.editor.selection_mode != mode {
+                    self.editor.clear_anchors();
+                }
+                self.editor.edit_radial_corner(None);
+                self.tool = if mode == SelectionMode::Face {
+                    Tool::Select
+                } else {
+                    Tool::Direct
+                };
+                self.editor.selection_mode = mode;
+                self.curve_hover = None;
+                self.hot = None;
+            }
             Action::Tool(t) => {
+                self.editor.selection_mode = SelectionMode::Auto;
                 self.editor.edit_radial_corner(None);
                 self.editor.clear_anchors();
                 self.tool = t;
@@ -1244,6 +1297,13 @@ impl Studio {
     }
     /// Drop the state of the crossing tools once another tool is active.
     fn leave_tools(&mut self) {
+        if !matches!(
+            (self.tool, self.editor.selection_mode),
+            (Tool::Direct, SelectionMode::Vertex | SelectionMode::Edge)
+                | (Tool::Select, SelectionMode::Face)
+        ) {
+            self.editor.selection_mode = SelectionMode::Auto;
+        }
         if self.tool != Tool::Direct {
             self.editor.close_report();
             self.problem = None
@@ -1346,10 +1406,14 @@ impl Studio {
         if cfg!(windows) && !self.accepts_text() && e.keystroke.key.len() == 1 {
             cx.stop_propagation();
         }
-        if self.scripted() {
+        let key = e.keystroke.key.as_str();
+        if self.scripted()
+            && (matches!(key, "tab" | "shift" | "control" | "alt" | "meta")
+                || !self.interrupt_review(w, cx)
+                || key == "escape")
+        {
             return;
         }
-        let key = e.keystroke.key.as_str();
         if self.variations.is_some() {
             self.variation_key(key, cx);
             return;
@@ -1450,7 +1514,18 @@ impl Studio {
         if self.letter_key(e, w, cx) {
             return;
         }
+        if self.lift.is_some() {
+            if key == "escape" {
+                self.lift = None
+            }
+            cx.notify();
+            return;
+        }
         if key == "escape" {
+            if self.close_menus() {
+                cx.notify();
+                return;
+            }
             if self.editor.radial_corner().is_some()
                 && !self.editor.dragging()
                 && self.pan.is_none()
@@ -1522,6 +1597,7 @@ impl Studio {
             if !canceled {
                 self.pen = Pen::default();
                 self.editor.clear_anchors();
+                self.editor.selection_mode = SelectionMode::Auto;
                 self.tool = Tool::Select;
                 self.target = None;
                 self.leave_tools();
@@ -1542,6 +1618,34 @@ impl Studio {
             self.space = true;
             cx.notify();
             return;
+        }
+        if key == "tab"
+            && !(ctrl || m.alt || m.shift)
+            && !self.editor.dragging()
+            && self.pan.is_none()
+            && self.editor.transforming().is_none()
+            && self.ornaments.stroke.is_empty()
+            && !self.pen.active()
+        {
+            if !e.is_held {
+                if self.menus.radial.is_some() {
+                    self.menus.close();
+                } else {
+                    let p = self.view.center() + self.camera.screen(self.cursor).to_vec2();
+                    let at = if self.view.contains(p) {
+                        p
+                    } else {
+                        self.view.center()
+                    };
+                    self.open_radial(at);
+                }
+                cx.stop_propagation();
+                cx.notify();
+            }
+            return;
+        }
+        if self.menus.open() {
+            self.menus.close();
         }
         if self.editor.proportional_drag() && !ctrl && matches!(key, "[" | "]") {
             self.change_range(if key == "]" { RANGE } else { 1. / RANGE }, m, cx);
@@ -1657,7 +1761,17 @@ impl Studio {
             cx.notify();
             return;
         }
-        if key == "a" && !m.alt && !m.shift && self.tool == Tool::Direct {
+        if ctrl && key == "a" && self.tool == Tool::Select && !m.alt && !m.shift {
+            self.editor.select_all_shapes();
+            cx.notify();
+            return;
+        }
+        if (ctrl || self.editor.selection_mode == SelectionMode::Auto)
+            && key == "a"
+            && !m.alt
+            && !m.shift
+            && self.tool == Tool::Direct
+        {
             // A held key first switches the tool and must not go on to select.
             if !e.is_held {
                 self.editor.select_all_anchors();
@@ -1778,8 +1892,10 @@ impl Studio {
                 "g" => Action::Grid,
                 "x" => Action::Snap,
                 "0" => Action::Zoom(0.),
-                "1" => Action::Fit(false),
-                "2" => Action::Fit(true),
+                "home" => Action::Fit(false),
+                "1" => Action::Mode(SelectionMode::Vertex),
+                "2" => Action::Mode(SelectionMode::Edge),
+                "3" => Action::Mode(SelectionMode::Face),
                 "=" | "+" => Action::Zoom(1.2),
                 "-" => Action::Zoom(1. / 1.2),
                 "f2" => Action::Rename,
@@ -1804,6 +1920,7 @@ impl Studio {
         if !self.view.contains(p) || self.editor.dragging() || self.scripted() {
             return;
         }
+        self.menus.close();
         self.focus.focus(w);
         self.note.clear();
         self.hex = None;
@@ -1823,14 +1940,38 @@ impl Studio {
         } else if self.press_brush_anchor(q) {
             self.hover = None;
             self.curve_hover = None
-        } else if let Some((id, sign)) = self.badge_at(q) {
-            if let Err(msg) = self.editor.press_mark(id, sign) {
+        } else if self.editor.selection_mode == SelectionMode::Face && self.tool == Tool::Select {
+            self.editor.press(q, self.camera.zoom, e.modifiers.shift)
+        } else if self.editor.selection_mode == SelectionMode::Auto
+            && let Some((id, sign)) = self.badge_at(q)
+        {
+            if let Some(val) = self
+                .editor
+                .relation(id)
+                .filter(|t| t.kind.measure().is_some())
+                .and_then(|_| self.editor.relation_value(id))
+            {
+                let text = format!("{val:.1}");
+                let text = text.strip_suffix(".0").unwrap_or(&text).to_string();
+                if e.click_count >= 2 {
+                    self.number = Some(NumberInput {
+                        field: Field::Relation(id),
+                        percent: false,
+                        text,
+                    });
+                } else {
+                    self.editor.begin_scrub(Field::Relation(id), val);
+                    self.scrub = Some(Scrub::new(p.x, 1.));
+                    self.badge_scrub = Some((id, p.x, val));
+                }
+            } else if let Err(msg) = self.editor.press_mark(id, sign) {
                 self.note = msg.into()
             }
         } else if self.tool == Tool::Text {
             self.press_letters(q, e, cx)
         } else if matches!(self.tool, Tool::Select | Tool::Direct)
             && !(e.modifiers.alt || e.modifiers.shift)
+            && self.editor.selection_mode == SelectionMode::Auto
             && self.editor.press_axis(q, self.camera.zoom)
         {
             self.hover = None;
@@ -1907,7 +2048,7 @@ impl Studio {
                     .is_some_and(|id| !self.editor.item(id).kind.frame()))
         {
             self.editor.edit_radial_corner(None);
-            if self.tool == Tool::Direct {
+            if self.tool == Tool::Direct && self.editor.selection_mode == SelectionMode::Auto {
                 if self
                     .joint_badge()
                     .is_some_and(|(rect, _, _)| rect.contains(p))
@@ -1964,7 +2105,8 @@ impl Studio {
         } else if self.editor.press_grip(q, self.camera.zoom, false) {
             self.hover = None
         } else if e.modifiers.shift || !self.editor.press_turn(q, self.camera.zoom) {
-            self.editor.press(q, self.camera.zoom, e.modifiers.shift)
+            self.editor.press(q, self.camera.zoom, e.modifiers.shift);
+            self.layers.refollow()
         }
 
         cx.notify()
@@ -1977,7 +2119,14 @@ impl Studio {
             return;
         }
         let p = pt(e.position);
-        if self.carry(p) {
+        if self.radial_motion(p) {
+            cx.notify();
+            return;
+        }
+        if e.pressed_button.is_none() && !self.scripted() {
+            self.lift = None
+        }
+        if self.lift_to(p) || self.carry(p) {
             cx.notify();
             return;
         }
@@ -2045,7 +2194,9 @@ impl Studio {
                 .curve_at(self.cursor, self.camera.zoom)
                 .filter(|target| !matches!(target, CurveTarget::Segment(..)));
         } else if self.tool == Tool::Direct {
-            self.curve_hover = if (!e.modifiers.alt && self.over_round())
+            self.curve_hover = if self.editor.selection_mode != SelectionMode::Auto {
+                self.editor.curve_at(self.cursor, self.camera.zoom)
+            } else if (!e.modifiers.alt && self.over_round())
                 || self
                     .joint_badge()
                     .is_some_and(|(rect, _, _)| rect.contains(p))
@@ -2054,7 +2205,9 @@ impl Studio {
             } else {
                 self.editor.curve_at(self.cursor, self.camera.zoom)
             };
-            self.follow_tension(e.modifiers.alt)
+            self.follow_tension(
+                e.modifiers.alt || self.editor.selection_mode != SelectionMode::Auto,
+            )
         } else if matches!(self.tool, Tool::Build | Tool::Pivot) {
             let q = self.cursor;
             let busy = if self.tool == Tool::Build {
@@ -2102,7 +2255,22 @@ impl Studio {
         if self.scripted() || (e.button == MouseButton::Middle && self.pan.is_none()) {
             return;
         }
-        if self.drop_carried() {
+        if self.drop_lift() || self.drop_carried() {
+            cx.notify();
+            return;
+        }
+        if let Some((id, start_x, val)) = self.badge_scrub.take()
+            && (pt(e.position).x - start_x).abs() < 3.
+        {
+            self.editor.cancel();
+            self.scrub = None;
+            let text = format!("{val:.1}");
+            let text = text.strip_suffix(".0").unwrap_or(&text).to_string();
+            self.number = Some(NumberInput {
+                field: Field::Relation(id),
+                percent: false,
+                text,
+            });
             cx.notify();
             return;
         }
@@ -2228,8 +2396,15 @@ impl Studio {
             .drag_with_modifiers(self.cursor, m.shift, self.camera.grid(), m.control);
         cx.notify()
     }
-    fn wheel(&mut self, e: &ScrollWheelEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn wheel(&mut self, e: &ScrollWheelEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if self.view.contains(pt(e.position)) {
+            self.interrupt_review(w, cx);
+        }
         if self.variations.is_some() {
+            return;
+        }
+        if self.menus.close() {
+            cx.notify();
             return;
         }
         let p = pt(e.position);

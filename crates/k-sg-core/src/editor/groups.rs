@@ -113,6 +113,15 @@ impl Editor {
         }
         self.select(Some(id), extend)
     }
+    /// Whether all of a group is selected. What is chosen inside of a copy never
+    /// means the copy itself.
+    pub(super) fn group_filled(&self, g: Id) -> bool {
+        self.entered_copy() != Some(g)
+            && self
+                .members(g)
+                .iter()
+                .all(|id| self.selected().contains(id))
+    }
     /// The innermost group that holds the selection without being all of it.
     fn container(&self) -> Option<Id> {
         let mut container = None;
@@ -124,13 +133,7 @@ impl Editor {
             let Some(Some(g)) = units.next() else {
                 return container;
             };
-            // What is chosen inside of a copy never means the copy itself.
-            let whole = self.entered_copy() != Some(g)
-                && self
-                    .members(g)
-                    .iter()
-                    .all(|id| self.selected().contains(id));
-            if !units.all(|u| u == Some(g)) || whole {
+            if !units.all(|u| u == Some(g)) || self.group_filled(g) {
                 return container;
             }
             container = Some(g)
@@ -145,6 +148,14 @@ impl Editor {
             .iter()
             .all(|&id| self.child_group(id, container) == Some(g))
             .then_some(g)
+    }
+    /// The line that stands for the last selected item: its outermost group that
+    /// is selected as a whole, or the item.
+    pub fn selected_layer(&self) -> Option<Layer> {
+        let id = self.primary()?;
+        let chain = self.chain(id);
+        let group = chain.into_iter().rev().find(|&g| self.group_filled(g));
+        Some(group.map_or(Layer::Item(id), Layer::Group))
     }
     pub fn is_mask(&self, id: Id) -> bool {
         self.item(id)

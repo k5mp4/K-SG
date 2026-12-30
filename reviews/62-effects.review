@@ -1,0 +1,101 @@
+title 星を丸めて立体的な花を作る
+open motif.svg
+try 星を選び、金色のリングを`Shift`＋ドラッグすると、すべての角が丸くなります。リングを角に戻すと丸みが消えます。曲線の角やグループ、複数の図形にも使えます。
+try Min widthを上げると、細い部分だけが太くなります。星の先や波の両端、細い枠やSerifにも使えます。Offで解除し、`Esc`で変更を取り消します。
+try `Q`でCorner pinを付け、丸い点をドラッグします。`Shift`を押しながら動かすと左右対称か上下対称の台形になります。複数の図形もまとめて変形できます。`Esc`で終了します。
+try 右パネルのEffectsでTwistとBevelを加えます。矢印で順番を入れ替え、仕上がりを比べます。目のアイコンで効果を一時的に隠せます。
+try + Add effectからBendを選びます。Angleは−360°から360°まで調整できます。数値をドラッグするか、ダブルクリックして入力します。Verticalでは縦に曲がります。
+try Bendを外し、Bulgeに正の値と負の値を入れて膨らみを比べます。
+try Waveに切り替え、Phaseの値を変えて波をずらします。
+try 星にOffsetをかけ、MiterとRoundで角の形を比べます。値をマイナスにすると星が細くなります。
+try Pucker / Bloatで星を花の形に変えます。値をマイナスにすると辺がすぼまり、プラスにすると膨らみます。
+try Repeatで横一列に並べたあと、放射状に切り替えます。Countで個数を、Radiusで半径を変えます。`A`で元の星を編集すると、すべてのコピーが変わります。
+try Extrudeで立体感を出します。Angleで向き、Depthで奥行き、Shadeで側面の暗さを変えます。塗りの色を変えると側面の色も変わります。
+try `A`で元の点を動かしても効果は残ります。Expandで見た目を保ったまま通常のパスに変換します。
+demo
+step 1
+click 450 320
+hold shift
+down 450 259
+drag 450 270
+up
+hold none
+expect selected 1
+shot corners
+step 2
+minimum 14
+shot minimum
+key ctrl-z
+step 3
+key q
+hold shift
+down 386 259
+drag 404 259
+up
+hold none
+shot pin
+step 4
+effect twist
+twist 1 40
+effect later 0
+effect toggle 0
+shot order
+effect toggle 0
+effect bevel
+bevel 2 5
+round 2 1
+shot bevel
+round 2 -1
+effect remove 2
+step 5
+effect bend
+param angle 2 100
+param angle 2 -80
+shot bend
+effect remove 2
+step 6
+effect bulge
+param amount 2 -0.6
+param amount 2 0.7
+shot bulge
+effect remove 2
+step 7
+effect wave
+param phase 2 90
+param count 2 4
+shot wave
+effect remove 2
+step 8
+effect offset
+param distance 2 10
+effect second 2
+param distance 2 -5
+shot offset
+param distance 2 4
+step 9
+effect pucker
+param amount 3 -0.3
+param amount 3 0.08
+shot flower
+effect toggle 3
+step 10
+effect repeat
+effect second 4
+param count 4 3
+param x 4 1.1
+param y 4 0.2
+shot row
+effect first 4
+param count 4 6
+param radius 4 0.64
+key a
+shot ring
+key v
+step 11
+effect extrude
+param angle 5 -30
+param depth 5 20
+shot depth
+step 12
+effect expand
+shot pattern

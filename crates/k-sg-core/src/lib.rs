@@ -34,7 +34,7 @@ pub use decor::{
 pub use diagnose::{Problem, ProblemKind, Report};
 pub use parts::{Part, Parts, Placed, Swatch};
 pub use path_tools::{curvature_comb, open_gaps};
-pub use relations::{Mark, RelationKind, Strength, Tie};
+pub use relations::{Mark, RelationKind, Strength, Tag, Tie};
 mod freehand;
 mod simplify;
 mod skeleton;

@@ -173,6 +173,88 @@ fn handles(e: &Editor, id: Id) -> Vec<CurveTarget> {
 }
 
 #[test]
+fn selection_modes_filter_hits_and_drag_as_one_edit() {
+    for mode in [
+        SelectionMode::Vertex,
+        SelectionMode::Edge,
+        SelectionMode::Face,
+    ] {
+        let (mut e, id) = arch();
+        e.selection_mode = mode;
+        let before = e.doc().clone();
+        let at = p(300., 120.);
+        assert_eq!(e.curve_at(p(200., 120.), 1.), None);
+        for cancel in [true, false] {
+            match mode {
+                SelectionMode::Vertex => {
+                    assert_eq!(e.press_curve(at, 1., false, false), Some(Anchor(1)));
+                    assert_eq!(e.anchors(), &[1]);
+                }
+                SelectionMode::Edge => {
+                    assert!(matches!(
+                        e.press_curve(at, 1., false, false),
+                        Some(CurveTarget::Segment(..))
+                    ));
+                    assert_eq!(e.anchors().len(), 2);
+                }
+                SelectionMode::Face => {
+                    assert_eq!(e.curve_at(at, 1.), None);
+                    e.press(at, 1., false);
+                    assert_eq!(e.primary(), Some(id));
+                    assert!(e.anchors().is_empty());
+                }
+                _ => unreachable!(),
+            }
+            e.drag_to(at + Vec2::new(35., 17.), false, 0.);
+            assert_ne!(e.doc(), &before);
+            if cancel {
+                e.cancel()
+            } else {
+                e.finish();
+                e.undo()
+            }
+            assert_eq!(e.doc(), &before);
+        }
+    }
+}
+
+#[test]
+fn shift_clicks_add_and_remove_edges() {
+    let square = BezPath::from_svg("M0 0 L1 0 L1 1 L0 1 Z").unwrap();
+    let (mut e, _) = place(Kind::Path(square), Rect::new(0., 0., 100., 100.));
+    e.selection_mode = SelectionMode::Edge;
+    let (top, right, left) = (p(50., 0.), p(100., 50.), p(0., 50.));
+    let click = |e: &mut Editor, at, extend| {
+        e.press_points(at, 1., false, false, extend);
+        e.finish();
+        e.anchors().to_vec()
+    };
+    assert_eq!(click(&mut e, top, false), [0, 1]);
+    assert_eq!(click(&mut e, right, true), [0, 1, 2]);
+    assert_eq!(click(&mut e, right, true), [0, 1]);
+    // The closing edge runs from the last point back to the first.
+    assert_eq!(click(&mut e, left, true), [0, 1, 3]);
+
+    let before = e.doc().clone();
+    let bounds = e.bounds(true);
+    for cancel in [true, false] {
+        e.press_curve(top, 1., false, false);
+        e.drag_to(top + Vec2::new(0., -20.), false, 0.);
+        assert_ne!(e.bounds(true), bounds);
+        assert_eq!(e.anchors(), [0, 1, 3]);
+        if cancel {
+            e.cancel()
+        } else {
+            e.finish();
+            e.undo()
+        }
+        assert_eq!(e.doc(), &before);
+    }
+    e.select_all_anchors();
+    assert_eq!(click(&mut e, top, true), [2, 3]);
+}
+
+#[test]
 fn an_alt_click_removes_the_handles_of_a_point() {
     let (mut e, id) = arch();
     e.press_points(p(300., 120.), 1., false, false, false);

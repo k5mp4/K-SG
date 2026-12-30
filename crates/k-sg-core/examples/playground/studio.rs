@@ -27,12 +27,21 @@ pub fn point(p: Point) -> [f64; 2] {
 }
 
 pub fn paths(e: &Editor) -> Vec<Value> {
+    let related = e.relations_by_shape();
+    let tags = e.doc().relation_tags();
     e.doc().items().map(|i|{
         let id=i.id;
         let ev=e.eval(id);
         let a=i.appearance;
         let sides:Vec<_>=ev.sides().iter().map(|s|json!([s.area.to_svg(),color(s.color(i.fill.unwrap_or_default()))])).collect();
+        let ties:Vec<_>=related.get(&id).into_iter().flatten().map(|t|{
+            let on=t.items().any(|id|e.selected().contains(&id));
+            let state=if e.clashing().contains(&t.id) {"clash"} else if t.strength==Strength::Off {"off"} else {""};
+            let tag=tags[&t.id];
+            json!([t.id,tag.symbol(t.kind),tag.name(t.kind),t.members(),on,state,tag.hue])
+        }).collect();
         json!({
+            "ties":ties,
             "id":id,"name":i.name,"kind":i.kind.name(),"text":i.text().is_some(),"parent":i.parent,"group":i.group,
             "hidden":e.hidden(id),"selected":e.selected().contains(&id),
             "rect":rect(ev.rect),"clip":e.clip(id).map(rect),"mask":e.is_mask(id),
@@ -44,6 +53,37 @@ pub fn paths(e: &Editor) -> Vec<Value> {
             "cap":format!("{:?}",a.cap),"join":format!("{:?}",a.join),"align":format!("{:?}",a.align)
         })
     }).collect()
+}
+
+/// A line of the layers, like `12` or `g7` for a group.
+fn line(e: &Editor, v: &Value) -> Option<Layer> {
+    let text = v.as_str()?;
+    if let Some(group) = text.strip_prefix('g') {
+        let id = group.parse().ok()?;
+        return e
+            .doc()
+            .groups()
+            .contains_key(&id)
+            .then_some(Layer::Group(id));
+    }
+    let id = text.parse().ok()?;
+    let known = e.doc().items().any(|i| i.id == id);
+    known.then_some(Layer::Item(id))
+}
+fn lines(e: &Editor, v: &Value) -> Vec<Layer> {
+    let all = v.as_array().into_iter().flatten();
+    all.filter_map(|v| line(e, v)).collect()
+}
+fn line_name(l: Layer) -> String {
+    match l {
+        Layer::Item(id) => id.to_string(),
+        Layer::Group(id) => format!("g{id}"),
+    }
+}
+/// Shapes of dragged lines.
+fn held(e: &Editor, v: &Value) -> Vec<Id> {
+    let all = lines(e, v).into_iter();
+    all.flat_map(|l| e.layer_items(l)).collect()
 }
 
 // Numeric inputs and scrubbing use the same field definitions.
@@ -160,14 +200,10 @@ pub fn numbers(e: &Editor) -> Vec<Number> {
     if let Some((_, m)) = e.selected_morph() {
         add("Blend", "Weight", Field::BlendWeight, m.weight, 0.01);
     }
-    for t in e.selected_relations().filter(|t| t.kind.numeric()) {
-        add(
-            "Relations",
-            t.kind.name(),
-            Field::Relation(t.id),
-            t.value,
-            1.,
-        );
+    for t in e.selected_relations() {
+        if let Some((name, v)) = t.kind.measure().zip(e.relation_value(t.id)) {
+            add("Relations", name, Field::Relation(t.id), v, 1.);
+        }
     }
     for (name, f) in [
         ("Left", Field::WidthLeft),
@@ -272,10 +308,10 @@ pub fn panel(e: &Editor, z: f64, cursor: Point) -> Value {
                 l,
                 v,
                 step,
-                if let Field::Effect(k, _) = f {
-                    Some(k)
-                } else {
-                    None
+                match f {
+                    Field::Effect(k, _) => Some(k as u64),
+                    Field::Relation(id) => Some(id),
+                    _ => None,
                 }
             ])
         })
@@ -287,14 +323,50 @@ pub fn panel(e: &Editor, z: f64, cursor: Point) -> Value {
         .map(|d| json!([d.effect.name(), d.hidden, d.effect.mode()]))
         .collect();
     let guides: Vec<_> = e.guides().iter().map(|g| [g.axis as f64, g.at]).collect();
+    let tags = e.doc().relation_tags();
     let ties: Vec<_> = e
         .selected_relations()
         .map(|t| {
             json!([
                 t.id,
-                t.kind.name(),
+                tags[&t.id].name(t.kind),
                 t.strength.name(),
-                e.clashing().contains(&t.id)
+                e.clashing().contains(&t.id),
+                match e.joining(t.id) {
+                    Some(Joining::Add(n)) => n as i64,
+                    Some(Joining::TakeOut(n)) => -(n as i64),
+                    None => 0,
+                },
+                t.members(),
+                tags[&t.id].hue
+            ])
+        })
+        .collect();
+    // Every relation of the document with what it holds.
+    let links: Vec<_> = e
+        .doc()
+        .relations()
+        .iter()
+        .map(|t| {
+            let mut items: Vec<Id> = Vec::new();
+            for id in t.items() {
+                if !items.contains(&id) {
+                    items.push(id)
+                }
+            }
+            let items: Vec<_> = items
+                .into_iter()
+                .map(|id| (id, e.can_leave(t.id, &[id])))
+                .collect();
+            json!([
+                t.id,
+                tags[&t.id].symbol(t.kind),
+                tags[&t.id].name(t.kind),
+                t.strength.name(),
+                e.clashing().contains(&t.id),
+                t.members(),
+                items,
+                tags[&t.id].hue
             ])
         })
         .collect();
@@ -353,15 +425,16 @@ pub fn panel(e: &Editor, z: f64, cursor: Point) -> Value {
         .map(|m| {
             json!([
                 m.relation,
-                sign(m),
+                m.text(),
                 m.broken || e.clashing().contains(&m.relation),
                 m.signs.iter().copied().map(point).collect::<Vec<_>>(),
-                m.spans.iter().map(|a| a.map(point)).collect::<Vec<_>>()
+                m.spans.iter().map(|a| a.map(point)).collect::<Vec<_>>(),
+                tags[&m.relation].hue
             ])
         })
         .collect();
     let mut result = json!({
-    "parts":parts,"groups":groups,"marks":marks,"connected":e.proportional_mode==ProportionalMode::Connected,
+    "arrange":e.arrangeable(),"parts":parts,"groups":groups,"marks":marks,"connected":e.proportional_mode==ProportionalMode::Connected,
     "pivots":e.pivots().into_iter().map(point).collect::<Vec<_>>(),
     "center":CENTER.get().map(point),"smoothTurn":e.turning().is_empty().then(||e.turns_smoothly()),
     "copy":e.selected_copy().map(|c|(c.uses,c.recolored)),
@@ -369,7 +442,7 @@ pub fn panel(e: &Editor, z: f64, cursor: Point) -> Value {
     "gaps":e.curve_id().filter(|&id|e.item(id).fill.is_some()).map(|id|open_gaps(&e.eval(id).path).into_iter().map(|(a,b)|(point(a),point(b))).collect::<Vec<_>>()),
         "primary":e.primary(),"smart":e.smart,"mirror":e.mirror,"snap":e.snap,"proportional":e.proportional,
         "step":Camera{zoom:z,..Default::default()}.grid(),"guides":guides,"fields":fields,"effects":effects,
-        "relations":relations,"ties":ties,"group":e.selected_group(),"axis":guide,"rounding":rounding,
+        "relations":relations,"ties":ties,"links":links,"group":e.selected_group(),"axis":guide,"rounding":rounding,
         "corners":e.radial_corner(),"clip":item.is_some_and(|i|matches!(i.kind,Kind::Frame{clip:true})),
         "edits":item.and_then(|i|i.point_edits()),"kind":e.selected_kind().flatten().map(|k|k.name()),
         "order":e.visible(Rect::new(-1e10,-1e10,1e10,1e10)),
@@ -404,33 +477,6 @@ fn shape(name: &str) -> Option<Kind> {
         inner_tension,
         ..Default::default()
     }))
-}
-
-/// Short enough for the canvas.
-fn sign(m: &Mark) -> String {
-    use RelationKind::*;
-    let value = m.value.map_or(String::new(), |v| {
-        format!("{v:.1}").trim_end_matches(".0").to_owned()
-    });
-    let text = match m.kind {
-        EqualWidth | EqualSpacing | EqualLength => format!("= {value}"),
-        EqualRadius => format!("= R {value}"),
-        Horizontal => "H".into(),
-        Vertical => "V".into(),
-        Parallel => "//".into(),
-        Perpendicular => "90°".into(),
-        Tangent => "T".into(),
-        Coincident => "+".into(),
-        Distance => value,
-        MinDistance | MinWidth => format!("≥ {value}"),
-        MaxWidth => format!("≤ {value}"),
-        Fixed => "Fixed".into(),
-    };
-    match m.strength {
-        Strength::Soft => format!("{text} ~"),
-        Strength::Off => format!("{text} Off"),
-        _ => text,
-    }
 }
 
 /// The crossing marker under the pointer.
@@ -894,6 +940,12 @@ pub fn run(e: &mut Editor, args: &Value) -> Result<Value, String> {
         "expandBlend" => e.expand_morph()?,
         "spread" => e.spread_morph(n)?,
         "flip" => e.flip(n != 0)?,
+        "arrange" => {
+            let how = Arrange::ALL
+                .into_iter()
+                .find(|a| format!("{a:?}").eq_ignore_ascii_case(label));
+            e.arrange(how.ok_or("項目を選び直してください")?)?
+        }
         "nudge" => {
             let d = Vec2::new(v, args[3].as_f64().unwrap_or_default());
             if n == 1 {
@@ -1059,6 +1111,51 @@ pub fn run(e: &mut Editor, args: &Value) -> Result<Value, String> {
         )?,
         "strength" => e.set_strength(id, Strength::ALL[v as usize % 4])?,
         "removeRelation" => e.remove_relation(id),
+        "joinRelation" => {
+            e.join_or_leave(id)?;
+        }
+        "relationShapes" => e.select_related(id),
+        "lifted" => {
+            let layer = line(e, &args[1]).ok_or("移動先がもうありません")?;
+            let all = e.lifted(layer).into_iter();
+            return Ok(json!(all.map(line_name).collect::<Vec<_>>()));
+        }
+        // What is dragged, all other lines with their depths, a gap and a depth.
+        "land" => {
+            let moved = lines(e, &args[1]);
+            let rows: Vec<_> = args[2]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|r| Some((line(e, &r[0])?, r[1].as_u64()? as usize)))
+                .collect();
+            let wish = |k: usize| args[k].as_u64().unwrap_or_default() as usize;
+            let (gap, depth, to) = e.land_at(&moved, &rows, wish(3), wish(4));
+            return Ok(json!({
+                "gap":gap,"depth":depth,"into":to.container().map(line_name),
+                "to":[to.frame.map(Layer::Item).map(line_name),to.group.map(Layer::Group).map(line_name),to.under.map(line_name)],
+                "fault":e.can_land(&moved, to).err()
+            }));
+        }
+        "stack" => {
+            let moved = lines(e, &args[1]);
+            let to = &args[2];
+            let mut place = Landing::default();
+            if let Some(Layer::Item(id)) = line(e, &to[0]) {
+                place.frame = Some(id)
+            }
+            if let Some(Layer::Group(id)) = line(e, &to[1]) {
+                place.group = Some(id)
+            }
+            place.under = line(e, &to[2]);
+            e.move_layers(&moved, place)?
+        }
+        "canJoin" => return Ok(json!(e.can_join(id, &held(e, &args[2])).err())),
+        "joinLayers" => {
+            let shapes = held(e, &args[2]);
+            e.join(id, &shapes)?
+        }
+        "takeOut" => e.leave(id, &[v as Id])?,
         "symmetric" | "plan" => {
             let kind = SymmetryKind::ALL[n % 3];
             let count = args[7].as_u64().unwrap_or(6).clamp(2, 64) as u32;
@@ -1210,6 +1307,66 @@ mod tests {
         assert!(svg.as_str().unwrap().contains("<svg"));
         run(&mut e, &json!(["start", "Blank"])).unwrap();
         assert!(paths(&e).is_empty());
+    }
+
+    /// What the page does while a line of the layers or a relation is dragged.
+    #[test]
+    fn lines_are_stacked_and_join_relations() {
+        let mut e = Editor::default();
+        let mut ids = [0., 100., 200.].map(|x| {
+            let r = Rect::new(x, 0., x + 40. + x / 10., 50.);
+            let bar = Item::new(Kind::Rectangle { radius: 0. }, r, 0);
+            e.insert(vec![bar], Vec2::ZERO);
+            e.primary().unwrap()
+        });
+        // From the front.
+        ids.reverse();
+        let names = ids.map(|id| id.to_string());
+        let order = |e: &Editor| -> Vec<Id> {
+            let mut all: Vec<_> = e.doc().items().map(|i| i.id).collect();
+            all.reverse();
+            all
+        };
+        assert_eq!(order(&e), ids);
+        let before = e.doc().clone();
+        e.select(Some(ids[2]), false);
+        let taken = run(&mut e, &json!(["lifted", names[2]])).unwrap();
+        assert_eq!(taken, json!([names[2]]));
+        let rows = json!([[names[0], 0], [names[1], 0]]);
+        let land = run(&mut e, &json!(["land", taken, rows, 1, 3])).unwrap();
+        assert_eq!((&land["gap"], &land["depth"]), (&json!(1), &json!(0)));
+        assert_eq!(land["to"], json!([null, null, names[0]]));
+        assert_eq!(land["fault"], Value::Null);
+        assert_eq!(e.doc(), &before);
+        run(&mut e, &json!(["stack", taken, land["to"]])).unwrap();
+        assert_eq!(order(&e), [ids[0], ids[2], ids[1]]);
+        e.undo();
+        assert_eq!(e.doc(), &before);
+
+        e.select(Some(ids[0]), false);
+        e.select(Some(ids[1]), true);
+        run(&mut e, &json!(["relate", "Equal width"])).unwrap();
+        let links = |e: &Editor| panel(e, 1., Point::ZERO)["links"].clone();
+        let tie = links(&e)[0][0].clone();
+        assert!(
+            links(&e)[0][6]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|m| m[1] == false)
+        );
+        let ask = json!(["canJoin", tie, [names[0]]]);
+        assert!(
+            run(&mut e, &ask).unwrap().is_string(),
+            "it is inside already"
+        );
+        let ask = json!(["canJoin", tie, [names[2]]]);
+        assert_eq!(run(&mut e, &ask).unwrap(), Value::Null);
+        run(&mut e, &json!(["joinLayers", tie, [names[2]]])).unwrap();
+        assert_eq!(links(&e)[0][6].as_array().unwrap().len(), 3);
+        run(&mut e, &json!(["takeOut", tie, ids[2]])).unwrap();
+        assert_eq!(links(&e)[0][6].as_array().unwrap().len(), 2);
+        assert!(run(&mut e, &json!(["takeOut", tie, ids[0]])).is_err());
     }
 
     /// The path of a tutorial step: open a scene, press, move and let go.

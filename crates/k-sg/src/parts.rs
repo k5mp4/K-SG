@@ -2,7 +2,7 @@
 //! while the content of a copy is edited.
 use super::*;
 use crate::{icons::*, paint, workspace::tip};
-use gpui::{Div, FontWeight, Stateful, canvas, div, rgb, rgba};
+use gpui::{Div, Stateful, canvas, div, rgb, rgba};
 use k_sg_core::{BezPath, Brushes, LinkedCopy, Part, Swatch};
 use std::{collections::HashMap, rc::Rc, sync::Arc};
 
@@ -214,8 +214,8 @@ impl Studio {
                 )
             })
     }
-    /// In view below the layers as soon as there is a part.
-    pub(crate) fn parts_panel(&mut self, cx: &mut Context<Self>) -> Option<Div> {
+    /// Dedicated Parts panel shown under the Parts tab in the left sidebar.
+    pub(crate) fn parts_panel_view(&mut self, cx: &mut Context<Self>) -> Div {
         let t = self.theme();
         let parts: Vec<_> = self
             .editor
@@ -228,37 +228,28 @@ impl Studio {
             .0
             .retain(|id, _| parts.iter().any(|p| p.0 == *id));
         if parts.is_empty() {
-            return None;
+            return div()
+                .flex_1()
+                .min_h_0()
+                .p(px(14.))
+                .text_size(px(12.))
+                .text_color(rgb(t.muted))
+                .child("Part はまだありません。図形を選んで Ctrl+K（または Arrange の Make part）で作れます。");
         }
         let chosen = self.editor.selected_copy().map(|c| c.part);
         let mut list = div()
             .id("parts")
             .flex()
             .flex_col()
-            .px(px(7.))
-            .pb(px(7.))
-            .max_h(px(224.))
+            .flex_1()
+            .min_h_0()
+            .p(px(7.))
+            .gap(px(2.))
             .overflow_y_scroll();
         for (id, part) in &parts {
             list = list.child(self.part_row(*id, part, chosen == Some(*id), cx))
         }
-        Some(
-            div()
-                .flex()
-                .flex_col()
-                .flex_none()
-                .border_t_1()
-                .border_color(rgb(t.edge))
-                .child(
-                    row()
-                        .px(px(15.))
-                        .gap(px(8.))
-                        .h(px(38.))
-                        .child(icon(PART, t.muted, 15.))
-                        .child(div().font_weight(FontWeight::SEMIBOLD).child("Parts")),
-                )
-                .child(list),
-        )
+        div().flex().flex_col().flex_1().min_h_0().child(list)
     }
     pub(crate) fn part_section(&self, cx: &mut Context<Self>, copy: LinkedCopy) -> Stateful<Div> {
         let others = copy.uses - 1;

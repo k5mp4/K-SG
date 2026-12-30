@@ -196,6 +196,9 @@ impl Studio {
         let (ed, z) = (&self.editor, self.camera.zoom);
         let direct = self.tool == Tool::Direct;
         let hot = self.hot_grip().map(|g| (g.id, g.corner));
+        if ed.selection_mode != SelectionMode::Auto {
+            return;
+        }
         for g in ed.round_grips(z, direct) {
             let center = map(g.position(z));
             let active = ed.rounding() || hot == Some((g.id, g.corner));
@@ -532,7 +535,14 @@ impl Studio {
                         path(w, &envelope, map, Some(1.5), 0x03786f);
                     }
                 }
-                let handles = curve_handles(data);
+                if let Some(edges) = ed.selected_edges() {
+                    path(w, &edges, map, Some(5.), 0xffffff);
+                    path(w, &edges, map, Some(3.), 0xf07818);
+                }
+                let mut handles = curve_handles(data);
+                if ed.selection_mode != SelectionMode::Auto {
+                    handles.retain(|h| h.origin.is_none());
+                }
                 if !preview {
                     self.draw_symmetry(w, map, id, &handles)
                 }
@@ -566,7 +576,10 @@ impl Studio {
                     marker(w, map(end), false, true, theme.accent);
                 }
                 let locks = &ed.item(id).g2_locks;
-                if !preview && (self.diagnostics || !locks.is_empty()) {
+                if !preview
+                    && ed.selection_mode == SelectionMode::Auto
+                    && (self.diagnostics || !locks.is_empty())
+                {
                     for j in junctions(data) {
                         let locked = locks.contains(&j.index);
                         if !self.diagnostics && !locked {
@@ -825,7 +838,8 @@ impl Studio {
                         ))
                     }
                 }
-                let handles = if ed.marquee().is_some() {
+                let handles = if ed.marquee().is_some() || ed.selection_mode == SelectionMode::Face
+                {
                     vec![]
                 } else {
                     ed.handles(z)

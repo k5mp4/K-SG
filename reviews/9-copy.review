@@ -37,14 +37,14 @@ key ctrl-z
 expect unchanged
 step 2
 click 660 460
-key 1
+key home
 hold alt
 down 660 460
 drag 660 990
 up
 hold none
 expect shapes 4
-key 1
+key home
 move 660 990
 shot 4-frame
 step 4

@@ -8,12 +8,25 @@ use crate::{
 use gpui::{App, Div, PathBuilder, Stateful, div, quad, rgb, rgba};
 
 /// The color of everything that ties shapes together.
-const INK: u32 = 0x9a4dff;
-const RED: u32 = 0xd51b50;
+pub(crate) const INK: u32 = 0x9a4dff;
+pub(crate) const RED: u32 = 0xd51b50;
+/// Colors that tell relations from each other, and those on a dark ground.
+/// Blue is the selection, and red a conflict.
+const HUES: [(u32, u32); Tag::HUES] = [
+    (INK, 0xc9a4ff),
+    (0xb85c00, 0xffb066),
+    (0x0b857a, 0x62d6c8),
+    (0xc0339f, 0xf59adf),
+    (0x64780f, 0xc3d65c),
+    (0x0a79b5, 0x7cc8f5),
+];
 /// Parts of a new radial symmetry.
 pub(crate) const PETALS: u32 = 6;
 /// More of them would only push the rest of the inspector away.
 const LISTED: usize = 6;
+
+/// Signs in one row of Layers. The name needs the rest.
+const SIGNS: usize = 3;
 
 /// A sign on the canvas that can be pressed.
 pub(crate) struct Badge {
@@ -23,29 +36,6 @@ pub(crate) struct Badge {
     pub sign: usize,
     text: String,
     ink: u32,
-}
-fn number(v: f64) -> String {
-    let text = format!("{v:.1}");
-    text.strip_suffix(".0").map_or(text.clone(), Into::into)
-}
-/// Short enough for the canvas.
-fn sign(m: &Mark) -> String {
-    use RelationKind::*;
-    let value = m.value.map(number).unwrap_or_default();
-    match m.kind {
-        EqualWidth | EqualSpacing | EqualLength => format!("= {value}"),
-        EqualRadius => format!("= R {value}"),
-        Horizontal => "H".into(),
-        Vertical => "V".into(),
-        Parallel => "//".into(),
-        Perpendicular => "90°".into(),
-        Tangent => "T".into(),
-        Coincident => "+".into(),
-        Distance => value,
-        MinDistance | MinWidth => format!("≥ {value}"),
-        MaxWidth => format!("≤ {value}"),
-        Fixed => "Fixed".into(),
-    }
 }
 
 impl Studio {
@@ -64,13 +54,9 @@ impl Studio {
             let ink = match m.strength {
                 _ if clash => RED,
                 Strength::Off => 0x8c929c,
-                _ => INK,
+                _ => self.hue(m.relation),
             };
-            let text = match m.strength {
-                Strength::Soft => format!("{} ~", sign(&m)),
-                Strength::Off => format!("{} Off", sign(&m)),
-                _ => sign(&m),
-            };
+            let text = m.text();
             for (k, &p) in m.signs.iter().enumerate() {
                 let width = 16. + text.chars().count() as f64 * 6.6;
                 let p = self.view.center() + self.camera.screen(p).to_vec2();
@@ -139,7 +125,10 @@ impl Studio {
         }
         let hot = self.badge_at(self.cursor).filter(|_| self.pointing());
         for b in badges {
-            if hot == Some((b.relation, b.sign)) {
+            let typing = self.number.as_ref().and_then(|n| {
+                (n.field == Field::Relation(b.relation)).then(|| format!("{}│", n.text))
+            });
+            if typing.is_some() || hot == Some((b.relation, b.sign)) {
                 let area = b.area.inflate(2.5, 2.5);
                 w.paint_quad(quad(
                     crate::paint::bounds(area),
@@ -150,7 +139,7 @@ impl Studio {
                     gpui::BorderStyle::Solid,
                 ))
             }
-            flag(w, cx, b.area.origin(), b.text, b.ink)
+            flag(w, cx, b.area.origin(), typing.unwrap_or(b.text), b.ink)
         }
     }
 
@@ -337,40 +326,162 @@ impl Studio {
                 .children(pairs(kinds)),
         )
     }
+    /// The sign of a relation in the left panel. A filled one also holds something
+    /// that is selected.
+    pub(crate) fn tie_chip(&self, tie: &Tie) -> Div {
+        let ed = &self.editor;
+        let ink = self.tie_ink(tie);
+        let on = tie.items().any(|id| ed.selected().contains(&id));
+        let light = HUES.iter().find(|h| h.0 == ink).map(|h| h.1);
+        let plain = match ink {
+            RED if self.dark => 0xff7684,
+            _ if self.dark => light.unwrap_or(ink),
+            _ => ink,
+        };
+        let fg = if on { 0xffffff } else { plain };
+        let number = self.tag(tie.id).number;
+        div()
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .flex_none()
+            .h(px(18.))
+            .px(px(4.))
+            .rounded(px(5.))
+            .bg(rgba((ink << 8) | if on { 0xff } else { 0x26 }))
+            .text_color(rgb(fg))
+            .text_size(px(9.5))
+            .child(crate::icons::icon(
+                crate::menus::relation_icon(tie.kind),
+                fg,
+                12.,
+            ))
+            .when_some(number, |b, n| b.child(format!("{n}")))
+    }
+    fn tag(&self, id: Id) -> Tag {
+        self.layers.tags.get(&id).copied().unwrap_or_default()
+    }
+    fn hue(&self, id: Id) -> u32 {
+        HUES[self.tag(id).hue].0
+    }
+    /// What a relation is called beside others of its kind.
+    pub(crate) fn tie_name(&self, id: Id) -> String {
+        let tie = self.editor.relation(id);
+        tie.map_or(String::new(), |t| self.tag(id).name(t.kind))
+    }
+    pub(crate) fn tie_ink(&self, tie: &Tie) -> u32 {
+        if self.editor.clashing().contains(&tie.id) {
+            RED
+        } else if tie.strength == Strength::Off {
+            0x8c929c
+        } else {
+            self.hue(tie.id)
+        }
+    }
+    fn chip(&self, ink: u32, on: bool, text: String) -> Div {
+        let light = HUES.iter().find(|h| h.0 == ink).map(|h| h.1);
+        let plain = match ink {
+            RED if self.dark => 0xff7684,
+            _ if self.dark => light.unwrap_or(ink),
+            _ => ink,
+        };
+        div()
+            .flex_none()
+            .px(px(4.))
+            .rounded(px(4.))
+            .text_size(px(10.))
+            .bg(rgba((ink << 8) | if on { 0xff } else { 0x26 }))
+            .text_color(rgb(if on { 0xffffff } else { plain }))
+            .child(text)
+    }
+    /// Signs of the relations of a shape, for its row in Layers.
+    pub(crate) fn layer_ties(&self, cx: &mut Context<Self>, item: Id, ties: &[&Tie]) -> Div {
+        let (shown, rest) = ties.split_at(ties.len().min(SIGNS));
+        let signs = shown.iter().map(|tie| {
+            let id = tie.id;
+            let ink = self.tie_ink(tie);
+            let text = format!(
+                "{}   ·   {}\nクリックで、つながる図形を選択",
+                self.tie_name(id),
+                tie.members()
+            );
+            self.tie_chip(tie)
+                .id(gpui::SharedString::from(format!("tie-{item}-{id}")))
+                .cursor_pointer()
+                .hover(move |s| s.bg(rgb(ink)).text_color(rgb(0xffffff)))
+                .tooltip(tip(text))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |s, _, w, cx| {
+                        cx.stop_propagation();
+                        s.act(Action::RelationShapes(id), w, cx);
+                        s.layers.stay(&s.editor);
+                        cx.notify()
+                    }),
+                )
+        });
+        let signs: Vec<_> = signs.collect();
+        line()
+            .flex_none()
+            .gap(px(3.))
+            .children(signs)
+            .when(!rest.is_empty(), |b| {
+                let names: Vec<_> = rest.iter().map(|t| self.tie_name(t.id)).collect();
+                let more = self.chip(INK, false, format!("+{}", rest.len()));
+                let more = more.id(gpui::SharedString::from(format!("ties-{item}")));
+                b.child(more.tooltip(tip(names.join("\n"))))
+            })
+    }
     fn relation_entry(&self, cx: &mut Context<Self>, tie: &Tie, clash: bool) -> Div {
         let t = self.theme();
         let id = tie.id;
-        let ink = if clash {
-            RED
-        } else if matches!(tie.strength, Strength::Off) {
-            t.dot
-        } else {
-            INK
-        };
         let head = line()
             .child(
                 self.button(cx, format!("relation-{id}"), Action::RelationShapes(id))
                     .flex_1()
                     .h(px(24.))
-                    .px(px(6.))
+                    .px(px(5.))
                     .justify_start()
                     .text_size(px(12.))
-                    .child(div().size(px(8.)).rounded(px(4.)).bg(rgb(ink)))
-                    .child(tie.kind.name())
+                    .child(self.tie_chip(tie))
+                    .child(self.tie_name(id))
                     .child(
                         div()
                             .text_color(rgb(t.muted))
                             .child(format!("{}", tie.members())),
                     )
-                    .tooltip(tip(format!("{}\nクリックで図形を選択", tie.kind.about()))),
+                    .tooltip(tip(format!(
+                        "{}\nクリックで、つながる図形を選択\nShift＋クリックで図形を選び足すと、Add selected で加えられます",
+                        tie.kind.about()
+                    ))),
             )
             .child(
                 self.button(cx, format!("untie-{id}"), Action::Unrelate(id))
                     .h(px(24.))
                     .px(px(7.))
                     .text_size(px(12.))
-                    .child("Remove"),
+                    .child("Remove")
+                    .tooltip(tip("この関係をなくします")),
             );
+        let joining = self.editor.joining(id).map(|how| {
+            let (name, text) = match how {
+                Joining::Add(n) => (
+                    "Add selected",
+                    format!("選択中の {n}つを、この関係に加えます"),
+                ),
+                Joining::TakeOut(n) => (
+                    "Take out selected",
+                    format!("選択中の {n}つを、この関係から外します"),
+                ),
+            };
+            self.button(cx, format!("join-{id}"), Action::Join(id))
+                .w_full()
+                .h(px(24.))
+                .text_size(px(12.))
+                .bg(rgb(t.field))
+                .child(name)
+                .tooltip(tip(text))
+        });
         let strengths = Strength::ALL.map(|s| {
             let text = match s {
                 Strength::Hard => "必ず守ります",
@@ -393,14 +504,12 @@ impl Studio {
             .border_1()
             .border_color(rgb(if clash { RED } else { t.edge }))
             .child(head)
+            .children(joining)
             .child(line().children(strengths))
-            .when(tie.kind.numeric(), |b| {
-                let name = match tie.kind {
-                    RelationKind::MaxWidth | RelationKind::MinWidth => "Width",
-                    _ => "Distance",
-                };
-                b.child(line().child(self.field(cx, name, Field::Relation(id), tie.value, 1.)))
-            })
+            .children(tie.kind.measure().map(|name| {
+                let value = self.editor.relation_value(id).unwrap_or_default();
+                line().child(self.field(cx, name, Field::Relation(id), value, 1.))
+            }))
     }
 }
 fn line() -> Div {
