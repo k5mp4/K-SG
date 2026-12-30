@@ -6,8 +6,13 @@ import { catalog } from "./public/tutorials.js";
 const { genres, tutorials } = catalog(await readFile(new URL("../reviews/tutorials.tsv", import.meta.url), "utf8"));
 
 test("旧 URL と統合後の台本を重複なく登録する", async () => {
-  const files = await readdir(new URL("../reviews/", import.meta.url));
-  const scripts = files.filter((file) => file.endsWith(".review"));
+  const folder = new URL("../reviews/", import.meta.url);
+  const scripts = [];
+  for (const file of (await readdir(folder)).filter((file) => file.endsWith(".review"))) {
+    const lines = (await readFile(new URL(file, folder), "utf8")).split(/\r?\n/);
+    // デスクトップ版だけの台本は scenes.json に入らないので、登録すると再生できない。
+    if (!lines.includes("desktop")) scripts.push(file);
+  }
   const order = tutorials.flatMap(([, id, aliases]) => [id, ...aliases]);
   assert.deepEqual(order.map((name) => name + ".review").sort(), scripts.sort());
   assert.equal(new Set(tutorials.map(([title]) => title)).size, tutorials.length);

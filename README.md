@@ -73,7 +73,7 @@ cargo test --workspace
 cargo run --release -p k-sg-core --example measure
 ```
 
-Web 版と共通の5ジャンル・15本の操作レビューは `cargo run --locked -p k-sg -- --review` で開けます。[操作レビュー](docs/REVIEW.md) を参照してください。
+Web 版と共通の6ジャンル・18本の操作レビューは `cargo run --locked -p k-sg -- --review` で開けます。[操作レビュー](docs/REVIEW.md) を参照してください。
 
 初回は GPUI と Windows 関連の依存関係のビルドに時間がかかります。ビルド済みの開発版は target/debug/k-sg.exe です。描画環境を必要としないテストは cargo test -p k-sg-core で実行できます。
 
@@ -102,7 +102,7 @@ npm run dev
 
 [ブラウザで開く](http://127.0.0.1:7812/)。Rust、`reviews/` の台本や図形を変更したら `web/build.ps1` で再ビルドします。配信するのは `web/public/` の中身だけです。プロジェクトの読み書きはありません。再読み込みで初期状態に戻ります。文字を使うと、選んだ書体のファイルを利用者のブラウザが Google Fonts から直接読み込みます。
 
-起動時は GPUI 版と同じ Symbol studies が開きます。左上のメニューで Bézier に切り替えると波形を編集できます。New で空のキャンバスから始めます。右上の Start tutorial から、5ジャンル・15本のチュートリアルを選べます。各 Demo は最初に開いた図形を使い、前の手順の結果を次の操作に引き継ぎます。http://127.0.0.1:7812/#51-variations のように場面の名前を付けると、対応するチュートリアルの先頭から始まります。
+起動時は GPUI 版と同じ Symbol studies が開きます。左上のメニューで Bézier に切り替えると波形を編集できます。New で空のキャンバスから始めます。右上の Start tutorial から、6ジャンル・18本のチュートリアルを選べます。各 Demo は最初に開いた図形を使い、前の手順の結果を次の操作に引き継ぎます。http://127.0.0.1:7812/#51-variations のように場面の名前を付けると、対応するチュートリアルの先頭から始まります。
 
 Feedback を押すと、感想と画面の画像を `web/worker.js` が受け取り、データベース（Cloudflare D1）に1件1行で保存します。`npm run dev` で動かしている間の保存先は手元の `web/.wrangler/` で、Cloudflare には送りません。届いた感想は `web` フォルダーで次のように扱います。
 

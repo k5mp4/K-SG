@@ -2143,7 +2143,7 @@ mod tests {
     fn tutorial_order_and_legacy_names() {
         let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reviews");
         let (list, at) = tutorials(&folder, Some("12-modal"), false).unwrap();
-        assert_eq!(list.len(), 15);
+        assert_eq!(list.len(), 18);
         assert_eq!(list[0].tool, "Select");
         assert_eq!(at, 2);
         assert_eq!(list[at].name, "56-direct");
@@ -2159,6 +2159,8 @@ mod tests {
             "clik 1 2",
             "move 1",
             "expect shapes many",
+        let (list, at) = tutorials(&folder, Some("55-text"), false).unwrap();
+        assert_eq!((list.len(), list[at].tool.as_str()), (18, "Text"));
             "hold hyper",
             "step 1",
         ] {
