@@ -47,20 +47,21 @@ export default {
   "縮小 (-)": "Zoom out (-)",
   "全体を表示 (0)": "Show the whole picture (0)",
   "拡大 (+)": "Zoom in (+)",
-  "画像の上をドラッグして、気になる場所に印を付けられます。細かい所は、ホイールか2本の指で拡大し、Hand で動かします。":
-    "Drag on the picture to mark the spot you mean. For small details, scroll or pinch to zoom in, and use Hand to move around.",
+  "画像をドラッグすると、気になる場所に印を付けられます。ホイールか2本の指で拡大でき、拡大中は Hand で動かせます。":
+    "Drag on the picture to mark the spot you mean. Scroll or pinch to zoom in, then use Hand to move around.",
   "感想": "Your feedback",
-  "使ってみて気づいたことや、迷ったところを書いてください。":
+  "気づいたことや、迷ったところを書いてください。":
     "Tell us what you noticed, or where you got stuck.",
-  "送信するのは、感想、画面の画像と付けた印、場面とツールの名前、画面の大きさ、ブラウザの種類です。Screenshot を外すと画像と印は送りません。":
-    "We send your feedback, the picture with your marks, the names of the scene and tool, your screen size, and your browser type. Untick Screenshot to leave out the picture and marks.",
-  "K-SG の改善のためだけに使い、1年後に自動で削除します。連続した送信を防ぐために IP アドレスを確認しますが、保存しません。感想には、名前や連絡先などの個人情報を書かないでください。":
-    "We use it only to improve K-SG and delete it automatically after one year. We check your IP address to prevent repeated sending, but do not store it. Please leave out names, contact details, and other personal information.",
+  "感想と画像のほかに、場面とツールの名前、画面の大きさ、ブラウザの種類を送ります。画像を送りたくないときは Screenshot を外してください。":
+    "Along with your feedback and the picture, we send the names of the scene and tool, your screen size, and your browser type. Untick Screenshot to leave out the picture.",
+  "K-SG の改善にだけ使い、1年後に自動で削除します。名前や連絡先などの個人情報は書かないでください。":
+    "We use it only to improve K-SG and delete it automatically after one year. Please leave out names, contact details, and other personal information.",
   "送信しました。ありがとうございます。": "Sent. Thank you!",
   "受付番号": "Reference number",
-  "1年を待たずに削除したいときは、この番号を": "To have it deleted sooner, use",
-  "に書いてください。番号は後から確認できません。Issues は誰でも読めるので、感想の内容や個人情報は書かないでください。":
-    "to post this number. You will not be able to look the number up later. Anyone can read Issues, so please do not include your feedback or personal information there.",
+  "番号はこの画面にしか出ません。1年を待たずに削除したいときは、この番号を":
+    "This number is shown only here. To have your feedback deleted sooner, use",
+  "に書いてください。誰でも読める場所なので、感想の内容や個人情報は書かないでください。":
+    "to post this number. Anyone can read Issues, so please do not include your feedback or personal information there.",
   "画像にできませんでした": "The picture could not be made.",
   "送信しています…": "Sending…",
   "続けて送れる回数を超えました。1分ほど待ってから Send を押してください。":
