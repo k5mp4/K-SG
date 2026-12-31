@@ -34,13 +34,13 @@ impl PanelKind {
         }
     }
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PanelSide {
     Left,
     Right,
 }
 /// Where a panel is dropped.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum PanelPlace {
     /// A new column, next to the canvas or next to the side of the window.
     Column { side: PanelSide, inner: bool },
@@ -50,7 +50,7 @@ pub enum PanelPlace {
     Float { x: f64, y: f64 },
 }
 /// When a panel is shown.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PanelShow {
     /// Once the selection has something to show there.
     #[default]

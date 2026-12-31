@@ -9,6 +9,8 @@ thread_local! {
     /// The artwork of a review scene as it was opened.
     static ORIGINAL: RefCell<Document> = RefCell::default();
     static GRID: RefCell<Option<VariationGrid>> = const { RefCell::new(None) };
+    /// Where the page has its panels.
+    static LAYOUT: RefCell<PanelLayout> = RefCell::default();
 }
 
 #[unsafe(no_mangle)]
@@ -765,6 +767,251 @@ fn variants(e: &mut Editor, op: &str, n: usize, v: f64) -> Result<Value, String>
     })
 }
 
+/// What the context and radial menus need to know about the selection.
+fn menu(e: &Editor) -> Value {
+    let items: Vec<_> = e.selected().iter().map(|&id| e.item(id)).collect();
+    let joints = e.selected_junctions();
+    let lockable: Vec<_> = joints.iter().filter(|j| j.lockable).collect();
+    let locked = !lockable.is_empty()
+        && e.curve_id().is_some_and(|id| {
+            let locks = &e.item(id).g2_locks;
+            lockable.iter().all(|j| locks.contains(&j.index))
+        });
+    let relations: Vec<_> = RelationKind::ALL
+        .into_iter()
+        .map(|k| {
+            let fits = e.can_relate(k);
+            (k.name(), k.about(), fits, fits && e.related(k).is_some())
+        })
+        .collect();
+    json!({
+        "selected": items.len(),
+        "anchors": e.anchors().len(),
+        "sealed": e.sealed(),
+        "frame": items.iter().any(|i| i.kind.frame()),
+        "curve": e.curve_id().is_some(),
+        "metaball": e.selected_metaball().is_some(),
+        "blend": e.selected_morph().is_some(),
+        "masked": masked(e),
+        "combined": combined(e, Channel::Fill),
+        "copy": e.selected_copy().is_some(),
+        "group": e.selected_group().is_some(),
+        "symmetric": e.symmetry_axis().is_some(),
+        "nextMirror": e.mirroring().is_some_and(|m| m.count > 1),
+        "lockable": !lockable.is_empty(),
+        "locked": locked,
+        "expandable": expandable(e),
+        "inspecting": e.report().is_some(),
+        "relations": relations,
+    })
+}
+fn masked(e: &Editor) -> bool {
+    let groups = e.doc().groups();
+    let mut items = e.selected().iter().map(|&id| e.item(id));
+    items.any(|i| e.doc().chain(i).any(|g| groups[&g].mask.is_some()))
+}
+/// Whether the selection looks different from what it was made from.
+fn expandable(e: &Editor) -> bool {
+    e.selected().iter().map(|&id| e.item(id)).any(|i| {
+        !i.deformers().is_empty()
+            || !i.serifs().is_empty()
+            || !i.widths().is_empty()
+            || i.skeleton().is_some()
+            || i.min_width > 0.
+    })
+}
+fn combined(e: &Editor, channel: Channel) -> Option<&'static str> {
+    e.selected_effect(channel).map(|f| match f.operation {
+        Operation::Union => "Union",
+        Operation::Subtract => "Subtract",
+        Operation::Intersect => "Intersect",
+        Operation::Xor => "Exclude",
+    })
+}
+
+/// What the panels beside the canvas have for the selection: how much of it is
+/// in use and whether that opens the panel, or why there is nothing. The rules
+/// are those of `panel_content` in the desktop version. `placing` is true while
+/// the side that stays is chosen.
+fn contents(e: &Editor, tool: &str, placing: bool) -> Value {
+    let items = || e.selected().iter().map(|&id| e.item(id));
+    let item = e.primary().map(|id| e.item(id));
+    let (one, sealed) = (e.selected().len() == 1, e.sealed());
+    let frame = items().any(|i| i.kind.frame());
+    let outside = |g: Id| !(sealed && e.doc().copy_around(Some(g)).is_some());
+    let metaball = e.selected_metaball().is_some_and(|m| outside(m.0));
+    let blend = e.selected_morph().is_some_and(|m| outside(m.0));
+    let edited = one && item.is_some_and(|i| i.point_edits().is_some());
+    let points = !sealed && !edited && e.point_count().is_some();
+    let outlined = |id: Id, closed| {
+        let i = e.item(id);
+        let path = matches!(i.kind, Kind::Path(_));
+        path && if closed {
+            i.text().is_none() && all_closed(e.eval(id).outline())
+        } else {
+            !all_closed(&e.eval(id).path)
+        }
+    };
+    let all = |closed| item.is_some() && e.selected().iter().all(|&id| outlined(id, closed));
+    let separates = !sealed && all(true);
+    let elsewhere = [
+        ("serif", items().map(|i| i.serifs().len()).sum::<usize>()),
+        ("width", e.width_count()),
+    ];
+    let channels = [Channel::Fill, Channel::Stroke].map(|c| combined(e, c));
+
+    let content = |kind| -> Result<(usize, bool), &str> {
+        if kind == PanelKind::Tool {
+            let settings = match tool {
+                "text" | "build" | "pivot" | "serif" => true,
+                "width" => e.selected_width_region().is_some(),
+                "edit" => e.curve_id().is_some(),
+                _ => false,
+            };
+            return settings
+                .then_some((0, true))
+                .ok_or("このツールに設定はありません");
+        }
+        let item = item.ok_or("図形を選択すると使えます")?;
+        let inside = "Part の中に入ると使えます";
+        match kind {
+            PanelKind::Tool => unreachable!(),
+            PanelKind::Shape => {
+                let text = !sealed && tool != "text" && items().any(|i| i.text().is_some());
+                if text || e.selected_copy().is_some() {
+                    return Ok((0, true));
+                }
+                if sealed {
+                    return Err(inside);
+                }
+                let numbers = one
+                    && match item.made_from().0 {
+                        Kind::Radial(_) | Kind::Rectangle { .. } | Kind::Superellipse(_) => true,
+                        Kind::Path(_) => item.corner_radius().is_some_and(|r| r > 0.),
+                        _ => false,
+                    };
+                // The other tools work on points and sides, not on these numbers.
+                let front = tool == "select" || shape(tool).is_some();
+                if numbers && front || edited || item.skeleton().is_some() {
+                    return Ok((0, true));
+                }
+                (numbers || one || points && tool != "edit" || separates)
+                    .then_some((0, false))
+                    .ok_or("この図形だけの数値はありません")
+            }
+            PanelKind::Effects => {
+                let own = !sealed && !frame;
+                let joined = usize::from(metaball) + usize::from(blend);
+                if !own && joined == 0 {
+                    return Err(if sealed {
+                        inside
+                    } else {
+                        "フレームには使えません"
+                    });
+                }
+                let mut used = joined;
+                let mut here = 0;
+                if own {
+                    used += items().map(|i| i.deformers().len()).max().unwrap_or(0);
+                    used += usize::from(items().any(|i| i.min_width > 0.));
+                    for (name, count) in elsewhere {
+                        used += usize::from(count > 0);
+                        // Its own numbers are in the panel of the tool.
+                        here += usize::from(count > 0 && name == tool)
+                    }
+                }
+                Ok((used, used > here))
+            }
+            PanelKind::Pathfinder => {
+                let used = channels.iter().flatten().count();
+                if sealed && e.selected_copy().is_some() {
+                    return Err(inside);
+                }
+                if one && used == 0 {
+                    return Err("図形を2つ以上選択すると使えます");
+                }
+                Ok((used, used > 0))
+            }
+            PanelKind::Relations | PanelKind::Symmetry if sealed => Err(inside),
+            PanelKind::Relations | PanelKind::Symmetry if !matches!(tool, "select" | "edit") => {
+                Err("Select と Direct selection で使えます")
+            }
+            PanelKind::Relations => {
+                let mut ties: Vec<_> = e.selected_relations().map(|t| t.id).collect();
+                ties.extend(e.clashing());
+                ties.sort_unstable();
+                ties.dedup();
+                Ok((ties.len(), !ties.is_empty()))
+            }
+            PanelKind::Symmetry => {
+                e.curve_id().ok_or("図形を1つだけ選択すると使えます")?;
+                let used = usize::from(e.symmetry_axis().is_some());
+                Ok((used, used > 0 || placing))
+            }
+        }
+    };
+    let panels: Vec<_> = PanelKind::ALL
+        .into_iter()
+        .map(|kind| match content(kind) {
+            Ok((used, opens)) => json!({"name":kind.name(),"used":used,"opens":opens}),
+            Err(lack) => json!({"name":kind.name(),"used":0,"opens":false,"lack":lack}),
+        })
+        .collect();
+    json!({
+        "panels": panels,
+        "sealed": sealed,
+        "frame": frame,
+        "copy": e.selected_copy().map(|c| (c.uses, c.recolored, c.entered)),
+        "group": e.selected_group().is_some(),
+        "masked": masked(e),
+        "expandable": expandable(e),
+        "metaball": metaball,
+        "blend": blend,
+        "canMetaball": e.selected_metaball().is_none(),
+        "canBlend": e.selected().len() == 2 && e.selected_morph().is_none(),
+        "points": points && tool != "edit",
+        "joins": e.selected().len() == 2 && tool != "edit" && all(false),
+        "separates": separates,
+        "path": item.is_some_and(|i| matches!(i.kind, Kind::Path(_))),
+        "combined": channels,
+        "lined": items().any(|i| i.stroke.is_some()),
+        "elsewhere": elsewhere.into_iter().filter(|t| t.1 > 0 && t.0 != tool).collect::<Vec<_>>(),
+        "mixed": e.effect_list().is_none(),
+        "pinned": e.pinned(),
+        "regions": !e.regions().is_empty() || !e.strands().is_empty(),
+    })
+}
+/// Read or change where the panels are. Every step answers with the layout, and
+/// `try` answers with what a step would lead to.
+fn layout(args: &Value) -> Result<Value, String> {
+    let wrong = |_| "パネルの配置を変えられませんでした".to_owned();
+    let step = args[1].as_str().unwrap_or_default();
+    let kind = || serde_json::from_value::<PanelKind>(args[2].clone()).map_err(wrong);
+    LAYOUT.with_borrow_mut(|layout| {
+        let mut next = layout.clone();
+        match step {
+            "read" => next = PanelLayout::decode(args[2].as_str().unwrap_or_default())?,
+            "usual" => next = PanelLayout::default(),
+            "place" | "try" => next.place(
+                kind()?,
+                serde_json::from_value(args[3].clone()).map_err(wrong)?,
+            ),
+            "fold" => next.fold(kind()?, !layout.folded(kind()?)),
+            "show" => next.set_show(
+                kind()?,
+                serde_json::from_value(args[3].clone()).map_err(wrong)?,
+            ),
+            "reset" => next.reset(),
+            _ => (),
+        }
+        let mut answer = json!(next);
+        answer["usual"] = json!(next.is_usual());
+        if step != "try" {
+            *layout = next
+        }
+        Ok(answer)
+    })
+}
 pub fn run(e: &mut Editor, args: &Value) -> Result<Value, String> {
     let op = args[0].as_str().unwrap_or_default();
     if let Some(result) = letters::run(e, op, args) {
@@ -791,6 +1038,17 @@ pub fn run(e: &mut Editor, args: &Value) -> Result<Value, String> {
         "count" => return Ok(json!(count(e, label))),
         "overlay" => return Ok(overlay(e, label, at, z, shift, alt)),
         "escape" => return Ok(json!(escape(e, label))),
+        "menu" => return Ok(menu(e)),
+        "contents" => return Ok(contents(e, label, args[2] == true)),
+        "layout" => return layout(args),
+        // The menu acts on the shape it was opened on.
+        "target" => {
+            if let Some(hit) = e.hit(at, z)
+                && !e.selected().contains(&hit)
+            {
+                e.select(Some(hit), false)
+            }
+        }
         "release" => {
             // A press that never moved is a click on what lies there.
             let click = e.pivoting().is_some() && !e.pivot_moved();
@@ -1025,6 +1283,14 @@ pub fn run(e: &mut Editor, args: &Value) -> Result<Value, String> {
                 _ => None,
             },
         )?,
+        "removePoints" => {
+            if e.join_target().is_some() {
+                return Err("Ctrl J で端点を結合するか、パスを1つだけクリックしてください".into());
+            }
+            if !e.delete_points() {
+                return Err("開いたパスは2点、閉じたパスは3点が必要です".into());
+            }
+        }
         "divide" => {
             e.divide()?;
         }
@@ -1179,6 +1445,7 @@ pub fn run(e: &mut Editor, args: &Value) -> Result<Value, String> {
         "pins" => {
             e.toggle_pins()?;
         }
+        "resetPins" => e.edit_effects(EffectEdit::ResetPins(n))?,
         "effect" => e.edit_effects(EffectEdit::Add(
             Effect::all()
                 .into_iter()
@@ -1318,6 +1585,128 @@ mod tests {
         assert!(svg.as_str().unwrap().contains("<svg"));
         run(&mut e, &json!(["start", "Blank"])).unwrap();
         assert!(paths(&e).is_empty());
+    }
+
+    #[test]
+    fn menus_follow_the_selection() {
+        let mut e = Editor::default();
+        let art = include_str!("../../../../reviews/deform.svg");
+        run(&mut e, &json!(["scene", "deform.svg", art])).unwrap();
+        run(&mut e, &json!(["clear"])).unwrap();
+        let ask = |e: &mut Editor, args: Value| run(e, &args).unwrap();
+        assert_eq!(ask(&mut e, json!(["menu"]))["selected"], 0);
+
+        // A shape that is not selected becomes the target. Empty space and
+        // a shape that is selected already leave the selection alone.
+        ask(&mut e, json!(["target", 0, 210, 180, 1]));
+        let first = e.selected().to_vec();
+        assert_eq!(first.len(), 1);
+        ask(&mut e, json!(["target", 0, -50, -50, 1]));
+        assert_eq!(e.selected(), first);
+        let second = e.hit(Point::new(570., 200.), 1.);
+        e.select(second, true);
+        ask(&mut e, json!(["target", 0, 210, 180, 1]));
+        let both = ask(&mut e, json!(["menu"]));
+        assert_eq!(both["selected"], 2);
+        assert_eq!(
+            (&both["curve"], &both["frame"]),
+            (&json!(false), &json!(false))
+        );
+
+        ask(&mut e, json!(["pathfinder", "Exclude", "Fill"]));
+        assert_eq!(ask(&mut e, json!(["menu"]))["combined"], "Exclude");
+        e.undo();
+
+        e.select(Some(first[0]), false);
+        let one = ask(&mut e, json!(["menu"]));
+        assert_eq!(
+            (&one["curve"], &one["expandable"]),
+            (&json!(true), &json!(false))
+        );
+        let fixed = one["relations"].as_array().unwrap().last().unwrap();
+        assert_eq!(fixed[0], "Fixed");
+        assert_eq!((&fixed[2], &fixed[3]), (&json!(true), &json!(false)));
+        ask(&mut e, json!(["effect", 1]));
+        assert_eq!(ask(&mut e, json!(["menu"]))["expandable"], true);
+
+        // Points that the outline cannot do without stay.
+        let before = e.doc().clone();
+        e.select_all_anchors();
+        assert!(run(&mut e, &json!(["removePoints"])).is_err());
+        assert_eq!(e.doc(), &before);
+    }
+
+    #[test]
+    fn panels_open_for_what_is_in_use() {
+        let mut e = Editor::default();
+        let art = include_str!("../../../../reviews/deform.svg");
+        run(&mut e, &json!(["scene", "deform.svg", art])).unwrap();
+        run(&mut e, &json!(["clear"])).unwrap();
+        // The panels that open, and those that have something to show.
+        let ask = |e: &mut Editor, tool: &str, placing: bool| {
+            let all = run(e, &json!(["contents", tool, placing])).unwrap();
+            let names = |test: fn(&Value) -> bool| {
+                let panels = all["panels"].as_array().unwrap().iter();
+                let names = panels
+                    .filter(|p| test(p))
+                    .map(|p| p["name"].as_str().unwrap());
+                names.collect::<Vec<_>>().join(" ")
+            };
+            (
+                names(|p| p["opens"] == true),
+                names(|p| p["lack"].is_null()),
+            )
+        };
+        let pair = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+        assert_eq!(ask(&mut e, "select", false), pair("", ""));
+        assert_eq!(ask(&mut e, "text", false), pair("Tool", "Tool"));
+
+        let first = e.hit(Point::new(210., 180.), 1.);
+        e.select(first, false);
+        let one = "Shape Effects Relations Symmetry";
+        assert_eq!(ask(&mut e, "select", false), pair("", one));
+        assert_eq!(ask(&mut e, "select", true).0, "Symmetry");
+        assert_eq!(ask(&mut e, "edit", false).0, "Tool");
+        run(&mut e, &json!(["effect", 1])).unwrap();
+        assert_eq!(ask(&mut e, "select", false).0, "Effects");
+        e.undo();
+
+        e.select(e.hit(Point::new(570., 200.), 1.), true);
+        run(&mut e, &json!(["pathfinder", "Union", "Fill"])).unwrap();
+        let (opens, ready) = ask(&mut e, "select", false);
+        assert_eq!(opens, "Pathfinder");
+        assert!(ready.contains("Relations") && !ready.contains("Symmetry"));
+    }
+    #[test]
+    fn a_panel_is_tried_before_it_moves() {
+        let mut e = Editor::default();
+        let mut step = |args: Value| run(&mut e, &args);
+        let usual = step(json!(["layout", "usual"])).unwrap();
+        assert_eq!(usual["usual"], true);
+        let side = json!({"Column":{"side":"Left","inner":true}});
+        let tried = step(json!(["layout", "try", "Effects", side])).unwrap();
+        assert_eq!(
+            (&tried["left"], &tried["usual"]),
+            (&json!([["Effects"]]), &json!(false))
+        );
+        assert_eq!(step(json!(["layout"])).unwrap(), usual);
+        let moved = step(json!(["layout", "place", "Effects", side])).unwrap();
+        assert_eq!(moved, tried);
+        let folded = step(json!(["layout", "fold", "Effects"])).unwrap();
+        assert_eq!(folded["folded"], json!(["Effects"]));
+
+        // The page keeps the answer as text and gives it back later.
+        step(json!(["layout", "usual"])).unwrap();
+        let back = step(json!(["layout", "read", folded.to_string()])).unwrap();
+        assert_eq!(back, folded);
+        for bad in [
+            json!(["layout", "place", "Colors", side]),
+            json!(["layout", "place", "Effects", "Left"]),
+            json!(["layout", "read", "{}"]),
+        ] {
+            assert!(step(bad).is_err());
+        }
+        assert_eq!(step(json!(["layout"])).unwrap(), folded);
     }
 
     /// What the page does while a line of the layers or a relation is dragged.

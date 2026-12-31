@@ -1,6 +1,5 @@
 title 右クリックメニューとラジアルメニュー
 open deform.svg
-desktop
 try 図形の上で右クリックすると、アイコン中心の2段階層メニューが開きます。Effects、Make symmetric、Relations などに重ねるとアイコン一覧が出ます。
 try キャンバス上で `Tab` を長押ししながら方向へ動かして離すと、ラジアルメニューから素早く呼び出せます。動かさず離すとクリックで選べます。
 try `A` で Direct selection に切り替えて右クリックや `Tab` を押すと、Curvature、Joints、Inspect、Relations などの点・曲線編集メニューに切り替わります。
@@ -39,3 +38,4 @@ say 暗いテーマでもアイコンと補助ラベルの視認性を確認し�
 theme
 shot 7-radial-dark
 menu close
+theme

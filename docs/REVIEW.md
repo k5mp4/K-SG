@@ -96,7 +96,7 @@ Web 版と同じ順番で全18本を再生し、`target/review/<場面>/` に PN
 | `dock fold パネル` / `dock toggle パネル` / `dock reset` | たたむか開く / 右パネルの Panels と同じ処理で開閉する / 最初の位置に戻す |
 | `expect panels パネル…` | 開いているパネルの名前を空白で区切って並べる。1つもなければ `none` |
 | `theme` | 明るいテーマと暗いテーマを切り替える |
-| `menu context X Y` / `menu sub 種類` / `menu radial X Y` / `menu flick DX DY` / `menu close` | デスクトップ版の右クリックメニュー・サブメニュー・ラジアルメニューの開閉と方向指定 |
+| `menu context X Y` / `menu sub 種類` / `menu radial X Y` / `menu flick DX DY` / `menu close` | 右クリックメニュー・サブメニュー・ラジアルメニューの開閉と方向指定。`flick` は方向を選ぶだけで、実行はしない |
 | `expect ornaments N` / `expect copies N` / `expect changed N` / `expect brushes N` | 選択したパスの装飾 / 表示中のコピー / 個別に変えたコピー / ドキュメントのブラシの数 |
 | `effects` | Effects パネルと、追加する種類の一覧を開閉 |
 | `expect selected N` | 選択中の図形数 |
@@ -108,13 +108,15 @@ Web 版と同じ順番で全18本を再生し、`target/review/<場面>/` に PN
 
 Layers の自動スクロールは `66-layers` で確認する。チュートリアルには載せず、Select の旧台本名の欄に登録した回帰確認用の台本なので、`--review-capture 66-layers` と `npm run check -- 66-layers` で再生する。手で操作するときは、アプリの Open で `reviews/layers.svg` を開く。
 
-パネルの表示とドッキングは `69-panels` で確認する。デスクトップ版だけの場面で、`tutorials.tsv` には載せていない。各場面はパネルを最初の位置に戻してから始まり、その PC に保存した配置は読み書きしない。
+パネルの表示とドッキングは `69-panels` で確認する。Select の旧台本名の欄に登録した確認用の台本で、両版で再生できる。各場面はパネルを最初の位置に戻してから始まり、保存した配置は読み書きしない。ブラウザ版の本物のマウスとキーでの動作は `web/docking.test.mjs` が確かめる。
 
-カーソルの形とフレームの名前は `70-pointers` で確認する。これもデスクトップ版だけの場面。再生と撮影では、本物のカーソルと同じ形を画面に描く。本物のカーソルは `--review 70-pointers` で自分のマウスを動かして見る。
+カーソルの形とフレームの名前は `70-pointers` で確認する。デスクトップ版だけの場面で、`tutorials.tsv` には載せていない。再生と撮影では、本物のカーソルと同じ形を画面に描く。本物のカーソルは `--review 70-pointers` で自分のマウスを動かして見る。
 
 点を辺に沿って動かす操作は `72-slide` で確認する。Direct selection の旧台本名の欄に登録している。
 
 辺と中心での拡縮は `71-scale` で確認する。Select の旧台本名の欄に登録した確認用の台本で、両版で再生できる。
+
+右クリックメニューとラジアルメニューは `68-menus` で確認する。Select の旧台本名の欄に登録した確認用の台本で、両版で再生できる。ブラウザ版の本物のマウスとキーでの動作は `web/menus.test.mjs` が確かめる。
 
 線を回したときの Equal spacing の向きは `67-spacing` で確認する。同じくチュートリアルには載せず、Relations の旧台本名の欄に登録している。
 
@@ -126,14 +128,12 @@ Layers の自動スクロールは `66-layers` で確認する。チュートリ
 cd web
 npm run check               # 全チュートリアル
 npm run check -- 4-pivot    # 1場面
-npm test                    # 感想、英語訳、文字の入力（要 build.ps1 と通信）
+npm test                    # 感想、英語訳、文字の入力、メニュー、パネル（要 build.ps1 と通信）
 ```
 
 check.mjs は画面を出さずに Chrome か Edge を起動し、demo を待ち時間なしで再生して `expect` を確かめる。`shot` の画像は `target/web-review/` に保存する。ほかのブラウザを使うときは環境変数 `BROWSER` に実行ファイルを指定する。合成した入力なので、実機でのマウスやタッチの確認の代わりにはならない。
 
 typing.test.mjs は、キー、クリック、日本語変換のイベントを Chrome に送り、文字の入力を確かめる。台本の `type` はブラウザの入力欄を通らないため、分けている。文字の場面とこのテストは Google Fonts から書体を読むので、通信が必要。
-
-`effects` は GPUI 版の一覧を開閉する行で、ブラウザ版では何もしない。
 
 ## 52-wave
 

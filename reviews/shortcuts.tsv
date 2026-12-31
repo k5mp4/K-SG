@@ -8,6 +8,9 @@ Shift + Click	選択を追加・解除	Toggle selection
 Ctrl+A	すべて選ぶ	Select all
 Arrows	1ずつ移動	Move by 1
 Shift+Arrows	10ずつ移動	Move by 10
+Menus
+Right click	操作メニューを開く	Context menu
+Tab	離すと実行、短く押すとクリックで選択	Radial menu
 View
 F	選択にフォーカス	Focus selection
 Home	全体を表示	Fit all

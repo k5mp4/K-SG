@@ -81,6 +81,7 @@ Pen はワールド座標の点と接線を持つ下書き。入力途中の見�
 - Fit は `room()` に収める。パネルが開く場所を最初から空けておくので、開いても図形は隠れない。残る幅が480 px に満たないときは開いているパネルだけを避け、それでも280 px に満たないときは全体を使う。
 - 開くパネルは、描画のたびに `sync_panels` が選択とツールから決める。ドラッグ中は変えない。開くとポインターの下を覆うときは、ポインターが離れるまで待つ。待たないと、ダブルクリックの2回目がパネルに当たる。
 - パネルのドラッグは、つかんだ位置とポインターから毎回行き先（`PanelPlace`）を計算する。離すまで `PanelLayout` を変えないので、Escape では持っている状態を捨てるだけで元に戻る。
+- ブラウザ版も同じ `PanelLayout` を WASM の `layout` で使い、返ってきた JSON を localStorage の `k-sg-panels` に保存する。開くパネルは `studio.rs` の `contents` が `panel_content` と同じ条件で決める。列の寸法、行き先の判定、描画、ドラッグは `web/public/docking.js`、項目の振り分けは `web/public/panels.js` の `contents` が受け持つ。寸法や条件を変えるときは両版をそろえる。
 
 ## 放射形状と角丸
 
@@ -335,7 +336,7 @@ Pen はワールド座標の点と接線を持つ下書き。入力途中の見�
 k-sg-core の example playground を cdylib として WASM にビルドする。初期表示は Document::sample() の Bloom を選択した状態。Bézier は wave.svg のパスをフレームなしで配置し、Blank は空の Editor で始める。GPUI 版のビルドには含めない。
 
 - playground.rs と playground/studio.rs は Editor と Pen を保持する。ポインター操作は座標を直接渡し、パネルやキーの操作は input が確保した領域に UTF-8 の JSON 配列を書き、dispatch で Editor のコマンドに変換する。数値のドラッグは begin_scrub と開始位置からの総移動量を使う。下書きは確定時に add_path で1件の履歴にする。
-- web/public/app.js は入力と表示倍率、web/public/panels.js は Layers と Relations とプロパティ、web/public/lift.js は左パネルの行のドラッグ、web/public/canvas.js は Canvas 2D の描画を担当する。snapshot が返す描画順・評価済み輪郭・クリップ・塗りと線の領域・操作点を使う。snapshot と dispatch の出力バッファは共有するので、次の呼び出し前に読み取る。SVG は core の書き出しを使う。
+- web/public/app.js は入力と表示倍率、web/public/panels.js は Layers と Relations とプロパティ、web/public/lift.js は左パネルの行のドラッグ、web/public/docking.js は右パネルの左に出るパネル、web/public/menus.js は右クリックメニューとラジアルメニュー、web/public/canvas.js は Canvas 2D の描画を担当する。snapshot が返す描画順・評価済み輪郭・クリップ・塗りと線の領域・操作点を使う。snapshot と dispatch の出力バッファは共有するので、次の呼び出し前に読み取る。SVG は core の書き出しを使う。
 - playground/letters.rs は文字の入力を受け持つ。書体のファイルは font が確保した領域に書き、addFont で登録する。必要な書体がまだないときは wait で名前を返し、web/public/app.js が web/public/fonts.js で読んでからやり直す。
 - web/public/typing.js は、見えない textarea に入力中の文字と選択範囲を写す。日本語入力や貼り付けでブラウザが textarea を書き換えたら、違う部分を Editor に渡し、結果を textarea に戻す。変換中は textarea を書き換えない。書体を待つ間も textarea にフォーカスを置き、読み込みが済んだら確定済みの文字と変換中の範囲を分けて Editor に渡す。
 - overlay は、ポインターの位置とドラッグの状態に応じて重ねる表示（Shape builder の領域、回転の矢印、G / S / R の値、連動の範囲、Part のコピーなど）を返す。ドキュメントは変更しない。

@@ -1,5 +1,6 @@
 import { families, family } from "./fonts.js";
 import { t } from "./lang.js";
+import { glyph } from "./docking.js";
 const $ = (id) => document.getElementById(id);
 const escape = (s) =>
   String(s).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll('"', "&quot;");
@@ -301,7 +302,39 @@ function textPanel(text, numbers) {
   }
   return html;
 }
-function contents(s, tool, p, count, options) {
+/** 名前が内容と同じときに見出しを省いた節。 */
+const bare = (content) => (content ? `<section>${content}</section>` : "");
+/** 名前と値の組を、2つずつ並べる。 */
+function tiles(all) {
+  const rows = [];
+  for (let k = 0; k < all.length; k += 2) rows.push(row(...all.slice(k, k + 2)));
+  return rows.join("");
+}
+/** 右パネルの Panels に出す絵と説明。 */
+const PANELS = {
+  Tool: ["tool", "使用中のツールの設定"],
+  Shape: ["shape", "角や頂点の数、文字など、この図形だけの数値"],
+  Effects: ["effects", "エフェクトの追加と調整"],
+  Pathfinder: ["union", "重なった図形の合体や切り抜き"],
+  Relations: ["relations", "図形どうしでそろえる位置や大きさ"],
+  Symmetry: ["mirror", "図形を対称に保つ軸"],
+};
+/** パネルを開閉するボタン。閉じていても、使っている数が分かる。 */
+function switches(found, docks) {
+  if (docks.usual() && found.panels.every((p) => p.lack)) return "";
+  const all = found.panels.map(({ name, used, lack }) => {
+    const [icon, about] = PANELS[name];
+    const on = !lack && docks.shown.includes(name);
+    return `<button data-action="panel" data-arg="${name}" class="${on ? "active" : ""}" aria-pressed="${on}" title="${name}\n${t(lack ?? about)}" ${lack ? "disabled" : ""}>
+      ${glyph(icon)}<span>${name}</span>${used ? `<i>${used}</i>` : ""}</button>`;
+  });
+  const reset = docks.usual()
+    ? ""
+    : `<button data-action="resetPanels" class="reset" title="Reset layout\n${t("パネルを最初の位置に戻します")}" aria-label="Reset layout">${glyph("reset")}</button>`;
+  return `<section class="switches"><h3>Panels</h3>${reset}<div>${all.join("")}</div></section>`;
+}
+/** 右パネルに出す基本の項目 base と、左隣に出すパネルごとの中身。 */
+function contents(s, tool, p, count, options, found, docks) {
   const fields = (section, index = null) => {
     const entries = s.fields
       .map(([group, label, v, step, fx], k) =>
@@ -313,6 +346,7 @@ function contents(s, tool, p, count, options) {
       .join("");
     return entries ? `<div class="fields">${entries}</div>` : "";
   };
+  const part = (label, more = "") => (fields(label) ? section(label, fields(label) + more) : "");
   const paint = (label, op) => {
     const c = p[op];
     let html = `<div class="row color"><input type="color" data-color="${op}" value="${c || "#4147eb"}">
@@ -335,21 +369,37 @@ function contents(s, tool, p, count, options) {
         row(button("Outline stroke", "outline"));
     return section(label, html);
   };
-  const lettered = tool === "text" || s.text.chosen;
-  const letters = lettered ? section("Text", textPanel(s.text, fields("Text"))) : "";
-  if (tool === "text" && !p) return letters;
-  if (!p)
-    return section(
-      "Create",
-      pair("Rectangle", "Rectangle", "Ellipse", "Ellipse") + pair("Frame", "Frame", "Pen", "pen"),
+  const { sealed, copy } = found;
+  const frame = p?.kind === "Frame";
+  const one = count === 1;
+
+  function base() {
+    if (!p)
+      return tool === "text"
+        ? ""
+        : section(
+            "Create",
+            pair("Rectangle", "Rectangle", "Ellipse", "Ellipse") + pair("Frame", "Frame", "Pen", "pen"),
+          );
+    const arrange = [button("Flip H", "flipH"), button("Flip V", "flipV")];
+    if (count > 1 && !(sealed && copy)) arrange.push(button("Group", "group"), button("Mask", "mask"));
+    if (found.group && !sealed) arrange.push(button("Ungroup", "ungroup"));
+    if (found.masked) arrange.push(button("Release mask", "unmask"));
+    if (!found.frame && !copy && !sealed) arrange.push(button("Make part", "part"));
+    if (one && !frame) arrange.push(button("Variation Grid", "variants"));
+    return (
+      (tool === "select" ? section("Align", alignment(s.arrange)) : "") +
+      section("Transform", fields("Transform")) +
+      paint("Fill", "fill") +
+      paint("Stroke", "stroke") +
+      section("Arrange", tiles(arrange)) +
+      section("Export", pair("Export selection", "exportSelection", "Copy SVG", "copySVG"))
     );
-  const frame = p.kind === "Frame";
-  let html = letters;
-  if (count === 1 && !frame && tool !== "text")
-    html += '<button class="variation" data-action="variants">Variation Grid　⇧ G</button>';
-  if (tool === "edit") {
-    html += section(
-      "Direct selection",
+  }
+  const points = () =>
+    part("Points", tiles([button("Simplify", "simplify"), ...(found.joins ? [button("Join paths", "joinPaths")] : [])]));
+  function direct() {
+    let html = bare(
       row(
         button("Symmetry", "mirror", "", s.mirror),
         button("Proportional", "proportional", "", s.proportional),
@@ -381,26 +431,28 @@ function contents(s, tool, p, count, options) {
       );
     if (s.kind !== null || p.kind === "Path")
       html += section("Anchor", choices("anchor", ["Corner", "Smooth", "Symmetric", "Auto"], s.kind));
-    html += section("Curve", fields("Curve"));
-    if (fields("Handle"))
-      html += section(
+    return (
+      html +
+      part("Curve") +
+      part(
         "Handle",
-        fields("Handle") +
-          row(button("Parallel", "handles", 0), button("Perpendicular", "handles", 1)) +
+        row(button("Parallel", "handles", 0), button("Perpendicular", "handles", 1)) +
           row(...["Grab", "Rotate", "Stretch"].map((k) => button(k, "transform", k))),
-      );
-  }
-  if (tool === "width")
-    html += section(
-      "Width",
-      fields("Width") +
-        pair("Add stop", "addStop", "Remove stop", "removeStop") +
-        pair("Reset", "resetRegion", "Remove", "removeRegion"),
+      ) +
+      (s.edits ? "" : points())
     );
-  if (tool === "serif")
-    html +=
-      section(
-        "Serif",
+  }
+  const settings = {
+    text: () => bare(textPanel(s.text, fields("Text"))),
+    edit: direct,
+    width: () =>
+      bare(
+        fields("Width") +
+          pair("Add stop", "addStop", "Remove stop", "removeStop") +
+          pair("Reset", "resetRegion", "Remove", "removeRegion"),
+      ),
+    serif: () =>
+      bare(
         row(...options.styles.map((name, k) => button(name, "style", k, name === s.style))) +
           (s.curl != null
             ? row(...["Circle", "Arch", "Log"].map((l, k) => button(l, "curl", k, k === s.curl)))
@@ -410,160 +462,182 @@ function contents(s, tool, p, count, options) {
               pair("Flip ends", "swap", "Flip", "flipSerif") +
               row(button("Remove", "removeSerif"))),
       ) +
-      section("A", fields("A")) +
-      section("B", fields("B"));
-  if (tool === "build") html += section("Shape builder", row(button("Divide all", "divide")));
-  if (tool === "pivot")
-    html += section(
-      "Pivot rotate",
-      s.pivots.length || s.center
-        ? fields("Pivot rotate") +
-            (s.smoothTurn == null
-              ? ""
-              : row(
-                  button("Corner", "smoothTurn", 0, !s.smoothTurn),
-                  button("Smooth", "smoothTurn", 1, s.smoothTurn),
-                ))
-        : `<p>${t("接している図形を2つ選択してください。")}</p>`,
-    );
-  if (tool === "select") html += section("Align", alignment(s.arrange));
-  const ties = s.ties
-    .map(
-      ([id, label, strength, clash, joining, members, hue]) => `<h4><button data-action="relationShapes" data-arg="${id}" title="${t("クリックで、つながる図形を選択")}
-${t("Shift＋クリックで図形を選び足すと、Add selected で加えられます")}"><i class="hue${hue} ${clash ? "clash" : strength === "Off" ? "off" : ""}"></i>${clash ? "! " : ""}${escape(label)}<span>${members}</span></button></h4>${joining ? row(join(id, joining)) : ""}<div class="row">
-    <select data-strength="${id}">${["Hard", "Soft", "Guide", "Off"].map((k) => `<option ${k === strength ? "selected" : ""}>${k}</option>`).join("")}</select>${button("Remove", "removeRelation", id)}</div>${fields("Relations", id)}`,
-    )
-    .join("");
-  const relations =
-    s.relations.some((r) => r[1]) || ties
-      ? section(
-          "Relations",
-          ties +
-            row(...s.relations.map(([k, ok]) => button(k, "relate", k, false, !ok))),
-        )
-      : "";
-  // 図形どうしのつながりは、図形ごとの数値より先に出す。
-  const ahead = tool === "select" && (count > 1 || s.ties.length > 0);
-  if (ahead) html += relations;
-  if (count > 1 || p.group) {
-    html += section(
-      "Selection",
-      pair("Group", "group", "Ungroup", "ungroup") +
-        pair("Mask", "mask", "Release mask", "unmask") +
-        pair("Metaball", "metaball", "Blend", "blend"),
-    );
+      part("A") +
+      part("B"),
+    build: () =>
+      bare(
+        found.regions
+          ? row(button("Divide all", "divide"))
+          : `<p>${t("重なった図形か、自己交差した図形を選択してください。")}</p>`,
+      ),
+    pivot: () =>
+      bare(
+        s.pivots.length || s.center
+          ? fields("Pivot rotate") +
+              (s.smoothTurn == null
+                ? ""
+                : row(
+                    button("Corner", "smoothTurn", 0, !s.smoothTurn),
+                    button("Smooth", "smoothTurn", 1, s.smoothTurn),
+                  ))
+          : `<p>${t("接している図形を2つ選択してください。")}</p>`,
+      ),
+  };
+
+  /** この図形だけの数値。Part は、中に入るまで置き場所と色だけを変えられる。 */
+  function shape() {
+    let html = "";
+    if (s.text.chosen && !sealed && tool !== "text") html += section("Text", textPanel(s.text, fields("Text")));
+    if (copy) {
+      const [uses, recolored, entered] = copy;
+      const others = uses - 1;
+      const state = entered ? t(`ほかのコピー ${others}個も変わります`) : t(`コピー ${uses}個が連動`);
+      const all = [button("Detach", "detach")];
+      if (others) all.unshift(button("Make unique", "unique"));
+      if (recolored) all.push(button("Reset colors", "resetLook"));
+      html += section("Part", (others ? `<p>${state}</p>` : "") + tiles(all));
+    }
+    if (sealed) return html;
+    html += part("Skeleton", row(button("Expand", "expand")));
+    if (one) {
+      if (frame)
+        html += section(
+          "Frame",
+          row(button("Clip content", "clip", "", s.clip), button("Fit content", "fitContent")),
+        );
+      html +=
+        part("Rectangle", row(button("Reset corners", "resetCorners"))) +
+        part("Squircle") +
+        part("Radial", row(button("Edit corners", "corners", "", s.corners !== null))) +
+        part("Corners");
+      if (s.edits)
+        html += section(
+          "Edits",
+          `<p>${t(`点の編集 ${s.edits[0]}か所`)}${s.edits[1] ? t(`、保留 ${s.edits[1]}か所。角の数を戻すと復活します。`) : ""}</p>` +
+            (s.edits[1] ? row(button("Discard waiting", "discardEdits")) : "") +
+            row(button("Reset edits", "resetEdits")),
+        );
+    }
+    if (found.points) html += points();
+    const path = [];
+    if (one && !frame && !found.path) path.push(button("Make path", "makePath"));
+    if (found.separates) path.push(button("Separate uroko", "separate"));
+    return html + (path.length ? section("Path", row(...path)) : "");
   }
-  const smooth = s.fields.find((f) => f[0] === "Metaball" && f[1] === "Smooth");
-  if (smooth)
-    html += section(
-      "Metaball",
-      fields("Metaball") +
-        row(
-          button("Round", "round", "", smooth[2] <= 0),
-          button("Squircle", "squircle", "", smooth[2] > 0),
-        ) +
-        pair("Release", "releaseBall", "Expand", "expandBall"),
-    );
-  if (fields("Blend"))
-    html += section(
-      "Blend",
-      fields("Blend") +
-        pair("Release", "releaseBlend", "Expand", "expandBlend") +
-        row(button("Spread 5", "spread", 5)),
-    );
-  if (!frame && count > 1)
-    html += section(
-      "Pathfinder",
+
+  function effect([name, hidden, mode], k, all) {
+    const tool = (icon, op, label, off = false) =>
+      `<button data-action="${op}" data-arg="${k}" title="${label}" aria-label="${label}" ${off ? "disabled" : ""}>${glyph(icon)}</button>`;
+    let html =
+      `<div class="effect ${hidden ? "off" : ""}"><h4>` +
+      tool(hidden ? "closed" : "eye", "toggleFx", hidden ? "Show" : "Hide") +
+      `<span>${escape(name)}</span>` +
+      (all.length > 1 ? tool("up", "earlier", "Move up", !k) + tool("down", "later", "Move down", k === all.length - 1) : "") +
+      tool("remove", "removeFx", "Remove") +
+      "</h4>";
+    if (!hidden) {
+      if (mode) html += row(...mode[0].map((m, j) => button(m, "mode" + j, k, !!j === mode[1])));
+      if (name === "Corner pin") {
+        const editing = found.pinned === k;
+        html += row(button(editing ? "Done" : "Edit pins", "pins", "", editing), button("Reset", "resetPins", k));
+      }
+      html += fields("Effect", k);
+    }
+    return html + "</div>";
+  }
+  function effects() {
+    let html = "";
+    if (!sealed && !found.frame) {
+      const adding = docks.adding();
+      let list = found.mixed
+        ? `<p>${t("図形ごとに Effects が違うため、一覧は出せません。")}</p>`
+        : s.effects.map(effect).join("");
+      // 数値はツールのパネルにあるので、件数だけを出す。
+      for (const [name, n] of found.elsewhere)
+        list += `<button class="go" data-action="${name}"><span>${options.names[name]}</span><small>${n}</small>${glyph("next")}</button>`;
+      if (p.fill || found.expandable) list += fields("Effects");
+      list += row(
+        `<button data-action="addFx" class="${adding ? "active" : ""}" aria-expanded="${adding}">+ Add effect</button>`,
+        ...(found.expandable ? [button("Expand", "expand")] : []),
+      );
+      if (adding)
+        list +=
+          '<div class="choices">' +
+          tiles([
+            ...options.effects.map((name, k) => button(name, "effect", k)),
+            ...(found.canMetaball ? [button("Metaball", "metaball")] : []),
+            ...(found.canBlend ? [button("Blend", "blend")] : []),
+          ]) +
+          "</div>";
+      html += bare(list);
+    }
+    const smooth = s.fields.find((f) => f[0] === "Metaball" && f[1] === "Smooth");
+    if (found.metaball && smooth)
+      html += section(
+        "Metaball",
+        fields("Metaball") +
+          row(
+            button("Round", "round", "", smooth[2] <= 0),
+            button("Squircle", "squircle", "", smooth[2] > 0),
+          ) +
+          pair("Release", "releaseBall", "Expand", "expandBall"),
+      );
+    if (found.blend)
+      html += part(
+        "Blend",
+        pair("Release", "releaseBlend", "Expand", "expandBlend") + row(button("Spread 5", "spread", 5)),
+      );
+    return html;
+  }
+  function pathfinder() {
+    return bare(
       ["Fill", "Stroke"]
-        .map(
-          (ch) =>
-            `<h4>${ch}</h4>` +
-            choices("path" + ch, ["Union", "Subtract", "Intersect", "Exclude", "Release"]),
-        )
+        .map((channel, k) => {
+          const current = found.combined[k];
+          if (channel === "Stroke" && !found.lined && !current) return "";
+          const op = "path" + channel;
+          const kinds = ["Union", "Subtract", "Intersect", "Exclude"].map((name) =>
+            button(name, op, name, name === current),
+          );
+          return `<h4>${channel}</h4>` + tiles(kinds) + (current ? row(button("Release", op, "Release")) : "");
+        })
         .join(""),
     );
-  if (fields("Skeleton"))
-    html += section("Skeleton", fields("Skeleton") + row(button("Expand", "expand")));
-  html += section("Transform", fields("Transform"));
-  if (frame)
-    html += section(
-      "Frame",
-      row(button("Clip content", "clip", "", s.clip), button("Fit content", "fitContent")),
-    );
-  for (const label of ["Rectangle", "Squircle", "Radial", "Corners"]) {
-    if (fields(label))
-      html += section(
-        label,
-        fields(label) +
-          (label === "Radial"
-            ? row(button("Edit corners", "corners", "", s.corners !== null))
-            : label === "Rectangle"
-              ? row(button("Reset corners", "resetCorners"))
-              : ""),
-      );
   }
-  if (fields("Points"))
-    html += section("Points", fields("Points") + row(button("Simplify", "simplify")));
-  if (s.edits)
-    html += section(
-      "Edits",
-      `<p>${t(`点の編集 ${s.edits[0]}か所`)}${s.edits[1] ? t(`、保留 ${s.edits[1]}か所。角の数を戻すと復活します。`) : ""}</p>` +
-        (s.edits[1] ? row(button("Discard waiting", "discardEdits")) : "") +
-        pair("Reset edits", "resetEdits", "Make path", "makePath"),
-    );
-  if (!ahead) html += relations;
-  if (!frame && count === 1)
-    html += section(
-      "Symmetry",
+  function relations() {
+    const ties = s.ties
+      .map(
+        ([id, label, strength, clash, joining, members, hue]) => `<h4><button data-action="relationShapes" data-arg="${id}" title="${t("クリックで、つながる図形を選択")}
+${t("Shift＋クリックで図形を選び足すと、Add selected で加えられます")}"><i class="hue${hue} ${clash ? "clash" : strength === "Off" ? "off" : ""}"></i>${clash ? "! " : ""}${escape(label)}<span>${members}</span></button></h4>${joining ? row(join(id, joining)) : ""}<div class="row">
+    <select data-strength="${id}">${["Hard", "Soft", "Guide", "Off"].map((k) => `<option ${k === strength ? "selected" : ""}>${k}</option>`).join("")}</select>${button("Remove", "removeRelation", id)}</div>${fields("Relations", id)}`,
+      )
+      .join("");
+    if (!ties && !s.relations.some((r) => r[1]))
+      return bare(`<p>${t("図形を2つ以上選択すると、そろえた位置や大きさを保てます。")}</p>`);
+    return bare(ties + tiles(s.relations.map(([k, ok]) => button(k, "relate", k, false, !ok))));
+  }
+  const symmetry = () =>
+    bare(
       s.axis.length
         ? fields("Symmetry") + row(button("Release", "releaseSymmetry"))
         : row(...["Mirror", "Point", "Radial"].map((label, n) => button(label, "symmetry", n))),
     );
-  if (!frame) {
-    const effects = s.effects
-      .map(
-        ([name, hidden, mode], k) =>
-          `<div class="effect"><h4>${name}</h4>` +
-          fields("Effect", k) +
-          (mode ? row(...mode[0].map((m, j) => button(m, "mode" + j, k, !!j === mode[1]))) : "") +
-          row(
-            button(hidden ? "Show" : "Hide", "toggleFx", k),
-            button("Remove", "removeFx", k),
-            button("↑", "earlier", k),
-            button("↓", "later", k),
-          ) +
-          "</div>",
-      )
-      .join("");
-    html += section(
-      "Effects",
-      fields("Effects") +
-        effects +
-        `<div class="row"><select id="addFx"><option value="">+ Add effect</option>${options.effects.map((name, k) => `<option value="${k}">${name}</option>`).join("")}</select></div>` +
-        pair("Corner pin", "pins", "Expand", "expand"),
-    );
-    if (count === 1)
-      html += section("Path", pair("Make path", "makePath", "Separate uroko", "separate"));
-    html += section(
-      "Parts",
-      (s.copy?.[0] > 1 ? `<p>${t(`コピー ${s.copy[0]}個が連動`)}</p>` : "") +
-        pair("Make part", "part", "Detach", "detach") +
-        row(
-          button("Make unique", "unique"),
-          ...(s.copy?.[1] ? [button("Reset colors", "resetLook")] : []),
-        ),
-    );
-  }
-  return (
-    html +
-    paint("Fill", "fill") +
-    paint("Stroke", "stroke") +
-    section("Arrange", pair("Flip H", "flipH", "Flip V", "flipV")) +
-    section("Export", pair("Export selection", "exportSelection", "Copy SVG", "copySVG"))
-  );
+
+  const make = {
+    Tool: () => settings[tool]?.(),
+    Shape: shape,
+    Effects: effects,
+    Pathfinder: pathfinder,
+    Relations: relations,
+    Symmetry: symmetry,
+  };
+  const empty = `<section><p>${t("この選択で使える項目はありません。")}</p></section>`;
+  const bodies = docks.shown.map((kind) => [kind, make[kind]() || empty]);
+  return { base: base(), bodies: Object.fromEntries(bodies) };
 }
 
-export function renderPanels(state, tool, options) {
+/** found は docks.update() が返す、パネルごとの使える項目。 */
+export function renderPanels(state, tool, options, found, docks) {
   const s = state.studio,
     paths = state.paths;
   const count = paths.filter((p) => p.selected).length;
@@ -583,12 +657,15 @@ export function renderPanels(state, tool, options) {
         .join("")
     : "";
   const next = follow(paths, s.groups, s.primary);
+  const { base, bodies } = contents(s, tool, p, count, options, found, docks);
+  // 狭い画面では、パネルも右パネルの中に並べる。
+  const inside = docks.render(bodies);
   const html = {
     tree: tree(paths, s.groups),
     ties: containers(s.links, paths),
     parts,
     heading,
-    panel: contents(s, tool, p, count, options),
+    panel: switches(found, docks) + inside + base,
   };
   for (const [id, markup] of Object.entries(html)) {
     if (previous[id] === markup) continue;

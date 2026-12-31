@@ -31,14 +31,12 @@ async function sources() {
     }
   }
 
-  // 関係の説明は GPUI 版だけが使う。
   const engine = [...(await files("crates/k-sg-core/src", ".rs"))];
   engine.push(...(await files("crates/k-sg-core/examples/playground", ".rs")));
   for (const path of [...engine, "crates/k-sg-core/examples/playground.rs"]) {
     const code = (await read(path))
       .split(/#\[cfg\(test\)\]\s*mod /)[0]
-      .replace(/^\s*\/\/.*$/gm, "")
-      .replace(/Self::\w+ => "[^"]*",/g, "");
+      .replace(/^\s*\/\/.*$/gm, "");
     for (const [, text] of code.matchAll(/"((?:[^"\\]|\\.)*)"/g)) add(text, path);
   }
 
