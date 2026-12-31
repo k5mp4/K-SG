@@ -332,11 +332,11 @@ fn turning_a_side_keeps_its_neighbors_parallel() {
     assert!(((a - b).x.abs() - (a - b).y.abs()).abs() < 1e-6);
     // R again turns the side as it is, and once more slides it.
     let slanted = corners(&e, id);
-    e.toggle_sliding();
+    e.toggle_sliding().unwrap();
     assert_eq!(e.transforming().unwrap().sliding, Some(false));
     let turned = corners(&e, id);
     assert!(turned.iter().zip(&old).any(|(a, b)| (a.y - b.y).abs() > 5.));
-    e.toggle_sliding();
+    e.toggle_sliding().unwrap();
     assert_eq!(corners(&e, id), slanted);
     e.cancel();
     assert_eq!(e.doc(), &before);
@@ -582,7 +582,7 @@ fn tilting_ignores_chosen_points() {
     assert_eq!(heights(&e), level);
     let tilted = e.doc().clone();
     // R turns the side as it is, and T goes back.
-    e.toggle_sliding();
+    e.toggle_sliding().unwrap();
     assert_ne!(heights(&e), level);
     e.begin_serif_tilt(p(160., 45.), 1.).unwrap();
     assert_eq!(e.doc(), &tilted);

@@ -32,6 +32,7 @@ Direct selection
 A → A	全頂点を選ぶ	Select all vertices
 G / S / R	移動・伸縮・回転	Move / scale / rotate
 G → X / Y	移動軸を固定	Lock axis
+G → G	点を辺に沿って移動	Slide along edge
 I / T	平行・直角にそろえる	Parallel / perpendicular
 C / Ctrl+J	パスを開く・つなぐ	Open / join path
 E	先端に点を追加	Add extrema

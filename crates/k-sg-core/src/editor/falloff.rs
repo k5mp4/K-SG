@@ -25,11 +25,11 @@ pub(super) struct Falloff {
     auto: f64,
 }
 /// A path element between two anchors.
-struct Span {
-    element: usize,
-    from: usize,
-    to: usize,
-    length: f64,
+pub(super) struct Span {
+    pub element: usize,
+    pub from: usize,
+    pub to: usize,
+    pub length: f64,
 }
 /// What the canvas shows of the current range.
 #[derive(Clone, Debug)]
@@ -44,7 +44,7 @@ pub struct Influence {
     pub outline: BezPath,
 }
 
-fn spans(path: &BezPath) -> Vec<Span> {
+pub(super) fn spans(path: &BezPath) -> Vec<Span> {
     let el = path.elements();
     let mut result: Vec<Span> = Vec::new();
     let (mut first, mut last) = (0, 0);
@@ -245,6 +245,13 @@ impl Falloff {
     }
 }
 
+impl Drag {
+    /// Sliding along the outline takes no neighbors along.
+    fn falloff(&self) -> Option<&Falloff> {
+        let slides = matches!(&self.mode, Gesture::Modal(m) if m.sliding);
+        self.falloff.as_ref().filter(|_| !slides)
+    }
+}
 impl Editor {
     /// None while proportional editing is off. Needs current symmetry links.
     pub(super) fn falloff(&self, path: &BezPath, anchors: &[usize]) -> Option<Falloff> {
@@ -271,14 +278,14 @@ impl Editor {
     }
     /// Whether the current drag takes neighboring anchors along.
     pub fn proportional_drag(&self) -> bool {
-        self.drag.as_ref().is_some_and(|d| d.falloff.is_some())
+        self.drag.as_ref().is_some_and(|d| d.falloff().is_some())
     }
     /// What follows the current drag, or would follow the hovered or else the
     /// selected anchors.
     pub fn influence(&self, hover: Option<usize>) -> Option<Influence> {
         let path = &self.eval(self.curve_id()?).path;
         if let Some(d) = &self.drag {
-            return Some(d.falloff.as_ref()?.influence(self.range, path));
+            return Some(d.falloff()?.influence(self.range, path));
         }
         let single;
         let anchors = match hover {

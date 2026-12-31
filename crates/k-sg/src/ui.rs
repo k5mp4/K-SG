@@ -1671,8 +1671,25 @@ impl Studio {
         let group = self.editor.selected_group();
         let one = count == 1 || group.is_some();
         let naming = self.ornaments.naming.is_some();
-        let name = if let Some(name) = self.rename.as_ref().filter(|_| !naming) {
-            format!("{}│", name.text)
+        let name = if let Some(e) = self.rename.as_ref().filter(|_| !naming) {
+            let (chosen, caret) = (e.chosen(), e.caret());
+            let bar = || div().w(px(1.5)).h(px(16.)).flex_none().bg(rgb(t.accent));
+            let part = |r: std::ops::Range<usize>| div().flex_none().child(e.text[r].to_owned());
+            return row()
+                .gap(px(0.))
+                .id("name")
+                .px(px(16.))
+                .h(px(46.))
+                .flex_none()
+                .overflow_hidden()
+                .border_b_1()
+                .border_color(rgb(t.accent))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(part(0..chosen.start))
+                .when(caret == chosen.start, |b| b.child(bar()))
+                .child(part(chosen.clone()).bg(rgb(t.selected)))
+                .when(caret != chosen.start, |b| b.child(bar()))
+                .child(part(chosen.end..e.text.len()));
         } else if let Some(g) = group {
             self.editor.doc().groups()[&g].name.clone()
         } else if one {
@@ -2185,95 +2202,26 @@ impl Render for Studio {
             && self.held(w).alt
             && !self.editor.dragging()
             && self.editor.curve_id().is_some();
-        let cursor = if self.pan.is_some() {
-            CursorStyle::ClosedHand
-        } else if self.space || self.tool == Tool::Pan {
-            CursorStyle::OpenHand
-        } else if self.shaping.is_some() {
-            CursorStyle::Crosshair
-        } else if self.badge_at(self.cursor).is_some_and(|(id, _)| {
-            self.editor
-                .relation(id)
-                .is_some_and(|t| t.kind.measure().is_some())
-        }) {
-            CursorStyle::ResizeLeftRight
-        } else if self.over_anchor()
-            || self.badge_at(self.cursor).is_some()
-            || self.over_axis()
-            || (self.tool == Tool::Direct || preview)
-                && (self.curve_hover.is_some()
-                    || self.over_round()
-                    || self.tunni_at(self.cursor).is_some()
-                    || self.joint_badge().is_some_and(|(r, _, _)| {
-                        r.contains(self.view.center() + self.camera.screen(self.cursor).to_vec2())
-                    }))
-        {
-            CursorStyle::PointingHand
-        } else if self.tool == Tool::Pivot {
-            if self.editor.pivoting().is_some() {
-                CursorStyle::ClosedHand
-            } else if self.pivot_marker().is_some() {
-                CursorStyle::PointingHand
-            } else if self.center.is_some_and(|at| {
-                !self.editor.turning().is_empty()
-                    || self
-                        .editor
-                        .pivot_at(self.cursor, self.camera.zoom, at)
-                        .is_some()
-            }) {
-                CursorStyle::OpenHand
-            } else {
-                CursorStyle::Arrow
-            }
-        } else if self.tool == Tool::Serif {
-            let (q, z) = (self.cursor, self.camera.zoom);
-            let near = (self.editor.dragging() && self.editor.marquee().is_none())
-                || self.editor.serif_handle_at(q, z).is_some()
-                || self.editor.serif_edge_at(q, z).is_some();
-            if near {
-                CursorStyle::PointingHand
-            } else {
-                CursorStyle::Arrow
-            }
-        } else if self.tool == Tool::Width {
-            let (q, z) = (self.cursor, self.camera.zoom);
-            let radius = 11. / z;
-            let near = self.editor.dragging()
-                || self.editor.width_handle_at(q, radius).is_some()
-                || self.editor.width_spine_at(q, radius).is_some();
-            if near {
-                CursorStyle::PointingHand
-            } else {
-                CursorStyle::Crosshair
-            }
-        } else if self.tool == Tool::Ornament {
-            self.ornament_cursor()
-        } else if self.tool == Tool::Text {
-            CursorStyle::IBeam
-        } else if self.tool != Tool::Select {
-            CursorStyle::Crosshair
-        } else if self.turn_cursor(w).is_some() {
-            // The canvas draws a curved arrow at the pointer.
-            CursorStyle::None
-        } else if self.editor.copying()
-            || (self.held(w).alt && !self.editor.dragging() && self.curve_hover.is_none())
-        {
-            CursorStyle::DragCopy
-        } else if self.hot.is_some() || self.over_round() {
-            CursorStyle::PointingHand
-        } else {
-            CursorStyle::Arrow
-        };
+        let pointer = self.pointer(w);
         // GPUI captures the mouse on Windows, but Div::on_mouse_move only
         // dispatches inside its hitbox. Listen once in the window capture phase.
         let motion = cx.listener(Self::motion);
         let up = cx.listener(Self::up);
+        let leaving = entity.clone();
         let surface = canvas(
-            |_, _, _| (),
-            move |b, _, w, cx| {
+            |b, w, _| w.insert_hitbox(b, gpui::HitboxBehavior::Normal),
+            move |b, hitbox, w, cx| {
+                let inside = hitbox.is_hovered(w);
                 w.on_mouse_event(move |e: &MouseMoveEvent, phase, w, cx| {
                     if phase.capture() {
-                        motion(e, w, cx)
+                        motion(e, w, cx);
+                        // On the canvas, the next frame has the new pointer.
+                        if !hitbox.is_hovered(w) {
+                            leaving.update(cx, |s, _| {
+                                let same = s.pointer(w);
+                                s.steer(false, same, w)
+                            })
+                        }
                     }
                 });
                 w.on_mouse_event(move |e: &MouseUpEvent, phase, w, cx| {
@@ -2290,8 +2238,8 @@ impl Render for Studio {
                     if cx.has_active_drag() {
                         Self::drop_frame(w, s.free().inflate(-6., -6.), s.theme().accent)
                     }
-                    s.draw_turn_cursor(w);
-                    s.draw_script_pointer(w, cx)
+                    s.draw_script_pointer(w, cx);
+                    s.steer(inside, pointer, w)
                 })
             },
         )
@@ -2300,7 +2248,7 @@ impl Render for Studio {
             .flex_1()
             .h_full()
             .bg(rgb(self.ground().surface))
-            .cursor(cursor)
+            .cursor(cursors::BENEATH)
             .on_mouse_down(MouseButton::Left, cx.listener(Self::down))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::right_down))
@@ -2402,6 +2350,12 @@ impl Render for Studio {
             "右へドラッグすると離れた図形までつながります   ·   Esc で取り消し"
         } else if let Some(t) = self.editor.transforming() {
             match t.kind {
+                Transform::Grab if t.sliding == Some(true) => {
+                    "両隣のうち近いほうの辺に沿って移動   ·   G で自由に移動   ·   クリックか Enter で確定   ·   Esc で取り消し"
+                }
+                Transform::Grab if t.sliding == Some(false) => {
+                    "G で辺に沿って移動   ·   X か Y で軸を固定   ·   クリックか Enter で確定   ·   Esc で取り消し"
+                }
                 Transform::Grab => {
                     "X か Y で軸を固定   ·   クリックか Enter で確定   ·   Esc か右クリックで取り消し"
                 }
@@ -2467,6 +2421,8 @@ impl Render for Studio {
             }
         } else if self.editor.creating() {
             "Alt で中心から作成   ·   Shift で縦横同寸   ·   Esc で取り消し"
+        } else if self.editor.scaling() {
+            "Alt で中心から   ·   Shift で比率を固定   ·   Esc で取り消し"
         } else if self.editor.dragging() {
             "離すと確定   ·   Esc で取り消し"
         } else if self.tool == Tool::Text {
@@ -2521,6 +2477,8 @@ impl Render for Studio {
             "グループの中を選択中   ·   ダブルクリックでさらに中へ   ·   Esc で外側のグループへ"
         } else if self.tool.shape().is_some() {
             "ドラッグで作成   ·   Alt で中心から   ·   Shift で縦横同寸   ·   Esc で取り消し"
+        } else if self.tool == Tool::Select && self.names.hot.is_some() {
+            "ドラッグでフレームごと移動   ·   Alt＋ドラッグで複製   ·   ダブルクリックで名前を変更"
         } else if self.turn_cursor(w).is_some() {
             "ドラッグで回転   ·   Shift で15°単位"
         } else if let Some(h) = self.hot {
@@ -2532,7 +2490,9 @@ impl Render for Studio {
                 Handle::Reach => "左右にドラッグして図形のつながり方を調整",
                 Handle::Pin(_) => "ドラッグで変形   ·   Shift で対称な台形   ·   Esc で終了",
                 Handle::Power => "ドラッグで指数を変更",
-                Handle::Corner(_) => "ドラッグで拡縮   ·   Shift で比率を固定",
+                Handle::Corner(_) | Handle::Side(_) => {
+                    "ドラッグで拡縮   ·   Shift で比率を固定   ·   Alt で中心から"
+                }
             }
         } else if self
             .editor

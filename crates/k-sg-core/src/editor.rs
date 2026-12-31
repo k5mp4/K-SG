@@ -35,6 +35,7 @@ mod serif;
 pub use serif::{SerifEdge, SerifHandle};
 mod axis;
 mod shape;
+mod slide;
 mod stack;
 pub use stack::Landing;
 mod symmetry;
@@ -56,6 +57,8 @@ struct State {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Handle {
     Corner(usize),
+    /// A side of the box, clockwise from the top. It has no point of its own.
+    Side(usize),
     Inner,
     Rotate,
     Radius(u32),
@@ -355,8 +358,7 @@ enum Gesture {
     Marquee(Marquee),
     /// Rounding one corner, or all of the chosen anchors.
     Round(RoundGrip, Option<Vec<usize>>),
-    /// The flag keeps the center, instead of a corner, at the start.
-    Create(Id, bool),
+    Create(Id),
     Move,
     Handle(Handle, f64),
     Scrub(Field, f64),
@@ -392,6 +394,8 @@ struct Drag {
     start: Point,
     mode: Gesture,
     bounds: Rect,
+    /// Drawing and scaling keep the center instead of the opposite side.
+    centered: bool,
     magnets: snap::Magnets,
     serif_face: bool,
     previous_points: Vec<usize>,
@@ -1523,6 +1527,46 @@ impl Editor {
         h
     }
     pub fn handle_at(&self, p: Point, z: f64) -> Option<Handle> {
+        self.knob_at(p, z).or_else(|| self.side_at(p, z))
+    }
+    /// The corner or side of the box that a press there would pull.
+    pub fn frame_handle_at(&self, p: Point, z: f64) -> Option<Handle> {
+        self.handle_at(p, z)
+            .filter(|h| matches!(h, Handle::Corner(_) | Handle::Side(_)))
+    }
+    /// A side can be pulled along its whole length. It reaches less far to the
+    /// inside, where a press moves the selection.
+    fn side_at(&self, p: Point, z: f64) -> Option<Handle> {
+        let r = self.bounds(true)?;
+        if self.pins().is_some() || self.radial_corner().is_some() {
+            return None;
+        }
+        // Without a fill, only the line itself can be taken to move the shape.
+        let filled = |&id: &Id| self.item(id).kind.frame() || self.item(id).fill.is_some();
+        let inside = if self.selected().iter().any(filled) {
+            4.
+        } else {
+            1.
+        };
+        let across = p.x >= r.x0 && p.x <= r.x1;
+        let along = p.y >= r.y0 && p.y <= r.y1;
+        [
+            (r.y0 - p.y, r.height(), across),
+            (p.x - r.x1, r.width(), along),
+            (p.y - r.y1, r.height(), across),
+            (r.x0 - p.x, r.width(), along),
+        ]
+        .into_iter()
+        .enumerate()
+        .filter(|&(_, (out, extent, beside))| {
+            let (out, extent) = (out * z, extent * z);
+            beside && extent >= 12. && out <= 5. && -out <= f64::min(inside, extent / 6.)
+        })
+        .min_by(|(_, a), (_, b)| a.0.abs().total_cmp(&b.0.abs()))
+        .map(|(k, _)| Handle::Side(k))
+    }
+    /// The handle with a point of its own that lies there.
+    fn knob_at(&self, p: Point, z: f64) -> Option<Handle> {
         self.handles(z)
             .into_iter()
             .filter(|(_, q)| p.distance(*q) * z <= 8.)
@@ -1588,8 +1632,20 @@ impl Editor {
                 origin: None,
                 fresh: false,
                 bounds,
+                centered: false,
             })
         }
+    }
+    /// The handle around the selection that is being pulled.
+    pub fn pulling(&self) -> Option<Handle> {
+        match self.drag.as_ref()?.mode {
+            Gesture::Handle(h, _) => Some(h),
+            _ => None,
+        }
+    }
+    /// Whether the current drag moves whole shapes.
+    pub fn moving(&self) -> bool {
+        matches!(&self.drag, Some(d) if matches!(d.mode, Gesture::Move))
     }
     pub fn begin_scrub(&mut self, f: Field, v: f64) {
         self.finish_typing();
@@ -1690,7 +1746,7 @@ impl Editor {
                 self.edit_radial_corner(Some(k));
             }
             self.begin(p, Gesture::Handle(h, z), before);
-            if matches!(h, Handle::Corner(_) | Handle::Pin(_)) {
+            if matches!(h, Handle::Corner(_) | Handle::Side(_) | Handle::Pin(_)) {
                 let targets = snap::Magnets::collect(self, z, false);
                 if let Some(d) = &mut self.drag {
                     d.magnets = targets
@@ -1728,6 +1784,18 @@ impl Editor {
         if !shift && hit.is_some() {
             self.begin_face(p, z, before);
         }
+    }
+    /// Take a frame by its name, which lies outside of its area. Like a press on
+    /// a selected frame, so follow with drag_copy to move a copy instead.
+    pub fn press_frame(&mut self, id: Id, p: Point, z: f64) {
+        self.cancel();
+        self.clear_anchors();
+        if self.hidden(id) || !self.item(id).kind.frame() {
+            return;
+        }
+        let before = self.state.clone();
+        self.select(Some(id), false);
+        self.begin_face(p, z, before)
     }
     fn begin_face(&mut self, p: Point, z: f64, before: State) {
         self.begin(p, Gesture::Move, before);
@@ -1800,7 +1868,7 @@ impl Editor {
         self.join_scope(host.is_some(), id);
         self.state.selection = vec![id];
         self.rebuild();
-        self.begin(p, Gesture::Create(id, false), before);
+        self.begin(p, Gesture::Create(id), before);
         let targets = snap::Magnets::collect(self, zoom, false);
         if let Some(d) = &mut self.drag {
             d.magnets = targets
@@ -1809,15 +1877,15 @@ impl Editor {
     pub fn creating(&self) -> bool {
         matches!(&self.drag, Some(d) if matches!(d.mode, Gesture::Create(..)))
     }
-    /// Grow a new shape around the start instead of away from it. Takes effect
-    /// with the next movement.
-    pub fn create_from_center(&mut self, on: bool) {
-        if let Some(Drag {
-            mode: Gesture::Create(_, center),
-            ..
-        }) = &mut self.drag
-        {
-            *center = on
+    /// Whether the drag pulls a corner or side of the box.
+    pub fn scaling(&self) -> bool {
+        matches!(self.pulling(), Some(Handle::Corner(_) | Handle::Side(_)))
+    }
+    /// Draw a new shape around the start, or scale the selection around its
+    /// center. Takes effect with the next movement.
+    pub fn from_center(&mut self, on: bool) {
+        if let Some(d) = &mut self.drag {
+            d.centered = on
         }
     }
     pub fn drag_to(&mut self, p: Point, shift: bool, grid: f64) {
@@ -2094,7 +2162,11 @@ impl Editor {
         let mut next = r;
         if let Gesture::Handle(Handle::Corner(k), _) = d.mode {
             let pts = corners(r);
-            let a = pts[(k + 2) % 4];
+            let a = if d.centered {
+                r.center()
+            } else {
+                pts[(k + 2) % 4]
+            };
             let mut size = if delta == Vec2::ZERO {
                 pts[k] - a
             } else {
@@ -2110,7 +2182,52 @@ impl Editor {
             if shift {
                 size = sign * (size.x / sign.x).max(size.y / sign.y)
             }
-            next = Rect::from_points(a, a + size);
+            next = Rect::from_points(if d.centered { a - size } else { a }, a + size);
+        }
+        if let Gesture::Handle(Handle::Side(k), _) = d.mode {
+            let pts = corners(r);
+            let at = pts[k].midpoint(pts[(k + 1) % 4]);
+            let level = k % 2 == 0;
+            // Only the way across the side counts.
+            let only = |v: Vec2| {
+                if level {
+                    Vec2::new(0., v.y)
+                } else {
+                    Vec2::new(v.x, 0.)
+                }
+            };
+            let grid_delta = only(snap(at + delta) - at);
+            let moved = d
+                .magnets
+                .adjust(&[at], only(delta), grid_delta, false, bypass);
+            d.magnets.guides.retain(|g| g.axis == usize::from(level));
+            let out = only(at - r.center()).normalize();
+            let whole = if level { r.height() } else { r.width() };
+            let grown = only(moved).dot(out) * if d.centered { 2. } else { 1. };
+            let size = (whole + grown).max(0.1);
+            next = match (k, d.centered) {
+                (0 | 2, true) => {
+                    let c = r.center().y;
+                    Rect::new(r.x0, c - size / 2., r.x1, c + size / 2.)
+                }
+                (_, true) => {
+                    let c = r.center().x;
+                    Rect::new(c - size / 2., r.y0, c + size / 2., r.y1)
+                }
+                (0, _) => Rect::new(r.x0, r.y1 - size, r.x1, r.y1),
+                (1, _) => Rect::new(r.x0, r.y0, r.x0 + size, r.y1),
+                (2, _) => Rect::new(r.x0, r.y0, r.x1, r.y0 + size),
+                _ => Rect::new(r.x1 - size, r.y0, r.x1, r.y1),
+            };
+            if shift {
+                // The other direction grows to both sides.
+                let more = (size / whole - 1.) / 2.;
+                next = if level {
+                    next.inflate(r.width() * more, 0.)
+                } else {
+                    next.inflate(0., r.height() * more)
+                }
+            }
         }
         for id in self.state.selection.clone() {
             let source = if matches!(d.mode, Gesture::Create(..)) {
@@ -2231,7 +2348,7 @@ impl Editor {
                     }
                 }
                 Gesture::Move => i.rect = i.rect + delta,
-                Gesture::Create(_, center) => {
+                Gesture::Create(_) => {
                     let mut v = d.magnets.adjust(
                         &[d.start],
                         delta,
@@ -2243,11 +2360,11 @@ impl Editor {
                         let s = v.x.abs().max(v.y.abs());
                         v = Vec2::new(s * v.x.signum(), s * v.y.signum())
                     }
-                    let from = if center { d.start - v } else { d.start };
+                    let from = if d.centered { d.start - v } else { d.start };
                     i.rect = Rect::from_points(from, d.start + v) - offset;
                 }
                 Gesture::Handle(h, zoom) => match h {
-                    Handle::Corner(_) => {
+                    Handle::Corner(_) | Handle::Side(_) => {
                         let map = |v: Point| {
                             Point::new(
                                 next.x0 + (v.x - r.x0) * next.width() / r.width(),
@@ -2494,7 +2611,7 @@ impl Editor {
             }
             self.points = anchors
         }
-        if let Gesture::Create(id, _) = d.mode {
+        if let Gesture::Create(id) = d.mode {
             let r = self.eval(id).rect;
             if r.width() < 1.01 || r.height() < 1.01 {
                 self.state = d.before;

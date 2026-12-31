@@ -347,17 +347,7 @@ impl Studio {
                 if i.kind.frame() {
                     let base = bounds(r);
                     w.paint_quad(outline(base, rgba(0x10152224), BorderStyle::Solid));
-                    label(
-                        w,
-                        cx,
-                        r.origin() + Vec2::new(0., -24.),
-                        i.name.clone(),
-                        if ed.primary() == Some(id) {
-                            theme.accent
-                        } else {
-                            theme.muted
-                        },
-                    );
+                    self.draw_name(w, cx, id, r.origin());
                 }
                 w.with_content_mask(
                     ed.clip(id).map(|r| ContentMask {
@@ -844,6 +834,13 @@ impl Studio {
                 } else {
                     ed.handles(z)
                 };
+                if let Some(Handle::Side(k)) = ed.pulling().or(self.hot) {
+                    let all = corners(sr);
+                    let mut side = BezPath::new();
+                    side.move_to(all[k]);
+                    side.line_to(all[(k + 1) % 4]);
+                    path(w, &side, |p| p, Some(3.), theme.accent)
+                }
                 for (handle, p) in handles {
                     let p = map(p);
                     if matches!(handle, Handle::Radius(_)) {
@@ -975,7 +972,8 @@ impl Studio {
         w.with_content_mask(Some(ContentMask { bounds: b }), |w| {
             self.draw_axis(w, map);
             self.draw_relations(w, cx, map);
-            self.draw_plan(w, map)
+            self.draw_plan(w, map);
+            self.draw_name_field(w, cx)
         });
     }
 }
@@ -1552,24 +1550,6 @@ impl Studio {
             );
         }
     }
-    /// A curved arrow in place of the pointer, bent around the center.
-    pub(crate) fn draw_turn_cursor(&self, w: &mut Window) {
-        let Some(v) = self.turn_cursor(w) else { return };
-        let at = self.view.center() + self.camera.screen(self.cursor).to_vec2();
-        let turn = Affine::translate(at.to_vec2()) * Affine::rotate(v.atan2());
-        // Drawn for a center on the left, and symmetric.
-        let mut arc = BezPath::new();
-        arc.move_to((-4.5, -8.));
-        arc.quad_to((5.5, 0.), (-4.5, 8.));
-        for s in [-1., 1.] {
-            arc.move_to((-4., 3. * s));
-            arc.line_to((-5., 8.5 * s));
-            arc.line_to((0.5, 9. * s));
-        }
-        let arc = turn * arc;
-        path(w, &arc, |p| p, Some(5.), 0xffffff);
-        path(w, &arc, |p| p, Some(2.), 0x17191f)
-    }
     fn draw_transform(
         &self,
         w: &mut Window,
@@ -1619,10 +1599,15 @@ impl Studio {
             path(w, other, map, Some(3.), 0xef408c);
             text += "   Parallel"
         }
+        if let Some((rails, part)) = self.editor.slide_along() {
+            path(w, &rails, map, Some(3.), 0xef408c);
+            text = format!("Slide  {:.0}%", part * 100.)
+        }
         if !line.elements().is_empty() {
             path(w, &line, |p| p, Some(1.2), ink)
         }
-        let p = end + Vec2::new(16., 14.);
+        // Beside the sign of the pointer, not over it.
+        let p = end + Vec2::new(32., 10.);
         let width = 22. + text.chars().count() as f64 * 6.6;
         w.paint_quad(
             fill(bounds(Rect::from_origin_size(p, (width, 24.))), rgb(ink)).corner_radii(px(5.)),

@@ -1,0 +1,38 @@
+title 辺と中心での拡縮
+open deform.svg
+try 図形をクリックし、枠の辺をドラッグします。その方向にだけ大きさが変わります。
+try 角か辺をドラッグしながら`Alt`を押すと、中心を保って両側へ広がります。離すと戻ります。先に`Alt`を押してからつかんでも同じです。
+try `Shift`を加えると、縦横の比率を保ちます。`Esc`で元に戻ります。
+demo
+step 1
+say 辺をドラッグすると、その方向にだけ変わります
+click 210 180
+move 210 90
+shot 1-side
+down 210 90
+drag 210 50
+shot 2-side-drag
+step 2
+say Alt を押すと、中心を保って両側へ広がります
+hold alt
+drag 210 60
+shot 3-side-center
+hold none
+up
+key ctrl-z
+expect unchanged
+hold alt
+move 340 90
+shot 4-corner
+down 340 90
+drag 370 60
+say 角でも、Alt で中心から変わります
+shot 5-corner-center
+step 3
+hold alt-shift
+drag 380 60
+shot 6-corner-ratio
+key escape
+up
+hold none
+expect unchanged

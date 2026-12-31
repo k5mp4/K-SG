@@ -221,7 +221,7 @@ impl Editor {
                 Some(CurveTarget::Anchor(_) | CurveTarget::Control(..))
             )
         } else {
-            self.handle_at(p, zoom).is_some()
+            self.knob_at(p, zoom).is_some()
         };
         (!taken).then_some(g)
     }

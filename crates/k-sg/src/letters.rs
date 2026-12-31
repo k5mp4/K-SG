@@ -151,11 +151,16 @@ impl Book {
     }
 }
 
-/// One line of input in a panel. The end may still be converted.
+/// One line of input in a panel or for a name. Letters before the caret may
+/// still be converted.
 #[derive(Default)]
 pub struct Entry {
     pub text: String,
+    /// All places are counted in bytes.
     marked: usize,
+    caret: usize,
+    /// The other end of what is selected.
+    anchor: usize,
 }
 #[derive(Default)]
 pub struct Letters {
@@ -169,23 +174,99 @@ pub struct Letters {
 }
 impl From<String> for Entry {
     fn from(text: String) -> Self {
-        Self { text, marked: 0 }
+        let end = text.len();
+        Self {
+            text,
+            marked: 0,
+            caret: end,
+            anchor: end,
+        }
     }
 }
 impl Entry {
-    fn put(&mut self, text: &str, marked: bool) {
-        self.text.truncate(self.text.len() - self.marked);
+    pub(crate) fn put(&mut self, text: &str, marked: bool) {
+        if self.marked > 0 {
+            self.anchor = self.caret - self.marked
+        }
+        self.erase();
         let text: String = text.chars().filter(|c| !c.is_control()).collect();
-        self.marked = if marked { text.len() } else { 0 };
-        self.text.push_str(&text)
+        self.text.insert_str(self.caret, &text);
+        self.caret += text.len();
+        self.anchor = self.caret;
+        self.marked = if marked { text.len() } else { 0 }
+    }
+    /// Remove what is selected. False if that is nothing.
+    fn erase(&mut self) -> bool {
+        let chosen = self.chosen();
+        self.text.replace_range(chosen.clone(), "");
+        (self.caret, self.anchor) = (chosen.start, chosen.start);
+        !chosen.is_empty()
     }
     pub fn pop(&mut self) {
-        if let Some(c) = self.text.pop() {
-            self.marked = self.marked.saturating_sub(c.len_utf8());
+        let left = self.marked;
+        if !self.erase()
+            && let Some(c) = self.text[..self.caret].chars().next_back()
+        {
+            self.anchor = self.caret - c.len_utf8();
+            self.erase();
+            self.marked = left.saturating_sub(c.len_utf8())
         }
     }
+    pub fn caret(&self) -> usize {
+        self.caret
+    }
+    pub fn chosen(&self) -> Range<usize> {
+        self.caret.min(self.anchor)..self.caret.max(self.anchor)
+    }
+    pub fn marked(&self) -> Range<usize> {
+        self.caret - self.marked..self.caret
+    }
+    pub fn choose_all(&mut self) {
+        self.marked = 0;
+        (self.anchor, self.caret) = (0, self.text.len())
+    }
+    pub fn go(&mut self, at: usize, extend: bool) {
+        self.marked = 0;
+        self.caret = at.min(self.text.len());
+        if !extend {
+            self.anchor = self.caret
+        }
+    }
+    /// Keys that move the caret or remove what follows it.
+    pub fn key(&mut self, key: &str, extend: bool) -> bool {
+        let chosen = self.chosen();
+        let step = !extend && !chosen.is_empty();
+        let next = self.text[self.caret..].chars().next();
+        let after = self.caret + next.map_or(0, char::len_utf8);
+        let to = match key {
+            "left" if step => chosen.start,
+            "right" if step => chosen.end,
+            "left" => {
+                let last = self.text[..self.caret].chars().next_back();
+                self.caret - last.map_or(0, char::len_utf8)
+            }
+            "right" => after,
+            "home" | "up" => 0,
+            "end" | "down" => self.text.len(),
+            "delete" => {
+                if chosen.is_empty() {
+                    self.anchor = after
+                }
+                self.erase();
+                return true;
+            }
+            _ => return false,
+        };
+        self.go(to, extend);
+        true
+    }
+    /// The text with its caret, for lines that show nothing else.
+    pub fn shown(&self) -> String {
+        let (a, b) = self.text.split_at(self.caret);
+        format!("{a}│{b}")
+    }
     /// Whole characters within a length in bytes.
-    fn shorten(&mut self, most: usize) {
+    pub(crate) fn shorten(&mut self, most: usize) {
         while self.text.len() > most {
             self.pop();
         }
@@ -518,7 +599,7 @@ impl Studio {
         cx.notify();
         true
     }
-    fn on_window(&self, p: Point) -> Point {
+    pub(crate) fn on_window(&self, p: Point) -> Point {
         self.view.center() + self.camera.screen(p).to_vec2()
     }
     pub(crate) fn accepts_text(&self) -> bool {
@@ -564,6 +645,10 @@ impl Studio {
     }
 }
 
+/// A place in bytes as the input method counts it.
+fn utf16(text: &str, at: usize) -> usize {
+    text[..at].encode_utf16().count()
+}
 impl EntityInputHandler for Studio {
     fn text_for_range(
         &mut self,
@@ -587,10 +672,10 @@ impl EntityInputHandler for Studio {
         _: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
         if let Some(s) = self.entry() {
-            let end = s.text.encode_utf16().count();
+            let chosen = s.chosen();
             return Some(UTF16Selection {
-                range: end..end,
-                reversed: false,
+                range: utf16(&s.text, chosen.start)..utf16(&s.text, chosen.end),
+                reversed: s.caret < s.anchor,
             });
         }
         let t = self.editor.typing()?;
@@ -602,9 +687,9 @@ impl EntityInputHandler for Studio {
     }
     fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
         if let Some(s) = self.entry() {
-            let size = |t: &str| t.encode_utf16().count();
-            let start = size(&s.text[..s.text.len() - s.marked]);
-            return (s.marked > 0).then(|| start..size(&s.text));
+            let open = s.marked();
+            let range = || utf16(&s.text, open.start)..utf16(&s.text, open.end);
+            return (s.marked > 0).then(range);
         }
         let t = self.editor.typing()?;
         t.marked().map(|r| t.to_utf16(r.start)..t.to_utf16(r.end))
@@ -681,7 +766,11 @@ impl EntityInputHandler for Studio {
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         if self.entry().is_some() {
-            // Names are typed in the inspector, everything else in a panel.
+            // Names of frames are typed on the canvas, other names in the
+            // inspector, and everything else in a panel.
+            if let Some(r) = self.name_caret(w) {
+                return Some(paint::bounds(r));
+            }
             let named = self.rename.is_some() && self.ornaments.naming.is_none();
             let kind = if self.tool == Tool::Select || self.tool == Tool::Direct {
                 PanelKind::Shape

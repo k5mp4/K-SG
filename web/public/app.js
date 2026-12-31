@@ -253,6 +253,7 @@ function draw() {
           ? "move"
           : "default";
   if (look?.turn != null && !hand()) canvas.style.cursor = "none";
+  if (look?.scale && !hand()) canvas.style.cursor = look.scale + "-resize";
   for (const id of tools) $(id).setAttribute("aria-pressed", !preview && id === (space ? "pan" : tool));
   for (const [id, on] of Object.entries({
     grid,
@@ -1148,7 +1149,7 @@ window.onkeydown = (e) => {
     if (key === "t" && tool === "serif") return tilt();
     if (key === "x" || key === "y") call("axis", +(key === "y"));
     else if (kind && kind !== modal) return transform(kind);
-    else if (kind === "Rotate") call("slide");
+    else if (kind === "Rotate" || kind === "Grab") call("slide");
     return sync();
   }
   if (gesture || scrub) return;
