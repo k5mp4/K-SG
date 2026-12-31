@@ -39,7 +39,7 @@ async function picture() {
   for (const [node, copy] of pairs("input")) copy.setAttribute("value", node.value);
   for (const [node, copy] of pairs("select"))
     [...copy.options].forEach((o, k) => o.toggleAttribute("selected", k === node.selectedIndex));
-  for (const [node, copy] of pairs("aside, aside *"))
+  for (const [node, copy] of pairs("aside, aside *, #panels *"))
     if (node.scrollTop)
       for (const child of copy.children) child.style.translate = `0 ${-node.scrollTop}px`;
   const image = document.createElement("img");

@@ -71,7 +71,7 @@ button:disabled {
 }
 button[aria-pressed="true"],
 .layer.active,
-#panel button.active {
+.panel button.active {
   background: var(--active);
   color: var(--link);
 }
@@ -366,7 +366,7 @@ body.lifting * {
   border-radius: 2px;
   box-shadow: inset 0 0 0 1px #8883;
 }
-#panel section {
+.panel section {
   border-bottom: 1px solid var(--line);
   padding: 14px 15px;
 }
@@ -387,7 +387,8 @@ h3 {
 .effect {
   margin-top: 6px;
 }
-.row > :only-child {
+.row > :only-child,
+.fields > :last-child:nth-child(odd) {
   grid-column: 1/-1;
 }
 .row.quad {
@@ -396,8 +397,8 @@ h3 {
 .row.triple {
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
-#panel button,
-#panel select,
+.panel button,
+.panel select,
 .field,
 dialog button:not(.primary) {
   background: var(--panel);
@@ -406,15 +407,10 @@ dialog button:not(.primary) {
   border-radius: 5px;
   padding: 0 7px;
 }
-#panel button:hover,
+.panel button:hover,
 dialog button:not(.primary):hover {
   background: var(--active);
   color: var(--link);
-}
-#panel .variation {
-  color: var(--link);
-  width: 100%;
-  background: none;
 }
 .field {
   display: flex;
@@ -442,7 +438,7 @@ dialog button:not(.primary):hover {
 .field input:focus {
   outline: none;
 }
-#panel .color {
+.panel .color {
   grid-template-columns: 35px 1fr 32px;
   margin-bottom: 6px;
 }
@@ -452,12 +448,12 @@ input[type="color"] {
   padding: 0;
   cursor: pointer;
 }
-#panel .colors {
+.panel .colors {
   display: flex;
   gap: 6px;
   margin-top: 8px;
 }
-#panel .colors button {
+.panel .colors button {
   height: 21px;
   flex: 1;
   box-shadow: inset 0 0 0 1px #8884;
@@ -493,7 +489,7 @@ main > canvas {
   position: absolute;
   bottom: 15px;
   left: 50%;
-  transform: translateX(-50%);
+  translate: -50%;
   display: grid;
   justify-items: center;
   gap: 7px;
@@ -549,7 +545,7 @@ nav #palette[aria-pressed="true"] {
 }
 #draft {
   position: absolute;
-  right: 12px;
+  right: calc(12px + var(--right, 0px));
   top: 10px;
 }
 #finish:enabled {
@@ -639,7 +635,7 @@ dialog form {
   #showLayers {
     display: block !important;
     position: absolute;
-    left: 8px;
+    left: calc(8px + var(--left, 0px));
     top: 8px;
   }
   header {
@@ -697,17 +693,14 @@ dialog form {
     padding: 0 8px;
   }
 }
-#panel h4 {
+.panel h4 {
   margin: 8px 0 5px;
   font-weight: 500;
   font-size: 12px;
   color: var(--muted);
 }
-#panel .row:has(> button:nth-child(3):last-child) {
+.panel .row:has(> button:nth-child(3):last-child) {
   grid-template-columns: repeat(3, minmax(0, 1fr));
-}
-#panel section:has([data-action="pathFill"]) {
-  order: 10;
 }
 #panel {
   display: flex;
@@ -716,10 +709,7 @@ dialog form {
 #panel > * {
   flex-shrink: 0;
 }
-#panel section:has([data-action="exportSelection"]) {
-  order: 12;
-}
-#panel button {
+.panel button {
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -899,6 +889,7 @@ main > #review:not([hidden]) {
 #script {
   position: absolute;
   inset: 0;
+  padding-inline: var(--left, 0) var(--right, 0);
   pointer-events: none;
   text-align: center;
   z-index: 1;
@@ -1011,7 +1002,7 @@ main > #review:not([hidden]) {
   color: white;
   background: var(--tie);
 }
-#panel h4 i {
+.panel h4 i {
   display: inline-block;
   width: 8px;
   height: 8px;
@@ -1019,25 +1010,25 @@ main > #review:not([hidden]) {
   border-radius: 4px;
   background: var(--tie);
 }
-#panel h4 button {
+.panel h4 button {
   padding: 0 4px;
   margin-left: -4px;
   font: inherit;
   background: none;
 }
-#panel h4 button span {
+.panel h4 button span {
   margin-left: 5px;
   opacity: 0.6;
 }
-#panel section p {
+.panel section p {
   margin: 0 0 7px;
   font-size: 12px;
   color: var(--muted);
 }
-#panel .row.problem {
+.panel .row.problem {
   grid-template-columns: minmax(0, 1fr) 40px 46px;
 }
-#panel .row.problem button {
+.panel .row.problem button {
   padding: 0 4px;
 }
 #welcome {
@@ -1329,7 +1320,7 @@ i.taken {
     max-width: 96px;
   }
 }
-#panel .font {
+.panel .font {
   width: 100%;
   justify-content: space-between;
   font-size: 13px;
@@ -1345,21 +1336,21 @@ i.taken {
   border-radius: 5px;
   background: var(--panel);
 }
-#panel .fonts button {
+.panel .fonts button {
   width: 100%;
   justify-content: start;
   font-size: 14px;
   height: 32px;
 }
-#panel .row.styles {
+.panel .row.styles {
   grid-template-columns: repeat(auto-fill, minmax(72px, 1fr));
   margin-bottom: 6px;
 }
-#panel section p.warn {
+.panel section p.warn {
   margin: 7px 0 0;
   color: #d5304f;
 }
-.dark #panel section p.warn {
+.dark .panel section p.warn {
   color: #ff8a9c;
 }
 #menus {
@@ -1585,4 +1576,197 @@ i.taken {
   stroke: var(--accent);
   stroke-width: 2.4;
   pointer-events: none;
+}
+
+/* 右パネルの Panels。 */
+.switches {
+  position: relative;
+}
+.switches > div {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+}
+.panel .switches div button {
+  position: relative;
+  flex-direction: column;
+  gap: 3px;
+  height: 44px;
+  padding: 0 2px;
+  font-size: 10.5px;
+}
+.switches svg {
+  width: 16px;
+  height: 16px;
+}
+.switches i {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  min-width: 15px;
+  padding: 1px 4px;
+  border-radius: 8px;
+  font: 9.5px "Segoe UI";
+  color: white;
+  background: var(--accent);
+}
+.panel .switches .reset {
+  position: absolute;
+  top: 10px;
+  right: 14px;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  background: none;
+}
+.panel .switches .reset svg {
+  width: 13px;
+  height: 13px;
+}
+/* 右パネルの左に出るパネル。 */
+.column {
+  position: absolute;
+  inset-block: 0;
+  width: 256px;
+  overflow: hidden auto;
+  scrollbar-width: thin;
+  background: var(--bg);
+}
+.column.left {
+  border-right: 1px solid var(--line);
+}
+.column.right {
+  border-left: 1px solid var(--line);
+}
+.frame .head {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  height: 34px;
+  padding: 0 6px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+  cursor: grab;
+  touch-action: none;
+}
+#inspector .head {
+  cursor: default;
+}
+.frame .head strong {
+  flex: 1;
+  line-height: 34px;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.frame .head small {
+  color: var(--muted);
+  font-size: 11px;
+}
+.frame .head button {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  color: var(--muted);
+  background: none;
+}
+.frame .head button:hover {
+  background: var(--active);
+}
+.frame .head svg {
+  width: 13px;
+  height: 13px;
+}
+.frame.floating {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  width: 256px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  box-shadow: 0 5px 16px #0003;
+}
+.frame.floating > .panel {
+  min-height: 0;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.frame.held {
+  position: fixed;
+  z-index: 20;
+  border-color: var(--accent);
+  opacity: 0.92;
+  pointer-events: none;
+}
+.landing {
+  position: absolute;
+  border: 2px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 19%, transparent);
+  pointer-events: none;
+}
+.landing.line {
+  border: 0;
+  background: var(--accent);
+}
+body.docking,
+body.docking * {
+  cursor: grabbing !important;
+}
+.panel .effect + .effect {
+  margin-top: 10px;
+}
+.panel section > :first-child,
+.panel section > .effect:first-child > h4 {
+  margin-top: 0;
+}
+.panel .effect h4 {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  margin: 0 0 4px;
+  color: var(--ink);
+}
+.panel .effect.off h4 {
+  color: var(--muted);
+}
+.panel .effect h4 span {
+  flex: 1;
+  padding-left: 3px;
+}
+.panel .effect h4 button {
+  flex: none;
+  width: 24px;
+  height: 26px;
+  margin: 0;
+  padding: 0;
+  background: none;
+}
+.panel .effect h4 svg {
+  width: 14px;
+  height: 14px;
+}
+.effect + .fields,
+.go + .fields,
+.effect + .go,
+.effect + .row,
+.go + .row,
+.choices {
+  margin-top: 6px;
+}
+.panel .go {
+  width: 100%;
+  margin-top: 6px;
+}
+.go span {
+  flex: 1;
+  text-align: left;
+}
+.go small {
+  color: var(--muted);
+}
+.go svg {
+  width: 12px;
+  height: 12px;
 }

@@ -29,6 +29,7 @@ const fields = {
   count: ["Radial", "Count"],
   inner: ["Radial", "Inner"],
 };
+const PANELS = ["Tool", "Shape", "Effects", "Pathfinder", "Relations", "Symmetry"];
 const plain = (s) => s.toLowerCase().replaceAll(" ", "");
 
 export function parse(name, text) {
@@ -220,7 +221,34 @@ export function createReview(host) {
       await wait(pace);
     }
   }
+  /** 左隣のパネルを運ぶ、たたむ、開閉する。 */
+  async function dock(word, a, b, pace) {
+    const { docks } = host;
+    const kind = PANELS.find((name) => name.toLowerCase() === a);
+    if (word === "take") {
+      pointer = null;
+      if (!docks.grab(kind)) fail(`${a} のパネルがありません`);
+    } else if (word === "drop" || word === "escape") {
+      if (!(word === "drop" ? docks.drop() : docks.leave())) fail("運んでいるパネルがありません");
+    } else if (["fold", "toggle", "reset"].includes(word)) {
+      docks[word](kind);
+      host.sync();
+    } else {
+      const from = docks.at();
+      const to = docks.spot(word, word === "to" ? a : kind, b);
+      if (!from || !to) return fail(`${word} ${a ?? ""} へ運べません`);
+      for (let i = 1; i <= 24; i++) {
+        docks.carry(...from.map((v, n) => v + ((to[n] - v) * i) / 24));
+        await wait(pace);
+      }
+    }
+  }
   async function expect(what, value, rest) {
+    if (what === "panels") {
+      const found = host.docks.shown.join(" ").toLowerCase() || "none";
+      if (found !== rest.slice(7)) fail(`パネルは ${rest.slice(7)} のはずが ${found}`);
+      return;
+    }
     if (what === "text") {
       // 改行は \n と書く。
       const wanted = rest.slice(5).replaceAll("\\n", "\n");
@@ -372,10 +400,13 @@ export function createReview(host) {
         else if (a === "close") menus.close();
         return;
       }
+      case "dock":
+        return dock(a, b, c, pace);
       case "theme":
         return host.action("theme");
       case "effects":
-        return;
+        host.docks.effects();
+        return host.sync();
       case "fill":
         return command("fill", parseInt(a, 16));
       case "align":

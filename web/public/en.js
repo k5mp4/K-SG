@@ -110,6 +110,53 @@ export default {
   "数値を入力してください。": "Enter a number.",
   "平行": "Parallel",
 
+  // 右パネルの左に出るパネル
+  "使用中のツールの設定": "Settings of the current tool",
+  "角や頂点の数、文字など、この図形だけの数値": "Numbers only this shape has, such as corners, points or text",
+  "エフェクトの追加と調整": "Add and adjust effects",
+  "重なった図形の合体や切り抜き": "Combine or cut overlapping shapes",
+  "図形どうしでそろえる位置や大きさ": "Positions and sizes that shapes share",
+  "図形を対称に保つ軸": "The axis that keeps a shape symmetrical",
+  "このツールに設定はありません": "This tool has no settings",
+  "Part の中に入ると使えます": "Enter the part to use this",
+  "この図形だけの数値はありません": "This shape has no numbers of its own",
+  "フレームには使えません": "Not available for frames",
+  "図形を2つ以上選択すると使えます": "Select two or more shapes to use this",
+  "図形を1つだけ選択すると使えます": "Select a single shape to use this",
+  "Select と Direct selection で使えます": "Available with Select and Direct selection",
+  "この選択で使える項目はありません。": "Nothing here applies to this selection.",
+  "図形ごとに Effects が違うため、一覧は出せません。": "The shapes have different effects, so there is no list.",
+  "図形を2つ以上選択すると、そろえた位置や大きさを保てます。": "Select two or more shapes to keep their positions or sizes matched.",
+  "重なった図形か、自己交差した図形を選択してください。": "Select overlapping shapes, or one that crosses itself.",
+  "ほかのコピー {}個も変わります": "Other copies that change too: {}",
+  "開く": "Unfold",
+  "たたむ": "Fold",
+  "閉じる": "Close",
+  "ダブルクリックでたたむ": "Double-click to fold",
+  "ドラッグで、左右の列や好きな位置に移動": "Drag to a column on either side, or anywhere",
+  "右の Panels で開き直せます": "Open it again under Panels on the right",
+  "パネルを最初の位置に戻します": "Put all panels back in their first place",
+  "離すと、ここに列を作ってドッキング　·　Esc で取り消し": "Release to dock it in a column here　·　Esc to cancel",
+  "離すと、線の位置にドッキング　·　Esc で取り消し": "Release to dock it at the line　·　Esc to cancel",
+  "離すと、ここに浮かべます　·　左右の端かパネルの上でドッキング　·　Esc で取り消し":
+    "Release to let it float here　·　Dock it at either side or on a panel　·　Esc to cancel",
+  "パネルの配置を変えられませんでした": "The layout of the panels could not be changed",
+  "パネルの表示とドッキング": "Showing and docking panels",
+  "星をクリックで選びます。右パネルは名前、位置、色などの基本項目だけになり、星だけの数値はその左の Shape パネルに出ます。":
+    "Click the star to select it. The right panel keeps to the basics, such as name, position and colors. The numbers of the star are in the Shape panel beside it.",
+  "右パネルの Panels で Effects を押し、Twist を選びます。かけた効果は Effects パネルに並び、Angle を左右にドラッグして調整できます。":
+    "Press Effects under Panels on the right and choose Twist. Applied effects are listed in the Effects panel, where you can drag Angle sideways to adjust them.",
+  "Effects パネルの名前の部分を、キャンバスの左端までドラッグして離します。青い帯が、ドッキングする場所です。`Esc`で元の場所に戻ります。":
+    "Drag the Effects panel by its name to the left edge of the canvas and release. The blue band shows where it docks. `Esc` puts it back.",
+  "今度はキャンバスの中ほどで離して、パネルを浮かせます。Shape パネルの上に重ねると、青い線の位置に積み重なります。":
+    "Now release it in the middle of the canvas to let it float. Over the Shape panel, it stacks at the blue line.",
+  "パネルの名前をダブルクリックしてたたみます。右端の × で閉じ、右パネルの Panels から開き直します。Panels の右上の矢印で、すべて最初の位置に戻ります。":
+    "Double-click the name of a panel to fold it. Close it with ×, and open it again under Panels on the right. The arrow at the top right of Panels puts everything back.",
+  "星を選ぶと、星だけの数値が Shape パネルに出ます": "Select the star to see its numbers in the Shape panel",
+  "Effects から効果を選びます": "Choose an effect from Effects",
+  "パネルの名前をドラッグして、左端へ運びます": "Drag the panel by its name to the left edge",
+  "中ほどで離すと、パネルが浮きます": "Release it in the middle and the panel floats",
+  "たたむ、閉じる、最初の位置に戻す": "Fold, close, and put everything back",
   // 左右のパネル
   "表示を切り替える": "Show or hide",
   "横ドラッグで調整、ダブルクリックで入力": "Drag sideways to adjust, double-click to type",
