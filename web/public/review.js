@@ -362,6 +362,18 @@ export function createReview(host) {
         return host.problem(a === "next" ? null : (b ?? 1) - 1);
       case "effect":
         return effect(a, b ?? 0);
+      case "menu": {
+        const { menus } = host;
+        if (a === "context" || a === "radial") {
+          await moveTo([+b, +c], pace);
+          host.menu(a, pointer);
+        } else if (a === "sub" && !menus.sub(b)) fail(`${b} のメニューを開けません`);
+        else if (a === "flick" && !menus.flick(+b, +c)) fail("ラジアルメニューが開いていません");
+        else if (a === "close") menus.close();
+        return;
+      }
+      case "theme":
+        return host.action("theme");
       case "effects":
         return;
       case "fill":

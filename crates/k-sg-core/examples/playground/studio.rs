@@ -765,6 +765,56 @@ fn variants(e: &mut Editor, op: &str, n: usize, v: f64) -> Result<Value, String>
     })
 }
 
+/// What the context and radial menus need to know about the selection.
+fn menu(e: &Editor) -> Value {
+    let doc = e.doc();
+    let items: Vec<_> = e.selected().iter().map(|&id| e.item(id)).collect();
+    let joints = e.selected_junctions();
+    let lockable: Vec<_> = joints.iter().filter(|j| j.lockable).collect();
+    let locked = !lockable.is_empty()
+        && e.curve_id().is_some_and(|id| {
+            let locks = &e.item(id).g2_locks;
+            lockable.iter().all(|j| locks.contains(&j.index))
+        });
+    let relations: Vec<_> = RelationKind::ALL
+        .into_iter()
+        .map(|k| {
+            let fits = e.can_relate(k);
+            (k.name(), k.about(), fits, fits && e.related(k).is_some())
+        })
+        .collect();
+    json!({
+        "selected": items.len(),
+        "anchors": e.anchors().len(),
+        "sealed": e.sealed(),
+        "frame": items.iter().any(|i| i.kind.frame()),
+        "curve": e.curve_id().is_some(),
+        "metaball": e.selected_metaball().is_some(),
+        "blend": e.selected_morph().is_some(),
+        "masked": items.iter().any(|i| doc.chain(i).any(|g| doc.groups()[&g].mask.is_some())),
+        "combined": e.selected_effect(Channel::Fill).map(|f| match f.operation {
+            Operation::Union => "Union",
+            Operation::Subtract => "Subtract",
+            Operation::Intersect => "Intersect",
+            Operation::Xor => "Exclude",
+        }),
+        "copy": e.selected_copy().is_some(),
+        "group": e.selected_group().is_some(),
+        "symmetric": e.symmetry_axis().is_some(),
+        "nextMirror": e.mirroring().is_some_and(|m| m.count > 1),
+        "lockable": !lockable.is_empty(),
+        "locked": locked,
+        "expandable": items.iter().any(|i| {
+            !i.deformers().is_empty()
+                || !i.serifs().is_empty()
+                || !i.widths().is_empty()
+                || i.skeleton().is_some()
+                || i.min_width > 0.
+        }),
+        "inspecting": e.report().is_some(),
+        "relations": relations,
+    })
+}
 pub fn run(e: &mut Editor, args: &Value) -> Result<Value, String> {
     let op = args[0].as_str().unwrap_or_default();
     if let Some(result) = letters::run(e, op, args) {
@@ -791,6 +841,15 @@ pub fn run(e: &mut Editor, args: &Value) -> Result<Value, String> {
         "count" => return Ok(json!(count(e, label))),
         "overlay" => return Ok(overlay(e, label, at, z, shift, alt)),
         "escape" => return Ok(json!(escape(e, label))),
+        "menu" => return Ok(menu(e)),
+        // The menu acts on the shape it was opened on.
+        "target" => {
+            if let Some(hit) = e.hit(at, z)
+                && !e.selected().contains(&hit)
+            {
+                e.select(Some(hit), false)
+            }
+        }
         "release" => {
             // A press that never moved is a click on what lies there.
             let click = e.pivoting().is_some() && !e.pivot_moved();
@@ -1025,6 +1084,14 @@ pub fn run(e: &mut Editor, args: &Value) -> Result<Value, String> {
                 _ => None,
             },
         )?,
+        "removePoints" => {
+            if e.join_target().is_some() {
+                return Err("Ctrl J で端点を結合するか、パスを1つだけクリックしてください".into());
+            }
+            if !e.delete_points() {
+                return Err("開いたパスは2点、閉じたパスは3点が必要です".into());
+            }
+        }
         "divide" => {
             e.divide()?;
         }
@@ -1318,6 +1385,55 @@ mod tests {
         assert!(svg.as_str().unwrap().contains("<svg"));
         run(&mut e, &json!(["start", "Blank"])).unwrap();
         assert!(paths(&e).is_empty());
+    }
+
+    #[test]
+    fn menus_follow_the_selection() {
+        let mut e = Editor::default();
+        let art = include_str!("../../../../reviews/deform.svg");
+        run(&mut e, &json!(["scene", "deform.svg", art])).unwrap();
+        run(&mut e, &json!(["clear"])).unwrap();
+        let ask = |e: &mut Editor, args: Value| run(e, &args).unwrap();
+        assert_eq!(ask(&mut e, json!(["menu"]))["selected"], 0);
+
+        // A shape that is not selected becomes the target. Empty space and
+        // a shape that is selected already leave the selection alone.
+        ask(&mut e, json!(["target", 0, 210, 180, 1]));
+        let first = e.selected().to_vec();
+        assert_eq!(first.len(), 1);
+        ask(&mut e, json!(["target", 0, -50, -50, 1]));
+        assert_eq!(e.selected(), first);
+        let second = e.hit(Point::new(570., 200.), 1.);
+        e.select(second, true);
+        ask(&mut e, json!(["target", 0, 210, 180, 1]));
+        let both = ask(&mut e, json!(["menu"]));
+        assert_eq!(both["selected"], 2);
+        assert_eq!(
+            (&both["curve"], &both["frame"]),
+            (&json!(false), &json!(false))
+        );
+
+        ask(&mut e, json!(["pathfinder", "Exclude", "Fill"]));
+        assert_eq!(ask(&mut e, json!(["menu"]))["combined"], "Exclude");
+        e.undo();
+
+        e.select(Some(first[0]), false);
+        let one = ask(&mut e, json!(["menu"]));
+        assert_eq!(
+            (&one["curve"], &one["expandable"]),
+            (&json!(true), &json!(false))
+        );
+        let fixed = one["relations"].as_array().unwrap().last().unwrap();
+        assert_eq!(fixed[0], "Fixed");
+        assert_eq!((&fixed[2], &fixed[3]), (&json!(true), &json!(false)));
+        ask(&mut e, json!(["effect", 1]));
+        assert_eq!(ask(&mut e, json!(["menu"]))["expandable"], true);
+
+        // Points that the outline cannot do without stay.
+        let before = e.doc().clone();
+        e.select_all_anchors();
+        assert!(run(&mut e, &json!(["removePoints"])).is_err());
+        assert_eq!(e.doc(), &before);
     }
 
     /// What the page does while a line of the layers or a relation is dragged.

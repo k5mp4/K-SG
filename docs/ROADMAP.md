@@ -118,7 +118,7 @@
 
 ## ブラウザ試作版（2026-12-29）
 
-K-SG Playground は GPUI 版と共通の Symbol studies、Bézier、Blank を切り替えられる。Pen、図形作成、範囲選択、Layers、数値編集、Variation Grid、塗りと線、グループ、マスク、Pathfinder、Shape builder、Pivot、Serif、Width、Effects、Relations、Symmetry、Parts、Metaball、Blend、文字、SVG 出力をブラウザから操作できる。
+K-SG Playground は GPUI 版と共通の Symbol studies、Bézier、Blank を切り替えられる。Pen、図形作成、範囲選択、Layers、数値編集、Variation Grid、塗りと線、グループ、マスク、Pathfinder、Shape builder、Pivot、Serif、Width、Effects、Relations、Symmetry、Parts、Metaball、Blend、文字、SVG 出力をブラウザから操作できる。右クリックメニューと Tab のラジアルメニューも使える（2027-01-01 に追加）。
 
 - 文字は Google Fonts のゴシック体と明朝体を6書体ずつ使える。書体は使うときに読み込むので、通信が必要。
 - GPUI 版の操作レビューと同じジャンル構成の Demo を用意した。感想と、手書き、円、矢印で印を付けた画面の画像をサーバーに送れる。日本語と英語を切り替えられる。GPUI 版の表示は日本語だけ。

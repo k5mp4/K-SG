@@ -96,7 +96,7 @@ Web 版と同じ順番で全18本を再生し、`target/review/<場面>/` に PN
 | `dock fold パネル` / `dock toggle パネル` / `dock reset` | たたむか開く / 右パネルの Panels と同じ処理で開閉する / 最初の位置に戻す |
 | `expect panels パネル…` | 開いているパネルの名前を空白で区切って並べる。1つもなければ `none` |
 | `theme` | 明るいテーマと暗いテーマを切り替える |
-| `menu context X Y` / `menu sub 種類` / `menu radial X Y` / `menu flick DX DY` / `menu close` | デスクトップ版の右クリックメニュー・サブメニュー・ラジアルメニューの開閉と方向指定 |
+| `menu context X Y` / `menu sub 種類` / `menu radial X Y` / `menu flick DX DY` / `menu close` | 右クリックメニュー・サブメニュー・ラジアルメニューの開閉と方向指定。`flick` は方向を選ぶだけで、実行はしない |
 | `expect ornaments N` / `expect copies N` / `expect changed N` / `expect brushes N` | 選択したパスの装飾 / 表示中のコピー / 個別に変えたコピー / ドキュメントのブラシの数 |
 | `effects` | Effects パネルと、追加する種類の一覧を開閉 |
 | `expect selected N` | 選択中の図形数 |
@@ -116,6 +116,8 @@ Layers の自動スクロールは `66-layers` で確認する。チュートリ
 
 辺と中心での拡縮は `71-scale` で確認する。Select の旧台本名の欄に登録した確認用の台本で、両版で再生できる。
 
+右クリックメニューとラジアルメニューは `68-menus` で確認する。Select の旧台本名の欄に登録した確認用の台本で、両版で再生できる。ブラウザ版の本物のマウスとキーでの動作は `web/menus.test.mjs` が確かめる。
+
 線を回したときの Equal spacing の向きは `67-spacing` で確認する。同じくチュートリアルには載せず、Relations の旧台本名の欄に登録している。
 
 ## ブラウザ版で確認する
@@ -126,7 +128,7 @@ Layers の自動スクロールは `66-layers` で確認する。チュートリ
 cd web
 npm run check               # 全チュートリアル
 npm run check -- 4-pivot    # 1場面
-npm test                    # 感想、英語訳、文字の入力（要 build.ps1 と通信）
+npm test                    # 感想、英語訳、文字の入力、メニュー（要 build.ps1 と通信）
 ```
 
 check.mjs は画面を出さずに Chrome か Edge を起動し、demo を待ち時間なしで再生して `expect` を確かめる。`shot` の画像は `target/web-review/` に保存する。ほかのブラウザを使うときは環境変数 `BROWSER` に実行ファイルを指定する。合成した入力なので、実機でのマウスやタッチの確認の代わりにはならない。

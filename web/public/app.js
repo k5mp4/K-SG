@@ -2,6 +2,7 @@ import { renderCanvas } from "./canvas.js";
 import { calm, renderPanels, updateFields, fold, refollow, resetLayers } from "./panels.js";
 import { createLift } from "./lift.js";
 import { createReview } from "./review.js";
+import { createMenus } from "./menus.js";
 import { openFeedback } from "./feedback.js";
 import { createFonts, family, showNames, styleLike, FIRST } from "./fonts.js";
 import { createTyping } from "./typing.js";
@@ -153,7 +154,7 @@ const presets = ["Rectangle", "Ellipse", "Squircle", "Star", "Flower", "Burst", 
 const shapes = [...presets, "Frame", "Radial"];
 const tools = [...Object.keys(names), ...shapes];
 const hints = {
-  select: "金色の点をドラッグして変形　·　数値はダブルクリックで入力",
+  select: "金色の点をドラッグして変形　·　数値はダブルクリックで入力　·　右クリックか Tab でメニュー",
   edit: "余白からドラッグで点を囲む　·　Shift で追加　·　Alt で片側を編集",
   pen: "クリックで角、ドラッグで曲線　·　Enter で確定　·　始点で閉じる",
   text: "クリックで文字を入力　·　既存の文字はクリックで編集　·　Esc で終了",
@@ -266,6 +267,7 @@ function draw() {
   $("current").textContent = preview ? "Preview" : ["", "Vertex", "Edge", "Face"][mode] || names[tool] || tool;
   hint.textContent = t(
     lift.hint() ||
+    menus.hint() ||
     notice ||
     (hand()
       ? "ドラッグで表示を移動　·　ホイールで拡大縮小"
@@ -403,10 +405,14 @@ function choose(next, selection = 0) {
 }
 canvas.onpointerdown = (e) => {
   if (review.blocks(e) || gesture || scrub || (!e.isPrimary && e.pointerType === "touch")) return;
+  menus.close();
   if (e.button === 2) {
-    endModal(false);
-    symmetry = plan = null;
-    return draw();
+    if (modal || symmetry != null) {
+      endModal(false);
+      symmetry = plan = null;
+      return draw();
+    }
+    return openMenu(e);
   }
   if (e.button > 2) return;
   e.preventDefault();
@@ -486,8 +492,49 @@ canvas.onpointerdown = (e) => {
   sync();
 };
 canvas.oncontextmenu = (e) => e.preventDefault();
+const drafting = () => tool === "pen" && state.nodes.length > 0;
+/** 右クリックした場所にメニューを開く。選んでいない図形の上なら、まずその図形を選ぶ。 */
+function openMenu(e) {
+  if (drafting() || preview || space) return;
+  e.preventDefault();
+  if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+  endTyping();
+  glide = lastClick = notice = cursor = null;
+  pointer = point(e);
+  if (tool === "select" && !e.shiftKey) call("target", 0, ...pointer, scale);
+  over = false;
+  sync();
+  menus.openContext(e.clientX, e.clientY);
+}
+const menus = createMenus({
+  blocks: (e) => review.blocks(e),
+  draw,
+  view: () => canvas.getBoundingClientRect(),
+  info() {
+    const { kind, mirror, snap, smart, proportional, connected } = state.studio;
+    const { undo, redo } = state;
+    const { effects } = options;
+    return {
+      ...call("menu"),
+      ...{ tool, comb, joints, grid, kind, mirror, snap, smart, proportional, connected, undo, redo, effects },
+    };
+  },
+  run: (op, arg = "") => action(op, arg),
+  tell(text) {
+    notice = text;
+    draw();
+  },
+  /** メニューの下にいたポインターが、キャンバスの上にあるかを見直す。 */
+  closed() {
+    // 台本のポインターは、本物のマウスとは別の場所にある。
+    if (review.playing) over = true;
+    else over = !!mouse && document.elementFromPoint(mouse.clientX, mouse.clientY) === canvas;
+    if (over && !review.playing) pointer = point(mouse);
+    sync(true);
+  },
+});
 canvas.onpointermove = (e) => {
-  if (review.blocks(e) || (gesture && gesture.id !== e.pointerId)) return;
+  if (review.blocks(e) || menus.open || (gesture && gesture.id !== e.pointerId)) return;
   const [x, y] = (pointer = point(e));
   over = true;
   held = [e.shiftKey, e.altKey];
@@ -525,7 +572,7 @@ function hover() {
   if (JSON.stringify([tunni, look]) !== before) draw();
 }
 canvas.onpointerleave = (e) => {
-  if (review.blocks(e)) return;
+  if (review.blocks(e) || menus.open) return;
   over = false;
   tunni = cursor = null;
   sync(true);
@@ -576,7 +623,8 @@ function changeRange(factor, e) {
 }
 canvas.onwheel = (e) => {
   e.preventDefault();
-  if (review.blocks(e)) return;
+  // メニューを開いているときは、閉じるだけにする。
+  if (review.blocks(e) || menus.close()) return;
   const turned = -e.deltaY * (e.deltaMode === 1 ? 33 : 1);
   const factor = (v) => Math.exp(Math.max(-1, Math.min(1, v)));
   if (proportionalDrag()) return changeRange(factor(turned * 0.0015), e);
@@ -656,6 +704,7 @@ function discard(apply) {
   dialog.showModal();
 }
 function clear(next) {
+  menus.close();
   resetLayers();
   mode = 0;
   wasm.selection_mode(0);
@@ -839,6 +888,8 @@ function action(op, arg = "", shift = false) {
         break;
       case "comb":
         comb = !comb;
+        // 曲率は Direct selection で表示する。
+        if (comb && tool !== "edit") choose("edit");
         break;
       case "joints":
         joints = !joints;
@@ -1110,6 +1161,16 @@ window.onkeydown = (e) => {
     if (key === "escape") lift.cancel();
     return;
   }
+  if (menus.open) {
+    if (["shift", "control", "alt", "meta"].includes(key)) return;
+    if (key === "tab" || key === "escape") {
+      e.preventDefault();
+      // 押したままの Tab は、離すまで待つ。
+      if (!e.repeat) menus.close();
+      return;
+    }
+    menus.close();
+  }
   if (e.target instanceof HTMLInputElement && e.target.type !== "color") {
     if (e.isComposing || e.keyCode === 229) return;
     if (key === "escape") e.target.value = e.target.defaultValue;
@@ -1121,6 +1182,19 @@ window.onkeydown = (e) => {
   }
   if ((typed() || typing.waiting) && !gesture && !scrub && !(e.target instanceof HTMLSelectElement) && typing.key(e))
     return;
+  // ポインターがキャンバスの外にあるときは、Tab でボタンの間を移動できるままにする。
+  if (key === "tab") {
+    if (!over || e.target !== document.body || shift || e.ctrlKey || e.altKey || e.metaKey) return;
+    if (gesture || scrub || modal || symmetry != null || drafting() || preview || space || typed()) return;
+    e.preventDefault();
+    if (e.repeat) return;
+    const [x, y] = [left + pointer[0] * scale, top + pointer[1] * scale];
+    const view = canvas.getBoundingClientRect();
+    glide = lastClick = notice = cursor = null;
+    over = false;
+    sync(true);
+    return menus.openRadial(view.left + x, view.top + y);
+  }
   if (e.target instanceof HTMLSelectElement && ["arrowdown", "arrowup", "enter", " "].includes(key))
     return;
   if (key === "enter" && e.target instanceof HTMLButtonElement) return;
@@ -1291,10 +1365,12 @@ window.onkeyup = (e) => {
     space = false;
     draw();
   }
+  if (e.key === "Tab") menus.release();
 };
 window.onblur = (e) => {
   if (review.blocks(e)) return;
   space = false;
+  menus.close();
   lift.cancel();
   end(false);
   endScrub(false);
@@ -1302,6 +1378,7 @@ window.onblur = (e) => {
   draw();
 };
 function resize() {
+  menus.close();
   if (!review.playing) {
     end(false);
     endScrub(false);
@@ -1355,6 +1432,7 @@ const review = createReview({
     return done;
   },
   cancel() {
+    menus.close();
     lift.cancel();
     end(false);
     endModal(false);
@@ -1385,6 +1463,15 @@ const review = createReview({
   font: (kind, style) => setFont(FIRST[kind], style),
   action,
   lift,
+  menus,
+  /** 台本のメニュー。最初の場所はキャンバスの座標で受け取る。 */
+  menu(kind, at) {
+    const e = scripted(at, { button: 2 });
+    if (kind === "context") return openMenu(e);
+    pointer = at;
+    sync();
+    menus.openRadial(e.clientX, e.clientY);
+  },
   calm,
   symmetry: (kind) => action("symmetry", kind),
 });
